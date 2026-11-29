@@ -100,8 +100,10 @@ Planned, not started. Each one is designed before it is built.
     only means the harness waits, removing its folder when it ends.
     `agent.send_to_background(ctx)`, `ctrl+g` in the CLI, makes the harness
     stop waiting and the command goes on as one more task.
-  - [ ] A task that ends while the agent sits idle is told only at the next
-    model call.
+  - [x] A task that ends while the agent sits idle is told by itself:
+    `agent.watch_tasks(ctx)` gives out the events of that turn. The CLI
+    uses it.
+  - [ ] The web UI does not call `agent.watch_tasks` yet.
   - [ ] A background command that changes a file the model had read does not
     say so when it ends; the next write still notices.
   - [ ] Subagents in the background: they need the model's key, which never

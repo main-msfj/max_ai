@@ -499,8 +499,11 @@ depends on the agent's process staying alive. Its record is the folder
   or `lost` (it is not running and never said how it ended).
 - **The model is told:** before each model call the harness checks the tasks
   the conversation still expects and adds one `[harness]` message for each
-  that ended, with how it ended and its last lines. It is told at the next
-  model call, not while the agent sits idle.
+  that ended, with how it ended and its last lines.
+- **While the agent sits idle:** `agent.watch_tasks(ctx)` waits until a task
+  the conversation expects has ended, then runs the turn that tells the
+  model and gives out its events, as `run_stream_events` does. The CLI
+  calls it whenever nothing runs; the web UI does not yet.
 - **Limits:** `HARNESS_TASK_MAX` tasks at once per session; the output keeps
   its beginning and its end up to `HARNESS_TASK_OUTPUT_CHARS`; the last ten
   tasks that ended are kept, older ones are removed when a new one starts.
@@ -627,6 +630,7 @@ ones the code uses today:
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_TASK_SECONDS` | 600 | most a background task may run; no longer than a sandbox lives |
+| `HARNESS_TASK_WATCH_SECONDS` | 3 | how often an idle agent looks whether a background task ended |
 | `HARNESS_TASK_MAX` | 3 | background tasks one session may have running at once |
 | `HARNESS_TASK_OUTPUT_CHARS` | 100000 | most that is kept of what a background task prints |
 | `HARNESS_RETRY_ATTEMPTS` | 3 | tries per model call |

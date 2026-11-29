@@ -141,6 +141,10 @@ class Transcript(VerticalScroll):
     can_focus = False
 
 
+# A turn the agent began by itself: its first event, the rest of them, how it ends.
+Begun = tuple[CoreEvent, t.AsyncIterator[CoreEvent], LoopState]
+
+
 class MaxAIApp(App[None]):
     """A coding-agent TUI: block transcript, live status, fold-able details."""
 
@@ -214,6 +218,8 @@ class MaxAIApp(App[None]):
         # The agent's run of this moment; esc cancels it.
         self._job: asyncio.Task[LoopState] | None = None
         self._interrupting = False  # esc asked to stop: a cancel that is ours
+        # The wait for a background task to end while nothing runs.
+        self._watch: asyncio.Task[None] | None = None
         self._agent_name = agent.name
         self._form: QuestionForm | None = None
         self._todo_call_ids: set[str] = set()
@@ -337,6 +343,9 @@ class MaxAIApp(App[None]):
         # A background task started or ended: the count below follows.
         if len(self.context.tasks) != self._tasks_shown:
             self._refresh_usage()
+        # Idle with background tasks: the one that ends starts its own turn.
+        if not self._busy and self.context.tasks and self._watch is None:
+            self._watch = asyncio.ensure_future(self._watch_tasks(self.context))
 
     def _static(self, selector: str) -> Static | None:
         """``None`` once the screen is gone — timers and a finishing worker
@@ -563,7 +572,32 @@ class MaxAIApp(App[None]):
         else:
             self._start_turn(self._expand_file_mentions(value))
 
+    def _stop_watching(self) -> None:
+        watch, self._watch = self._watch, None
+        if watch is not None:
+            watch.cancel()
+
+    async def _watch_tasks(self, ctx: RunContext) -> None:
+        """Nothing runs and ``ctx`` expects background tasks: when one ends,
+        the turn that tells the model starts by itself."""
+        # 1. Wait here, idle, for the first event of that turn.
+        state = LoopState()
+        events = self.agent.watch_tasks(ctx, state=state, stream=True)
+        try:
+            first = await anext(events, None)
+        except Exception:  # noqa: BLE001 — a failed watch must not kill the UI
+            first = None
+        # 2. It is over, or it began: either way this wait is done.
+        self._watch = None
+        if first is None:
+            return
+        # 3. A turn began: from here it is drawn as any other.
+        self._begin_busy()
+        self._run_turn(None, begun=(first, events, state))
+
     def _begin_busy(self) -> None:
+        # A turn starts: whoever waited for a background task waits no more.
+        self._stop_watching()
         self._busy = True
         self._turn_started_at = time.monotonic()
         self._retry = None
@@ -1240,6 +1274,7 @@ class MaxAIApp(App[None]):
 
     async def _switch_to(self, ctx: RunContext) -> None:
         """Show ``ctx`` as the current conversation: clear and redraw it."""
+        self._stop_watching()
         self.context = ctx
         await self._transcript().remove_children()
         self._tools.clear()
@@ -1332,8 +1367,11 @@ class MaxAIApp(App[None]):
 
     # -------- AGENT TURN -----------------------------------------------------------
     @work(exclusive=True, group="agent")
-    async def _run_turn(self, task: str | None, ask_first: bool = False) -> None:
-        """One turn of the user, through every approval and question it asks."""
+    async def _run_turn(
+        self, task: str | None, ask_first: bool = False, begun: Begun | None = None
+    ) -> None:
+        """One turn of the user, through every approval and question it asks.
+        ``begun``: a turn the agent started by itself, drawn from where it is."""
         self._busy, self._interrupting = True, False
         try:
             # 1. Runs follow while calls wait for the user; None goes on after an answer.
@@ -1341,7 +1379,7 @@ class MaxAIApp(App[None]):
             while True:
                 if waiting:
                     task = await self._resolve_requests()
-                state = await self._run_once(task)
+                state, begun = await self._run_once(task, begun), None
                 self._close_finished_blocks()
                 waiting = state.finish_reason == ReactLoop.WAITING
                 if waiting:
@@ -1371,14 +1409,23 @@ class MaxAIApp(App[None]):
             self._refresh_usage()
             self.query_one("#prompt", TextArea).focus()
 
-    async def _run_once(self, task: str | None) -> LoopState:
+    async def _run_once(self, task: str | None, begun: Begun | None = None) -> LoopState:
         """One run of the agent, its events drawn as they come; esc cancels it."""
-        state = LoopState()
+        state = begun[2] if begun is not None else LoopState()
+
+        async def source() -> t.AsyncIterator[CoreEvent]:
+            # A turn that already began: its first event, then the rest of it.
+            if begun is not None:
+                yield begun[0]
+            events = begun[1] if begun is not None else self.agent.run_stream_events(
+                task, self.context, state=state, stream=True
+            )
+            async for event in events:
+                yield event
 
         async def consume() -> LoopState:
-            events = self.agent.run_stream_events(task, self.context, state=state, stream=True)
             answered = False  # tools answered since the last save
-            async for event in events:
+            async for event in source():
                 # Saved at the model call after tools: by then every answer is in ctx.
                 if isinstance(event, ToolCallResponseEvent):
                     answered = True
