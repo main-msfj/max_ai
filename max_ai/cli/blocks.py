@@ -49,7 +49,7 @@ from .theme import (
 
 # Neutral text and surfaces; PRIMARY only for accents (glyphs, spinner,
 # focus/hover, command names). Colors live in theme.py.
-SPINNER = "○◎●◎"
+SPINNER = "○○●●"
 
 
 def _plural(count: int, word: str) -> str:
@@ -87,7 +87,7 @@ class UserBlock(Static):
     def __init__(self, text: str) -> None:
         body = Text()
         body.append("❯ ", style=f"bold {PRIMARY}")
-        body.append(text, style=f"bold {TEXT}")
+        body.append(text, style=TEXT)
         super().__init__(body)
 
 
@@ -136,17 +136,15 @@ class TurnRail(Vertical):
 
     DEFAULT_CSS = f"""
     TurnRail {{ height: auto; margin: 1 0 0 0; padding: 0 0 0 1; border-left: solid {MUTED}; }}
-    TurnRail > *:first-child {{ margin-top: 0; }}
     """
 
 
 class AssistantBlock(Horizontal):
-    """``✦`` + streamed Markdown. Streaming goes through MarkdownStream so a long
+    """Streamed Markdown. Streaming goes through MarkdownStream so a long
     answer isn't re-parsed from scratch on every chunk."""
 
     DEFAULT_CSS = f"""
     AssistantBlock {{ height: auto; margin: 1 0 0 0; }}
-    AssistantBlock > .bullet {{ width: 3; color: {PRIMARY}; }}
     AssistantBlock > Markdown {{ width: 1fr; margin: 0; padding: 0; background: transparent; }}
     AssistantBlock Markdown MarkdownBlock:dark > .code_inline {{ background: transparent; color: {CODE}; }}
     AssistantBlock Markdown MarkdownBlock > .strong {{ color: {TEXT}; text-style: bold; }}
@@ -162,7 +160,6 @@ class AssistantBlock(Horizontal):
         self._stream: MarkdownStream | None = None
 
     def compose(self):
-        yield Static("✦", classes="bullet")
         yield CodeMarkdown("")
 
     async def write(self, chunk: str) -> None:
@@ -931,16 +928,12 @@ class ToolBlock(Vertical):
             dot.append("● ", style=f"bold {SUCCESS}")
         else:
             dot.append("● ", style=f"bold {ERROR}")
-        # A command left running says so beside its name, where it is seen.
-        background = self.is_bash and (bool(self.parameters.get("background")) or bool(self.sent))
         summary = tool_summary(self.tool_name, {**self.parameters, "background": False})
         if len(summary) > 90:
             summary = summary[:87] + "…"
         # Bash: its description is the title; the command goes on the IN line.
         if self.is_bash:
             dot.append("Bash", style=f"bold {TEXT}")
-            if background:
-                dot.append("  ↗ background", style=f"bold {PRIMARY}")
             if summary:
                 dot.append(f"  {summary}", style=MUTED)
             return dot.append_text(self._meta())

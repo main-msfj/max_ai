@@ -319,18 +319,22 @@ class MaxAIApp(App[None]):
     def _transcript(self) -> Transcript:
         return self.query_one("#transcript", Transcript)
 
-    async def _mount(self, widget: Widget) -> Widget:
+    async def _mount(self, widget: Widget, *, on_rail: bool = True) -> Widget:
         transcript = self._transcript()
         # Follow the tail only if the user hasn't scrolled up to read.
         follow = transcript.scroll_y >= transcript.max_scroll_y - 2
         self._summary = None
         # What a turn draws goes on its rail; what the user wrote starts a new one.
-        if isinstance(widget, UserBlock):
+        on_rail = on_rail and self._in_turn and not isinstance(widget, UserBlock)
+        if not on_rail:
             self._rail = None
-        if self._in_turn and not isinstance(widget, UserBlock):
+        if on_rail:
             if self._rail is None:
                 self._rail = TurnRail()
                 await transcript.mount(self._rail)
+            # The first block seen on a rail starts at its top, with no gap.
+            if not any(child.display for child in self._rail.children):
+                widget.styles.margin = (0, 0, 0, 0)
             await self._rail.mount(widget)
         else:
             await transcript.mount(widget)
@@ -1148,10 +1152,11 @@ class MaxAIApp(App[None]):
             line.append(
                 " · the model's reply hit its output limit: ask for smaller steps", style=MUTED,
             )
+        # 3. The turn's rail ended with its last block: the line goes under it.
         closed = NoteLine(line)
-        await self._mount(closed)
-        # 3. The turn's rail ends here.
-        self._rail, self._summary = None, (closed, line)
+        closed.styles.margin = (1, 0, 0, 0)
+        await self._mount(closed, on_rail=False)
+        self._summary = (closed, line)
 
     # -------- APPROVALS AND QUESTIONS -------------------------------------------------
     async def _resolve_requests(self) -> str | None:
@@ -1351,23 +1356,28 @@ class MaxAIApp(App[None]):
             block = PastSummaryBlock(ctx.summary.text())
             await self._mount(block)
             block.collapse()
-        for message in ctx.messages:
-            if message.source == HARNESS_SOURCE or message.role in ("system", "tool"):
-                continue
-            if message.role == "user":
-                await self._mount(UserBlock(message.text()))
-            elif isinstance(message, AssistantMessage):
-                if message.text().strip():
-                    block = AssistantBlock()
-                    await self._mount(block)
-                    await block.write(message.text())
-                    await block.finish()
-                for call in message.tool_calls:
-                    line = Text("  ● ", style=PRIMARY)
-                    line.append("Bash" if call.tool_name == BASH else call.tool_name,
-                                style=f"bold {TEXT}")
-                    line.append(f"  {tool_summary(call.tool_name, call.parameters)}", style=DIM)
-                    await self._mount(NoteLine(line))
+        # What the agent said after each message of the user is drawn on a rail.
+        self._in_turn = True
+        try:
+            for message in ctx.messages:
+                if message.source == HARNESS_SOURCE or message.role in ("system", "tool"):
+                    continue
+                if message.role == "user":
+                    await self._mount(UserBlock(message.text()))
+                elif isinstance(message, AssistantMessage):
+                    if message.text().strip():
+                        block = AssistantBlock()
+                        await self._mount(block)
+                        await block.write(message.text())
+                        await block.finish()
+                    for call in message.tool_calls:
+                        line = Text("● ", style=PRIMARY)
+                        line.append("Bash" if call.tool_name == BASH else call.tool_name,
+                                    style=f"bold {TEXT}")
+                        line.append(f"  {tool_summary(call.tool_name, call.parameters)}", style=DIM)
+                        await self._mount(NoteLine(line))
+        finally:
+            self._in_turn, self._rail = False, None
         if ctx.todos:
             self._todos = TodoBlock(ctx.todos)
             await self._mount(self._todos)
