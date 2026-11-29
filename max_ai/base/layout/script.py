@@ -521,8 +521,8 @@ def task_run(request: Json) -> Json:
                 text=True,
                 timeout=AFTER_SECONDS,
             ).stdout
-    ended = get(folder, "exit") or {"reason": LOST, "code": None}
-    answer = {
+    ended: dict[str, t.Any] = get(folder, "exit") or {"reason": LOST, "code": None}
+    answer: dict[str, t.Any] = {
         "state": ended["reason"],
         "code": ended["code"],
         "output": printed.decode("utf-8", "replace"),
@@ -568,7 +568,7 @@ def task_state(folder: str, lines: int) -> Json:
         limit = (get(folder, "started") or 0) + (get(folder, "seconds") or 0) + GRACE_SECONDS
         watcher = get(folder, "watcher")
         running = time.time() < limit and (watcher is None or alive(watcher))
-        ended = {"reason": RUNNING if running else LOST, "code": None}
+        ended: dict[str, t.Any] = {"reason": RUNNING if running else LOST, "code": None}
     return {
         "id": os.path.basename(folder),
         "command": get(folder, "command"),

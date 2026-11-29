@@ -89,6 +89,12 @@ class Settings(BaseSettings):
         validation_alias="HARNESS_RETRY_ATTEMPTS",
         description="Tries in total for one model call: the first one plus its retries.",
     )
+    harness_task_watch_seconds: float = Field(
+        default=3,
+        gt=0,
+        validation_alias="HARNESS_TASK_WATCH_SECONDS",
+        description="How often an idle agent looks whether a background task ended.",
+    )
     harness_sandbox_seconds: float = Field(
         default=600,
         gt=0,

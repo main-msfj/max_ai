@@ -70,7 +70,7 @@ async def test_messages_left_in_the_inbox_start_the_next_turn(tmp_path):
     app = make_app(tmp_path)
     tasks = []
 
-    async def run_once(task):
+    async def run_once(task, begun=None):
         tasks.append(task)
         # The first run ends with messages still in the inbox; the second reads them.
         if len(tasks) == 1:

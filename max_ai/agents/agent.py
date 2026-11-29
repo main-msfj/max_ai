@@ -19,7 +19,7 @@ from ..base.knowledge import CoreKnowledgeRegistry
 from ..base.layer import CoreLayer
 from ..base.loop import CoreLoop, LoopState, Stop
 from ..base.middleware import CoreMiddleware
-from ..base.sandbox import SandboxCore
+from ..base.sandbox import SandboxCore, TaskStatus
 from ..base.skills import SkillsCore
 from ..base.tools import CoreTool
 from ..capabilities.mcp import MCPClientManager
@@ -243,13 +243,73 @@ class Agent(ComponentBase[AgentSpec]):
         """Run one turn and give out what happens. ``task`` is what the user
         says now; None goes on with ``ctx`` (an approval was answered).
         ``state`` is filled with how the turn ended;"""
+        async for event in self._events(task, ctx, state or LoopState(), stream):
+            yield event
+
+    async def watch_tasks(
+        self,
+        ctx: RunContext,
+        *,
+        state: LoopState | None = None,
+        stream: bool = False,
+    ) -> AsyncGenerator[CoreEvent]:
+        """Wait until a background task ``ctx`` expects has ended, then run
+        the turn that tells the model and give out what happens, as
+        ``run_stream_events`` does. Nothing comes out when no task is
+        expected any more, or the agent is closed."""
+        while ctx.tasks and not self._closed:
+            # 1. None has ended yet: look again in a while.
+            if not await self._tasks_ended(ctx):
+                await asyncio.sleep(setting.harness_task_watch_seconds)
+                continue
+            # 2. One ended: a turn tells the model, unless another turn did meanwhile.
+            told = False
+            events = self._events(
+                None, ctx, state or LoopState(), stream, only_if=lambda: self._tasks_ended(ctx)
+            )
+            async for event in events:
+                told = True
+                yield event
+            if told:
+                return
+
+    async def _tasks_ended(self, ctx: RunContext) -> bool:
+        """Whether a background task ``ctx`` still expects has ended. It
+        only looks: the turn is the one that tells the model."""
+        # 1. Nothing to tell, or someone must answer first: not now.
+        waits = any(
+            record.is_pending_approval or record.is_awaiting_input
+            for record in ctx.tool_state.records.values()
+        )
+        if not ctx.tasks or not ctx.session_id or waits:
+            return False
+        # 2. One that no longer runs, or that is gone, has ended.
+        try:
+            box = await self._sandbox(ctx)
+            if box is None:
+                return False
+            found = await box.tasks(ctx.session_id, lines=0)
+        except Exception:  # noqa: BLE001 — a look that fails is tried again
+            logger.warning("The background tasks could not be read", exc_info=True)
+            return False
+        running = {task.id for task in found if task.state is TaskStatus.RUNNING}
+        return any(task_id not in running for task_id in ctx.tasks)
+
+    async def _events(
+        self,
+        task: str | None,
+        ctx: RunContext | None,
+        state: LoopState,
+        stream: bool,
+        only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
+    ) -> AsyncGenerator[CoreEvent]:
+        """One turn, counted while it runs so ``close()`` can wait for it."""
         if self._closed:
             raise RuntimeError(self.CLOSED)
-        # A run that started is counted until it ends, so close() can wait for it.
         self._active += 1
         self._idle.clear()
         try:
-            async for item in self._turn(task, ctx, state or LoopState(), stream):
+            async for item in self._turn(task, ctx, state, stream, only_if):
                 yield item
         finally:
             self._active -= 1
@@ -304,12 +364,16 @@ class Agent(ComponentBase[AgentSpec]):
         ctx: RunContext | None,
         state: LoopState,
         stream: bool,
+        only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
-        """One turn over ``ctx``: each step below is one small method."""
+        """One turn over ``ctx``: each step below is one small method.
+        ``only_if`` is asked once the session is this turn's: False, no turn."""
         ctx = ctx if ctx is not None else RunContext()
         ctx.session_id = ctx.session_id or ctx.run_id
         # 1. Messages of one session wait for each other; other sessions overlap.
         async with self._lock(ctx):
+            if only_if is not None and not await only_if():
+                return
             # 2. What the user says enters as steering: the loop puts it in the
             #    conversation and closes a question left without answer.
             if task is not None:
