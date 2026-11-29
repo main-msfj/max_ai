@@ -467,9 +467,9 @@ async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tm
             tool_result=ToolResult.success_result("c1", "Started", metadata={"task_id": "1"}),
         ))
         await pilot.pause(0.2)
-        assert "Bash  ↗ background  Wait" in app.query_one(ToolBlock)._title().plain
+        assert "Bash  Wait" in app.query_one(ToolBlock)._title().plain
         started = [str(line.render()) for line in app.query(NoteLine)]
-        assert any(line.startswith("◇ Background task 1 started") for line in started)
+        assert any(line.startswith("○ Background task 1 started") for line in started)
         # 3. It ends: the harness's note is shown as one line, verbose or not.
         await box.stop_task(app.context.session_id, task_id)
         del app.context.tasks[task_id]
@@ -479,7 +479,7 @@ async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tm
         ))
         await pilot.pause(0.3)
         lines = [str(line.render()) for line in app.query(NoteLine)]
-        assert "◇ Background task 1: stopped." in lines and "running" not in usage()
+        assert "○ Background task 1: stopped." in lines and "running" not in usage()
 
 
 @pytest.mark.asyncio
@@ -514,11 +514,23 @@ async def test_ctrl_g_sends_the_command_that_is_waited_for_to_the_background(tmp
             tool_result=ToolResult.success_result("c1", BashTool.SENT.format(id="1"), metadata={"task_id": "1"}),
         ))
         await pilot.pause(0.2)
-        assert "Bash  ↗ background  Run the tests" in block._title().plain
+        assert "Bash  Run the tests" in block._title().plain
         assert "sent to the background as task 1" in block._out().plain
         assert "The user sent" not in block._out().plain
         lines = [str(line.render()) for line in app.query(NoteLine)]
-        assert any(line.startswith("◇ Background task 1 started") for line in lines)
+        assert any(line.startswith("○ Background task 1 started") for line in lines)
+        # An approved call says it on the line of its approval: one line, not two.
+        record = ToolCallRecord(id="c2", tool_name="bash", parameters=call)
+        app.context.tool_state.add(record)
+        await app._apply_approval(record, 0, [])
+        await app._write_event(ToolCallResponseEvent(
+            source="t", tool_call_id="c2",
+            tool_result=ToolResult.success_result("c2", BashTool.SENT.format(id="2"), metadata={"task_id": "2"}),
+        ))
+        await pilot.pause(0.2)
+        lines = [str(line.render()) for line in app.query(NoteLine)]
+        assert "○ bash: approved once · background task 2 started · /tasks lists them" in lines
+        assert not any("Background task 2" in line for line in lines)
         # A command the model itself left running never offers the key.
         asked = ToolBlock("bash", {**call, "background": True})
         assert not asked.can_send

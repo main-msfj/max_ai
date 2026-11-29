@@ -29,14 +29,14 @@ def event_line(event: CoreEvent) -> Text:
     if etype == "tool_call":
         icon, color, label = "▶", "cyan", f"{data.get('tool_name', '?')} · calling"
     elif etype == "tool_auto_approval":
-        icon, color = "◆", "green"
+        icon, color = "●", "green"
         label = f"{data.get('tool_name', '?')} · auto-approved"
     elif etype == "tool_call_response":
         # No tool_name on this event — the ToolCallEvent line right above
         # it already named the tool; repeating it here would be noise.
         result: dict[str, t.Any] = data.get("tool_result") or {}
         ok = result.get("success")
-        icon, color = ("◆", "green") if ok else ("◆", "red")
+        icon, color = ("●", "green") if ok else ("●", "red")
         ms = _duration_ms(result)
         tail = f" ({ms}ms)" if ms is not None else ""
         label = f"done{tail}" if ok else f"failed{tail}: {str(result.get('error', ''))[:60]}"
@@ -47,16 +47,16 @@ def event_line(event: CoreEvent) -> Text:
         icon = "■"
         label = f"turn ended · {data.get('finish_reason', '?')}"
     elif etype == "loop_notice":
-        icon, color = "◇", "yellow"
+        icon, color = "○", "yellow"
         message = str(data.get("message", "")).replace("\n", " ")[:120]
         label = f"harness · {data.get('kind', '?')}" + (f" — {message}" if message else "")
     elif etype == "todos":
-        icon, label = "◇", f"todos · {len(data.get('todos', []))} items"
+        icon, label = "○", f"todos · {len(data.get('todos', []))} items"
     elif etype == "user_input_request":
         # The CLI renders the question and its choices together in a prompt card.
         icon, color, label = "", "", ""
     elif etype in ("error", "fatal_error"):
-        icon, color = "◆", "red"
+        icon, color = "●", "red"
         kind = data.get("error_type") or etype
         label = f"{kind}: {str(data.get('error_message', ''))[:160]}"
     elif "path" in data:

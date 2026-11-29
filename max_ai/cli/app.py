@@ -70,6 +70,7 @@ from .blocks import (
     ThinkingBlock,
     TodoBlock,
     ToolBlock,
+    TurnRail,
     UserBlock,
     WelcomeBox,
     _k,  # pyright: ignore[reportPrivateUsage]
@@ -117,6 +118,7 @@ COMMANDS = {
 
 PLACEHOLDER = 'Try "summarize this project"  ·  @file  ·  !cmd  ·  /help'
 FORM_PLACEHOLDER = "↑↓ ←→ enter · 1-9 to pick · or type your own answer"
+LIST_PLACEHOLDER = "↑↓ choose · enter open · esc cancel"
 APPROVAL_PLACEHOLDER = "Pick an option (click, or type its number) or write a new message…"
 
 # Rendered as their own blocks instead of a generic ToolBlock.
@@ -223,6 +225,12 @@ class MaxAIApp(App[None]):
         self._agent_name = agent.name
         self._form: QuestionForm | None = None
         self._todo_call_ids: set[str] = set()
+        # The "approved once" line of each call that waits for its result.
+        self._approved: dict[str, tuple[NoteLine, Text]] = {}
+        self._in_turn = False  # a turn of the agent is being drawn
+        self._rail: TurnRail | None = None  # where that turn is drawn
+        # The line that closed the last turn, while nothing came after it.
+        self._summary: tuple[NoteLine, Text] | None = None
         self._todos: TodoBlock | None = None
         self._tasks_shown = 0  # background tasks the usage line counts now
         self._skills: list[tuple[str, str]] = []  # name and description
@@ -311,11 +319,25 @@ class MaxAIApp(App[None]):
     def _transcript(self) -> Transcript:
         return self.query_one("#transcript", Transcript)
 
-    async def _mount(self, widget: Widget) -> Widget:
+    async def _mount(self, widget: Widget, *, on_rail: bool = True) -> Widget:
         transcript = self._transcript()
         # Follow the tail only if the user hasn't scrolled up to read.
         follow = transcript.scroll_y >= transcript.max_scroll_y - 2
-        await transcript.mount(widget)
+        self._summary = None
+        # What a turn draws goes on its rail; what the user wrote starts a new one.
+        on_rail = on_rail and self._in_turn and not isinstance(widget, UserBlock)
+        if not on_rail:
+            self._rail = None
+        if on_rail:
+            if self._rail is None:
+                self._rail = TurnRail()
+                await transcript.mount(self._rail)
+            # The first block seen on a rail starts at its top, with no gap.
+            if not any(child.display for child in self._rail.children):
+                widget.styles.margin = (0, 0, 0, 0)
+            await self._rail.mount(widget)
+        else:
+            await transcript.mount(widget)
         if follow:
             transcript.scroll_end(animate=False)
         return widget
@@ -325,11 +347,15 @@ class MaxAIApp(App[None]):
         if transcript.scroll_y >= transcript.max_scroll_y - 4:
             transcript.scroll_end(animate=False)
 
-    async def _write_system(self, message: str, style: str = DIM) -> None:
+    @staticmethod
+    def _system_line(message: str, style: str = DIM) -> Text:
         line = Text()
-        line.append("◇ ", style=SYSTEM if style == DIM else style)
+        line.append("○ ", style=SYSTEM if style == DIM else style)
         line.append(message, style=style)
-        await self._mount(NoteLine(line))
+        return line
+
+    async def _write_system(self, message: str, style: str = DIM) -> None:
+        await self._mount(NoteLine(self._system_line(message, style)))
 
     async def _write_user(self, value: str) -> None:
         await self._mount(UserBlock(value))
@@ -359,7 +385,9 @@ class MaxAIApp(App[None]):
         status = self._static("#status")
         if status is None:
             return
-        if not self._busy:
+        # A list to pick from says how by itself: no line about waiting.
+        listed = self._form is not None and self._form.questions[0].only_options
+        if not self._busy or listed:
             status.display = False
             return
         status.display = True
@@ -427,6 +455,7 @@ class MaxAIApp(App[None]):
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:
         await self._transcript().remove_children()
+        self._rail = self._summary = None
         self._tools.clear()
         self._todos = None
         await self._write_system("Screen cleared (the conversation is kept — /clear resets it).")
@@ -555,7 +584,7 @@ class MaxAIApp(App[None]):
         if waiting and self._form is not None:
             self._form.enter(value or None)
             if not self._form.typing:
-                prompt.placeholder = FORM_PLACEHOLDER
+                prompt.placeholder = self._form_placeholder()
             return
         if not value:
             return
@@ -642,6 +671,11 @@ class MaxAIApp(App[None]):
         self._menu().show(matches, PRIMARY)
         self.query_one("#prompt", PromptEditor).menu_open = True
 
+    def _form_placeholder(self) -> str:
+        form = self._form
+        listed = form is not None and form.questions[0].only_options
+        return LIST_PLACEHOLDER if listed else FORM_PLACEHOLDER
+
     def _pick_by_number(self, prompt: TextArea, text: str) -> bool:
         """While a question or approval waits, a lone digit picks that option."""
         future = self._request_future
@@ -662,18 +696,18 @@ class MaxAIApp(App[None]):
     def on_prompt_editor_menu_move(self, event: PromptEditor.MenuMove) -> None:
         if self._form is not None:
             self._form.move(event.delta)
-            self.query_one("#prompt", PromptEditor).placeholder = FORM_PLACEHOLDER
+            self.query_one("#prompt", PromptEditor).placeholder = self._form_placeholder()
             return
         self._menu().move(event.delta)
 
     def on_prompt_editor_tab_move(self, event: PromptEditor.TabMove) -> None:
         if self._form is not None:
             self._form.switch(event.delta)
-            self.query_one("#prompt", PromptEditor).placeholder = FORM_PLACEHOLDER
+            self.query_one("#prompt", PromptEditor).placeholder = self._form_placeholder()
 
     def on_question_form_typing_finished(self, event: QuestionForm.TypingFinished) -> None:
         prompt = self.query_one("#prompt", PromptEditor)
-        prompt.placeholder = FORM_PLACEHOLDER
+        prompt.placeholder = self._form_placeholder()
         prompt.focus()
 
     def on_question_form_completed(self, event: QuestionForm.Completed) -> None:
@@ -983,7 +1017,15 @@ class MaxAIApp(App[None]):
             return
         # A background task ended: said always, with how it ended.
         if isinstance(event, LoopNoticeEvent) and event.message.startswith(_TASK_NOTE):
-            await self._mount(NoteLine(f"◇ {event.message.splitlines()[0]}", style=SYSTEM))
+            note = event.message.splitlines()[0]
+            # On the line that closed the last turn when nothing came after it.
+            if self._summary is not None:
+                closed, line = self._summary
+                line.append(" · ", style=MUTED)
+                line.append(note[0].lower() + note[1:], style=SYSTEM)
+                closed.update(line)
+                return
+            await self._mount(NoteLine(f"○ {note}", style=SYSTEM))
             return
         etype = event.event_type
         if etype in _NEVER_SHOWN:
@@ -1033,10 +1075,19 @@ class MaxAIApp(App[None]):
         # 5. A command was left running: one line says so, with its number.
         result = event.tool_result
         started = result.metadata.get("task_id") if result is not None and result.success else None
+        approved = self._approved.pop(event.tool_call_id, None)
         if started is not None:
-            line = Text(f"◇ Background task {started} started", style=SYSTEM)
-            line.append(" · /tasks lists them, and you are told when it ends", style=DIM)
-            await self._mount(NoteLine(line))
+            # On the line of its approval when it was asked, else on its own.
+            line = Text("○ ", style=SYSTEM) if approved is None else approved[1].copy()
+            if approved is not None:
+                line.append(" · ", style=DIM)
+            word = "Background" if approved is None else "background"
+            line.append(f"{word} task {started} started", style=SYSTEM)
+            line.append(" · /tasks lists them", style=DIM)
+            if approved is None:
+                await self._mount(NoteLine(line))
+            else:
+                approved[0].update(line)
             self._refresh_usage()
 
     def _close_finished_blocks(self) -> None:
@@ -1065,7 +1116,7 @@ class MaxAIApp(App[None]):
         if not todos:
             return
         await self._finish_assistant()
-        children = self._transcript().children
+        children = (self._rail or self._transcript()).children
         if self._todos is not None and children and children[-1] is self._todos:
             self._todos.update_todos(todos)
             return
@@ -1088,7 +1139,7 @@ class MaxAIApp(App[None]):
         # 2. The line.
         elapsed = int(time.monotonic() - (self._turn_started_at or time.monotonic()))
         if state.finish_reason == "stop":
-            line = Text(f"◆ Done in {elapsed}s", style=f"bold {SUCCESS}")
+            line = Text(f"● Done in {elapsed}s", style=f"bold {SUCCESS}")
         else:
             color = ERROR if state.finish_reason in ("error", "cancelled") else WARNING
             line = Text(f"■ Stopped after {elapsed}s", style=f"bold {color}")
@@ -1101,7 +1152,11 @@ class MaxAIApp(App[None]):
             line.append(
                 " · the model's reply hit its output limit: ask for smaller steps", style=MUTED,
             )
-        await self._mount(NoteLine(line))
+        # 3. The turn's rail ended with its last block: the line goes under it.
+        closed = NoteLine(line)
+        closed.styles.margin = (1, 0, 0, 0)
+        await self._mount(closed, on_rail=False)
+        self._summary = (closed, line)
 
     # -------- APPROVALS AND QUESTIONS -------------------------------------------------
     async def _resolve_requests(self) -> str | None:
@@ -1191,7 +1246,11 @@ class MaxAIApp(App[None]):
                                      style=WARNING)
             return
         if not always:
-            await self._write_system(f"{name}: approved once", style=SUCCESS)
+            # Kept: a command sent to the background says so on this same line.
+            line = self._system_line(f"{name}: approved once", SUCCESS)
+            note = NoteLine(line)
+            self._approved[record.id] = (note, line)
+            await self._mount(note)
             return
         rules = Permissions.rules_for(name, record.parameters)
         kept.extend(rules)
@@ -1227,7 +1286,7 @@ class MaxAIApp(App[None]):
     def _start_line(self) -> Text:
         """One line under the banner: the session, the MCP servers and
         where the files are. The details are in /session and /mcp."""
-        line = Text("◇ ", style=SYSTEM)
+        line = Text("○ ", style=SYSTEM)
         line.append(f"session {self.context.session_id}", style=TEXT)
         if self.store is None:
             line.append(" (not saved)", style=WARNING)
@@ -1277,6 +1336,7 @@ class MaxAIApp(App[None]):
         self._stop_watching()
         self.context = ctx
         await self._transcript().remove_children()
+        self._rail = self._summary = None
         self._tools.clear()
         self._todos = None
         await self._replay(ctx)
@@ -1296,23 +1356,28 @@ class MaxAIApp(App[None]):
             block = PastSummaryBlock(ctx.summary.text())
             await self._mount(block)
             block.collapse()
-        for message in ctx.messages:
-            if message.source == HARNESS_SOURCE or message.role in ("system", "tool"):
-                continue
-            if message.role == "user":
-                await self._mount(UserBlock(message.text()))
-            elif isinstance(message, AssistantMessage):
-                if message.text().strip():
-                    block = AssistantBlock()
-                    await self._mount(block)
-                    await block.write(message.text())
-                    await block.finish()
-                for call in message.tool_calls:
-                    line = Text("  ● ", style=PRIMARY)
-                    line.append("Bash" if call.tool_name == BASH else call.tool_name,
-                                style=f"bold {TEXT}")
-                    line.append(f"  {tool_summary(call.tool_name, call.parameters)}", style=DIM)
-                    await self._mount(NoteLine(line))
+        # What the agent said after each message of the user is drawn on a rail.
+        self._in_turn = True
+        try:
+            for message in ctx.messages:
+                if message.source == HARNESS_SOURCE or message.role in ("system", "tool"):
+                    continue
+                if message.role == "user":
+                    await self._mount(UserBlock(message.text()))
+                elif isinstance(message, AssistantMessage):
+                    if message.text().strip():
+                        block = AssistantBlock()
+                        await self._mount(block)
+                        await block.write(message.text())
+                        await block.finish()
+                    for call in message.tool_calls:
+                        line = Text("● ", style=PRIMARY)
+                        line.append("Bash" if call.tool_name == BASH else call.tool_name,
+                                    style=f"bold {TEXT}")
+                        line.append(f"  {tool_summary(call.tool_name, call.parameters)}", style=DIM)
+                        await self._mount(NoteLine(line))
+        finally:
+            self._in_turn, self._rail = False, None
         if ctx.todos:
             self._todos = TodoBlock(ctx.todos)
             await self._mount(self._todos)
@@ -1330,7 +1395,7 @@ class MaxAIApp(App[None]):
                 await self._write_system("No other saved conversations yet.")
                 return
             question = Question(
-                record_id="resume", text="Resume which conversation?", header="Resume",
+                record_id="resume", text="Conversations", header="Resume", only_options=True,
                 options=[(s.title or "(untitled)", self._session_detail(s)) for s in sessions],
                 values=[s.session_id for s in sessions],
             )
@@ -1373,6 +1438,7 @@ class MaxAIApp(App[None]):
         """One turn of the user, through every approval and question it asks.
         ``begun``: a turn the agent started by itself, drawn from where it is."""
         self._busy, self._interrupting = True, False
+        self._in_turn = True
         try:
             # 1. Runs follow while calls wait for the user; None goes on after an answer.
             waiting = ask_first
@@ -1401,6 +1467,7 @@ class MaxAIApp(App[None]):
         finally:
             await self._finish_assistant()
             self._close_finished_blocks()
+            self._in_turn, self._rail = False, None
             await self._save(self.context)
             self._job = None
             self._busy = self._waiting = self._interrupting = False
@@ -1518,7 +1585,7 @@ class MaxAIApp(App[None]):
         await self._mount(form)
         self._form = form
         prompt.menu_open = prompt.tabs_open = True
-        prompt.placeholder = FORM_PLACEHOLDER
+        prompt.placeholder = self._form_placeholder()
         self._request_future = asyncio.get_running_loop().create_future()
         self._waiting = True
         self._refresh_status()

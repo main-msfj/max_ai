@@ -49,7 +49,7 @@ from .theme import (
 
 # Neutral text and surfaces; PRIMARY only for accents (glyphs, spinner,
 # focus/hover, command names). Colors live in theme.py.
-SPINNER = "◇◈◆◈"
+SPINNER = "○○●●"
 
 
 def _plural(count: int, word: str) -> str:
@@ -87,7 +87,7 @@ class UserBlock(Static):
     def __init__(self, text: str) -> None:
         body = Text()
         body.append("❯ ", style=f"bold {PRIMARY}")
-        body.append(text, style=f"bold {TEXT}")
+        body.append(text, style=TEXT)
         super().__init__(body)
 
 
@@ -130,13 +130,21 @@ class CodeMarkdown(Markdown):
     BLOCKS = {**Markdown.BLOCKS, "fence": NumberedFence, "code_block": NumberedFence}
 
 
+class TurnRail(Vertical):
+    """All a turn of the agent draws, a line down its left side from where
+    it starts to where it ends."""
+
+    DEFAULT_CSS = f"""
+    TurnRail {{ height: auto; margin: 1 0 0 0; padding: 0 0 0 1; border-left: solid {MUTED}; }}
+    """
+
+
 class AssistantBlock(Horizontal):
-    """``✦`` + streamed Markdown. Streaming goes through MarkdownStream so a long
+    """Streamed Markdown. Streaming goes through MarkdownStream so a long
     answer isn't re-parsed from scratch on every chunk."""
 
     DEFAULT_CSS = f"""
     AssistantBlock {{ height: auto; margin: 1 0 0 0; }}
-    AssistantBlock > .bullet {{ width: 2; color: {PRIMARY}; }}
     AssistantBlock > Markdown {{ width: 1fr; margin: 0; padding: 0; background: transparent; }}
     AssistantBlock Markdown MarkdownBlock:dark > .code_inline {{ background: transparent; color: {CODE}; }}
     AssistantBlock Markdown MarkdownBlock > .strong {{ color: {TEXT}; text-style: bold; }}
@@ -152,7 +160,6 @@ class AssistantBlock(Horizontal):
         self._stream: MarkdownStream | None = None
 
     def compose(self):
-        yield Static("✦", classes="bullet")
         yield CodeMarkdown("")
 
     async def write(self, chunk: str) -> None:
@@ -249,7 +256,7 @@ class ThinkingBlock(FoldBlock):
 
     def _header(self) -> Text:
         header = Text()
-        header.append("◈ ", style=PRIMARY)
+        header.append("○ ", style=PRIMARY)
         if not self.done:
             header.append("Thinking…", style="italic")
             return header
@@ -366,7 +373,7 @@ class CompactionBlock(FoldBlock):
         self.collapse()
 
     def _header(self) -> Text:
-        header = Text("◇ ", style=f"bold {PRIMARY}")
+        header = Text("○ ", style=f"bold {PRIMARY}")
         if not self.done:
             header.append("Compacting context…", style=f"italic {MUTED}")
             return header
@@ -410,7 +417,7 @@ class PastSummaryBlock(FoldBlock):
         return bool(self.summary)
 
     def _header(self) -> Text:
-        header = Text("◇ ", style=f"bold {PRIMARY}")
+        header = Text("○ ", style=f"bold {PRIMARY}")
         header.append("Earlier messages were summarized", style=f"bold {MUTED}")
         return self._fold_hint(header)
 
@@ -453,6 +460,8 @@ class Question(t.NamedTuple):
     header: str | None = None
     # Several options can be chosen; the answer is then a list.
     multi_select: bool = False
+    # Only what is listed can be picked: no "Other" row, details at the right.
+    only_options: bool = False
 
 
 class OptionRow(Static):
@@ -485,6 +494,7 @@ class QuestionForm(Vertical):
     QuestionForm > .option {{ height: 1; display: none; }}
     QuestionForm > .option.-current {{ display: block; }}
     QuestionForm > .hint {{ color: {DIM}; margin-top: 1; }}
+    QuestionForm.-list > .hint {{ display: none; }}
     QuestionForm > Input, QuestionForm > Input:focus {{
         display: none; height: 1; border: none; padding: 0 1; margin-left: 5;
         background: {ELEMENT}; color: {TEXT};
@@ -525,13 +535,14 @@ class QuestionForm(Vertical):
         yield Static(classes="tabs")
         yield Static(classes="question")
         for q, question in enumerate(self.questions):
-            for index in range(len(question.options) + 1):
+            for index in range(self._rows(q)):
                 yield OptionRow(q, index)
         yield Input(placeholder="Type your answer · enter to send · esc to go back")
         yield Static(classes="hint")
         yield Static(classes="summary")
 
     def on_mount(self) -> None:
+        self.set_class(self.questions[0].only_options, "-list")
         self.redraw()
         if not self.questions[0].values:
             self.pick(0, 0)  # nothing to choose: straight to the text field
@@ -549,8 +560,16 @@ class QuestionForm(Vertical):
     def on_submit_tab(self) -> bool:
         return self.has_submit and self.current == len(self.questions)
 
+    def on_resize(self) -> None:
+        # The details of a list sit at the right edge: it moved.
+        self.redraw()
+
+    def _rows(self, q: int) -> int:
+        """The options of question ``q``, and its "Other" row when it has one."""
+        return len(self.questions[q].values) + (0 if self.questions[q].only_options else 1)
+
     def _is_other(self, q: int, index: int) -> bool:
-        return index == len(self.questions[q].values)
+        return not self.questions[q].only_options and index == len(self.questions[q].values)
 
     def _tab_title(self, question: Question) -> str:
         if question.header:
@@ -637,6 +656,15 @@ class QuestionForm(Vertical):
                 line.append(" — type your own answer", style=DIM)
             return line
         label, description = self.questions[q].options[index]
+        # A list: the label at the left, its detail at the right edge.
+        if self.questions[q].only_options:
+            room = max(self.content_size.width - len(line) - len(description) - 2, 8)
+            label = label if len(label) <= room else label[: room - 1] + "…"
+            line.append(label.ljust(room), style=f"bold {TEXT}" if highlighted else TEXT)
+            line.append(f"  {description}", style=TEXT if highlighted else DIM)
+            if highlighted:
+                line.stylize(f"on {ELEMENT}")
+            return line
         chosen = self.questions[q].values[index] in self._chosen(q)
         style = f"bold {SUCCESS}" if chosen else (f"bold {TEXT}" if highlighted else TEXT)
         mark = ("[x] " if chosen else "[ ] ") if several else ""
@@ -672,7 +700,7 @@ class QuestionForm(Vertical):
         if self.done or self.on_submit_tab:
             return
         self._close_field()
-        count = len(self.questions[self.current].values) + 1
+        count = self._rows(self.current)
         self.highlight[self.current] = (self.highlight[self.current] + delta) % count
         self.redraw()
 
@@ -724,7 +752,7 @@ class QuestionForm(Vertical):
         if self.done or self.typing or self.on_submit_tab:
             return False
         question = self.questions[self.current]
-        if not question.values or not 1 <= number <= len(question.values) + 1:
+        if not question.values or not 1 <= number <= self._rows(self.current):
             return False
         self.pick(self.current, number - 1)
         return True
@@ -802,7 +830,7 @@ _INTERRUPTED = "interrupted"
 
 
 class ToolBlock(Vertical):
-    """``◆ Name  what it does``, then a short card: ``IN`` with what goes in
+    """``● Name  what it does``, then a short card: ``IN`` with what goes in
     (the command, or the lines a file tool changes) and ``OUT`` with how it
     went. Folded it shows a few lines of each; a click opens it whole.
 
@@ -895,21 +923,17 @@ class ToolBlock(Vertical):
         if self.result is None:
             dot.append(SPINNER[self._frame % len(SPINNER)] + " ", style=f"bold {PRIMARY}")
         elif self._interrupted:
-            dot.append("◇ ", style=f"bold {DIM}")
+            dot.append("○ ", style=f"bold {DIM}")
         elif self.result.success and exit_code(self.result) in (None, 0):
-            dot.append("◆ ", style=f"bold {SUCCESS}")
+            dot.append("● ", style=f"bold {SUCCESS}")
         else:
-            dot.append("◆ ", style=f"bold {ERROR}")
-        # A command left running says so beside its name, where it is seen.
-        background = self.is_bash and (bool(self.parameters.get("background")) or bool(self.sent))
+            dot.append("● ", style=f"bold {ERROR}")
         summary = tool_summary(self.tool_name, {**self.parameters, "background": False})
         if len(summary) > 90:
             summary = summary[:87] + "…"
         # Bash: its description is the title; the command goes on the IN line.
         if self.is_bash:
             dot.append("Bash", style=f"bold {TEXT}")
-            if background:
-                dot.append("  ↗ background", style=f"bold {PRIMARY}")
             if summary:
                 dot.append(f"  {summary}", style=MUTED)
             return dot.append_text(self._meta())
@@ -983,7 +1007,7 @@ class ToolBlock(Vertical):
         """What the user sees when a call asks to run: what it is, what
         goes in, and why it is asked."""
         # 1. The same title as the tool's block: its name and what it does.
-        card = Text("◆ ", style=f"bold {PRIMARY}")
+        card = Text("● ", style=f"bold {PRIMARY}")
         card.append(tool_label(tool_name), style=f"bold {TEXT}")
         if summary := tool_summary(tool_name, parameters):
             card.append(f"  {summary}", style=TEXT if tool_name != BASH else MUTED)
