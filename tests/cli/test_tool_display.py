@@ -83,7 +83,7 @@ def test_a_command_and_what_it_printed_show_a_few_lines_until_opened():
         "OUT  out 0", "     out 1", "     out 2", "     … +6 lines · click to open",
     ]
     # How it went is at the end of the title, not in a line of its own.
-    assert block._title().plain.startswith("◆ Bash  Run the steps  exit 3")
+    assert block._title().plain.startswith("● Bash  Run the steps  exit 3")
     block.add_class("-expanded")
     assert len(block._input().plain.splitlines()) == 10 and len(block._out().plain.splitlines()) == 9
 
@@ -105,7 +105,7 @@ def test_the_card_of_a_call_that_asks_shows_what_goes_in_and_why():
     command = "if [ -e .env ]; then printf 'a; b\\n'; cat .env; fi && ls"
     card = ToolBlock.approval("bash", {"command": command, "description": "Read the keys"}, "it names a file of keys")
     assert card.plain.splitlines() == [
-        "◆ Bash  Read the keys", "",
+        "● Bash  Read the keys", "",
         "  IN   if [ -e .env ];", "       then printf 'a; b\\n';", "       cat .env;", "       fi && ls", "",
         "  WHY  it names a file of keys",
     ]

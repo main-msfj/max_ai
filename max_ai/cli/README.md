@@ -4,19 +4,19 @@ The MaxAI terminal UI (lilac accent, diamond glyphs) for a configured `Agent`. T
 stack of widgets, not a text log, so every piece of a turn stays live:
 
 - **Thinking** streams into a box, then folds to one line
-  (`◈ Thought for 3s · 120 words`). Click it to expand/collapse.
+  (`○ Thought for 3s · 120 words`). Click it to expand/collapse.
   It's optional: `run_cli(agent, show_thinking=False)` starts hidden, and
   `ctrl+t` / `/thinking` toggles it at runtime (past thoughts are kept).
-- **Tool calls** render as `◆ name(main argument)` with `╰─ summary` under
+- **Tool calls** render as `● name(main argument)` with `╰─ summary` under
   it; a diamond spinner shows while running, then turns green/red when done.
   Click to expand the output.
-- **Status line** while working: `◈ Thinking… (12s · ↓ 340 tokens · esc to
+- **Status line** while working: `○ Thinking… (12s · ↓ 340 tokens · esc to
   interrupt)`. `esc` stops the turn; what it already did stays in the
   conversation, and the model is told it was interrupted.
 - **Send while it works**: `enter` during a turn adds your message to it; the
   model reads it on its next call (after the running tool, or right after the
   answer it was writing). `/commands` and `!shell` wait for the turn to end.
-- **Bash** calls read `◆ Bash  <description>`, then `$ command` and
+- **Bash** calls read `● Bash  <description>`, then `$ command` and
   `╰─` with what it printed (click to expand).
 - **Todos** (`write_todos`) is a list under `● Todos 2/5 · current item`;
   consecutive updates refresh the same box.
@@ -29,7 +29,7 @@ stack of widgets, not a text log, so every piece of a turn stays live:
   its number. "Always allow" keeps the rule in the user's `setting.json`
   (only with a sandbox, never for a dangerous command). Typing anything
   else is a new message: the call is closed without running.
-- **One summary line per turn**: `◆ Done in 16s · 3 model calls`, or
+- **One summary line per turn**: `● Done in 16s · 3 model calls`, or
   `■ Stopped after …` with the reason (max iterations, length, error).
 
 | Input | Action |

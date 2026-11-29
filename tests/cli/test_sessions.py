@@ -117,6 +117,10 @@ async def test_resume_picker_switches_conversation(tmp_path):
             await pilot.pause(0.3)
             form = app.query_one(QuestionForm)
             assert form.questions[0].values == ["recent", "old"]  # newest first
+            # A list: one row per conversation, no "Other", its age at the right.
+            rows = [str(row.render()) for row in form.query(".option")]
+            assert len(rows) == 2 and rows[0].startswith("❯ tema reciente")
+            assert rows[0].rstrip().endswith("2 msgs") and not app.query_one("#status").display
             await pilot.press("down")  # highlight "old"
             await pilot.press("enter")
             await idle(app, pilot)

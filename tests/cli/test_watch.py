@@ -32,7 +32,7 @@ async def test_a_task_that_ends_while_nobody_writes_is_told_by_itself(tmp_path, 
                 if list(app.query(AssistantBlock)) and not app._busy:
                     break
             lines = [str(line.render()) for line in app.query(NoteLine)]
-            assert "◇ Background task 1: done, exit code 0." in lines
+            assert "○ Background task 1: done, exit code 0." in lines
             assert len(list(app.query(AssistantBlock))) == 1
             # 3. Nothing is expected any more: nobody waits.
             await pilot.pause(0.3)
