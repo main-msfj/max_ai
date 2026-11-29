@@ -70,6 +70,7 @@ from .blocks import (
     ThinkingBlock,
     TodoBlock,
     ToolBlock,
+    TurnRail,
     UserBlock,
     WelcomeBox,
     _k,  # pyright: ignore[reportPrivateUsage]
@@ -226,6 +227,10 @@ class MaxAIApp(App[None]):
         self._todo_call_ids: set[str] = set()
         # The "approved once" line of each call that waits for its result.
         self._approved: dict[str, tuple[NoteLine, Text]] = {}
+        self._in_turn = False  # a turn of the agent is being drawn
+        self._rail: TurnRail | None = None  # where that turn is drawn
+        # The line that closed the last turn, while nothing came after it.
+        self._summary: tuple[NoteLine, Text] | None = None
         self._todos: TodoBlock | None = None
         self._tasks_shown = 0  # background tasks the usage line counts now
         self._skills: list[tuple[str, str]] = []  # name and description
@@ -318,7 +323,17 @@ class MaxAIApp(App[None]):
         transcript = self._transcript()
         # Follow the tail only if the user hasn't scrolled up to read.
         follow = transcript.scroll_y >= transcript.max_scroll_y - 2
-        await transcript.mount(widget)
+        self._summary = None
+        # What a turn draws goes on its rail; what the user wrote starts a new one.
+        if isinstance(widget, UserBlock):
+            self._rail = None
+        if self._in_turn and not isinstance(widget, UserBlock):
+            if self._rail is None:
+                self._rail = TurnRail()
+                await transcript.mount(self._rail)
+            await self._rail.mount(widget)
+        else:
+            await transcript.mount(widget)
         if follow:
             transcript.scroll_end(animate=False)
         return widget
@@ -436,6 +451,7 @@ class MaxAIApp(App[None]):
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:
         await self._transcript().remove_children()
+        self._rail = self._summary = None
         self._tools.clear()
         self._todos = None
         await self._write_system("Screen cleared (the conversation is kept — /clear resets it).")
@@ -997,7 +1013,15 @@ class MaxAIApp(App[None]):
             return
         # A background task ended: said always, with how it ended.
         if isinstance(event, LoopNoticeEvent) and event.message.startswith(_TASK_NOTE):
-            await self._mount(NoteLine(f"○ {event.message.splitlines()[0]}", style=SYSTEM))
+            note = event.message.splitlines()[0]
+            # On the line that closed the last turn when nothing came after it.
+            if self._summary is not None:
+                closed, line = self._summary
+                line.append(" · ", style=MUTED)
+                line.append(note[0].lower() + note[1:], style=SYSTEM)
+                closed.update(line)
+                return
+            await self._mount(NoteLine(f"○ {note}", style=SYSTEM))
             return
         etype = event.event_type
         if etype in _NEVER_SHOWN:
@@ -1088,7 +1112,7 @@ class MaxAIApp(App[None]):
         if not todos:
             return
         await self._finish_assistant()
-        children = self._transcript().children
+        children = (self._rail or self._transcript()).children
         if self._todos is not None and children and children[-1] is self._todos:
             self._todos.update_todos(todos)
             return
@@ -1124,7 +1148,10 @@ class MaxAIApp(App[None]):
             line.append(
                 " · the model's reply hit its output limit: ask for smaller steps", style=MUTED,
             )
-        await self._mount(NoteLine(line))
+        closed = NoteLine(line)
+        await self._mount(closed)
+        # 3. The turn's rail ends here.
+        self._rail, self._summary = None, (closed, line)
 
     # -------- APPROVALS AND QUESTIONS -------------------------------------------------
     async def _resolve_requests(self) -> str | None:
@@ -1304,6 +1331,7 @@ class MaxAIApp(App[None]):
         self._stop_watching()
         self.context = ctx
         await self._transcript().remove_children()
+        self._rail = self._summary = None
         self._tools.clear()
         self._todos = None
         await self._replay(ctx)
@@ -1400,6 +1428,7 @@ class MaxAIApp(App[None]):
         """One turn of the user, through every approval and question it asks.
         ``begun``: a turn the agent started by itself, drawn from where it is."""
         self._busy, self._interrupting = True, False
+        self._in_turn = True
         try:
             # 1. Runs follow while calls wait for the user; None goes on after an answer.
             waiting = ask_first
@@ -1428,6 +1457,7 @@ class MaxAIApp(App[None]):
         finally:
             await self._finish_assistant()
             self._close_finished_blocks()
+            self._in_turn, self._rail = False, None
             await self._save(self.context)
             self._job = None
             self._busy = self._waiting = self._interrupting = False

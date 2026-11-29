@@ -130,13 +130,23 @@ class CodeMarkdown(Markdown):
     BLOCKS = {**Markdown.BLOCKS, "fence": NumberedFence, "code_block": NumberedFence}
 
 
+class TurnRail(Vertical):
+    """All a turn of the agent draws, a line down its left side from where
+    it starts to where it ends."""
+
+    DEFAULT_CSS = f"""
+    TurnRail {{ height: auto; margin: 1 0 0 0; padding: 0 0 0 1; border-left: solid {MUTED}; }}
+    TurnRail > *:first-child {{ margin-top: 0; }}
+    """
+
+
 class AssistantBlock(Horizontal):
     """``✦`` + streamed Markdown. Streaming goes through MarkdownStream so a long
     answer isn't re-parsed from scratch on every chunk."""
 
     DEFAULT_CSS = f"""
     AssistantBlock {{ height: auto; margin: 1 0 0 0; }}
-    AssistantBlock > .bullet {{ width: 2; color: {PRIMARY}; }}
+    AssistantBlock > .bullet {{ width: 3; color: {PRIMARY}; }}
     AssistantBlock > Markdown {{ width: 1fr; margin: 0; padding: 0; background: transparent; }}
     AssistantBlock Markdown MarkdownBlock:dark > .code_inline {{ background: transparent; color: {CODE}; }}
     AssistantBlock Markdown MarkdownBlock > .strong {{ color: {TEXT}; text-style: bold; }}
