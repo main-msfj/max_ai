@@ -11,7 +11,7 @@ from max_ai.agents.agent import Agent
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.mcp import HTTPSecret, HTTPServerConfig
 from max_ai.capabilities.sandbox.local import LocalSandbox
-from max_ai.capabilities.session_store.local import LocalSessionStore
+from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.skills import LocalSkills
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.cli import run_cli
@@ -35,7 +35,7 @@ async def main() -> None:
         description="Runs slow commands in the background and keeps helping meanwhile.",
         instructions=INSTRUCTIONS,
         client=OpenRouterChatCompletionClient(
-            model="deepseek/deepseek-v4-flash", app_name="runner"
+            model="thinkingmachines/inkling-2-mini", app_name="runner"
         ),
         toolset=[BashTool()],  # with it come task_output and stop_task
         mcp=[
@@ -55,8 +55,9 @@ async def main() -> None:
     )
 
     try:
-        # Every turn is saved on disk; /resume continues one.
-        await run_cli(agent, user_id="demo", store=LocalSessionStore(HERE / "sessions"))
+        # Every turn is saved in one database file; /resume continues one.
+        store = SQLiteSessionStore(HERE / "sessions" / "sessions.db")
+        await run_cli(agent, user_id="demo", store=store)
     finally:
         await agent.close()  # stops the tasks still running
 
