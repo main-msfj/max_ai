@@ -7,10 +7,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import pytest
+
 from max_ai.agents import Agent
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.sandbox.local import LocalSandbox
-from max_ai.capabilities.session_store import LocalSessionStore
+from max_ai.capabilities.session_store import LocalSessionStore, SQLiteSessionStore
 from max_ai.cli.app import MaxAIApp
 from max_ai.cli.blocks import AssistantBlock, PastSummaryBlock, QuestionForm, UserBlock
 from max_ai.core.messages import AssistantMessage, UserMessage
@@ -63,8 +65,12 @@ def texts(app, kind) -> list[str]:
     return [b.text for b in app.query(kind)]
 
 
-async def test_every_turn_is_saved_and_resumes_with_session(tmp_path):
-    store = LocalSessionStore(tmp_path / "sessions")
+@pytest.mark.parametrize("make_store", [
+    lambda folder: LocalSessionStore(folder / "sessions"),
+    lambda folder: SQLiteSessionStore(folder / "sessions" / "sessions.db"),
+], ids=["local", "sqlite"])
+async def test_every_turn_is_saved_and_resumes_with_session(tmp_path, make_store):
+    store = make_store(tmp_path)
     async with make_agent(tmp_path) as agent:
         app = MaxAIApp(agent, store=store, user_id="marvin", session_id="demo1")
         async with app.run_test() as pilot:

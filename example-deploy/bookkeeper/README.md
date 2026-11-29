@@ -19,7 +19,7 @@ Then write: `close October for me. I always want the amounts in quetzales.`
 | `report.html` and `report.xlsx` in the workspace panel | two local skills: `html-report`, `excel-report` |
 | Next month it still answers in quetzales | `Memory` |
 | It knows the café and where its books are | a `CustomLayer` in the system prompt |
-| `/resume` | `LocalSessionStore` |
+| `/resume` | `SQLiteSessionStore` |
 | `agent.yaml` | the agent saved with no secrets |
 
 It needs `OPENROUTER_API_KEY`; `EXA_API_KEY` for the web search and the

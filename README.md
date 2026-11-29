@@ -93,7 +93,7 @@ application decides where that context is stored.
 
 ```text
 ┌─────────────────────────────── Your application ───────────────────────────────┐
-│  RunContext, one per (user_id, session_id)       SessionStore: local, MongoDB  │
+│  RunContext, one per (user_id, session_id)     Stores: local, SQLite, MongoDB  │
 │  messages · tool_state · todos · summary · inbox load(ctx) / save(ctx)         │
 └─────────────────────────┬──────────────────────────────────────▲───────────────┘
                           │ agent.run(task, ctx)                 │ LoopState
@@ -588,7 +588,9 @@ The host loads and saves conversations; the agent never touches the store.
 ```python
 from max_ai.capabilities.session_store import LocalSessionStore
 
-store = LocalSessionStore("./sessions")             # or MongoDBSessionStore (maxai[mongodb])
+store = LocalSessionStore("./sessions")             # one JSON file per session
+# or SQLiteSessionStore("./sessions.db"): every session in one database file
+# or MongoDBSessionStore (maxai[mongodb])
 ctx = await store.load("ana", "first") or RunContext(user_id="ana", session_id="first")
 await agent.run("Continue.", ctx)
 await store.save(ctx)

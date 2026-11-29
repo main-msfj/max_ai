@@ -14,7 +14,7 @@ from max_ai.capabilities.mcp import HTTPSecret, HTTPServerConfig
 from max_ai.capabilities.memory import Memory
 from max_ai.capabilities.middleware import TracingMiddleware, configure_langfuse
 from max_ai.capabilities.sandbox.local import LocalSandbox
-from max_ai.capabilities.session_store.local import LocalSessionStore
+from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.skills import LocalSkills
 from max_ai.capabilities.stacks import CustomLayer
 from max_ai.capabilities.tools.bash import BashTool
@@ -81,8 +81,8 @@ async def main() -> None:
     (HERE / "agent.yaml").write_text(agent.to_yaml())
 
     try:
-        # Every turn is saved on disk; /resume continues one.
-        store = LocalSessionStore(HERE / "sessions")
+        # Every turn is saved in one database file; /resume continues one.
+        store = SQLiteSessionStore(HERE / "sessions" / "sessions.db")
         await run_cli(agent, user_id="demo", store=store)
     finally:
         await agent.close()
