@@ -3,24 +3,29 @@
 # matched with each command of a call; the last four are command names.
 # A file given to PermissionPolicy.load() takes the place of this one, whole.
 
-# Never run, whatever the user's rules or the mode say.
-deny: []
+# Never run, whatever the user's rules say and whoever approves; a user's own
+# deny list adds to it. It becomes root, stops the machine, or takes away
+# everything: the machine's root, the home, or one of the agent's folders whole.
+deny:
+  - '^(sudo|su|doas)\b'
+  - '^(mkfs|shutdown|reboot|halt|poweroff)\b'
+  - '^dd\b.*\bof=/dev/'
+  - '^rm\b.*\s(/|/\*|~|~/\*?|\$HOME(/\*?)?|/home(/[\w.-]+)?(/\*?)?|\./?|(\.\./?)+)(\s|$)'
+  - '^rm\b.*\.agent(/(workspace|tmp|memory|tasks|skills))?(/\*?)?(\s|$)'
+  - '^rm\b.*\.agent/(setting\.json|skills/)'
+  - '^find\s+(/|~|\$HOME|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)\s.*-delete\b'
+  - '^(chmod|chown)\s+(-\w*R\w*|--recursive)\b.*\s(/|~/?|\$HOME/?|(\.\./?)+|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)(\s|$)'
 
 # Always asked, whatever the tool or the user's allow list say.
 dangerous:
   - '^rm\b'
-  - '^sudo\b'
   - '^dd\b'
-  - '^mkfs'
-  - '^shutdown\b'
-  - '^reboot\b'
   - '^(chmod|chown)\s+(-\w*R|--recursive)'
   - '^git\s+push\b.*(--force|-f\b)'
   - '^git\s+reset\s+--hard'
   - '^git\s+clean\b'
   - '^kill(all)?\b'
   - '^eval\b'
-  - '^doas\b'
   - '^find\b.*\s-(delete|exec|execdir|ok|okdir)\b'
 
 # Something is given to an interpreter on its input: always asked.
@@ -40,7 +45,7 @@ secrets:
 readers: [ls, pwd, wc, cat, head, tail, grep, git status, git diff, git log, git show]
 
 # Commands that only run another one: what they run is what counts.
-wrappers: [timeout, env, nohup, nice, command, time, xargs, exec, stdbuf, ionice, sudo, doas]
+wrappers: [timeout, env, nohup, nice, command, time, xargs, exec, stdbuf, ionice]
 
 # They run code the model writes: approved once, never kept.
 never_kept: [python, python3, node, deno, bun, perl, ruby, php, eval, source, "."]

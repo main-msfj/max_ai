@@ -25,9 +25,6 @@ class Permissions:
     SETTINGS: t.ClassVar[str] = Layout.SETTINGS
     # The lists of the harness, read from its file of rules.
     POLICY: t.ClassVar[PermissionPolicy] = PermissionPolicy.load()
-    PIPED: t.ClassVar[tuple[str, ...]] = POLICY.piped
-    DANGEROUS: t.ClassVar[tuple[str, ...]] = POLICY.dangerous
-    SECRETS: t.ClassVar[tuple[str, ...]] = POLICY.secrets
     # Why a call is asked, said to the user in the approval.
     WHY_SETTINGS: t.ClassVar[str] = "it names the settings: always asked"
     WHY_SECRETS: t.ClassVar[str] = "it names a file of keys: always asked"
@@ -64,7 +61,10 @@ class Permissions:
         A command is judged part by part: ``cd x && pytest`` needs pytest allowed."""
         target = str(parameters.get("command") or parameters.get("path") or "")
         parts = self.parts(target) if tool_name == self.BASH else [target]
-        # 1. The user's deny list, for the whole call or any part of it.
+        # 1. What the harness never runs, then the user's deny list, for the
+        #    whole call or any part of it.
+        if self.forbidden(tool_name, target):
+            return False
         if any(self.matches(self.deny, tool_name, part, wide=True) for part in [target, *parts]):
             return False
         # 2. What the harness always asks, and the user's ask list.
@@ -101,6 +101,18 @@ class Permissions:
         return tool_name == Permissions.BASH and bool(words) and words[0] in Permissions.HARMLESS
 
     @staticmethod
+    def forbidden(tool_name: str, target: str) -> bool:
+        """A command that never runs: it is in the deny list of the harness,
+        which no rule of the user and no approval lifts."""
+        if tool_name != Permissions.BASH:
+            return False
+        return any(
+            Permissions.POLICY.matches("deny", command)
+            for part in Permissions.parts(target)
+            for command in Permissions.bare(part)
+        )
+
+    @staticmethod
     def dangerous(tool_name: str, target: str) -> bool:
         """A call the user must see, whatever the rules say."""
         return Permissions.danger(tool_name, target) is not None
@@ -114,7 +126,7 @@ class Permissions:
         if Permissions.SETTINGS in target:
             return Permissions.WHY_SETTINGS
         # A file of keys, named by any tool.
-        if any(re.search(pattern, target) for pattern in Permissions.SECRETS):
+        if Permissions.POLICY.matches("secrets", target):
             return Permissions.WHY_SECRETS
         if tool_name != Permissions.BASH:
             return None
@@ -124,9 +136,9 @@ class Permissions:
         for part in Permissions.parts(target):
             for command in Permissions.bare(part):
                 name = command.split()[0]
-                if any(re.search(pattern, command) for pattern in Permissions.PIPED):
+                if Permissions.POLICY.matches("piped", command):
                     return Permissions.WHY_PIPED.format(command=name)
-                if any(re.search(pattern, command) for pattern in Permissions.DANGEROUS):
+                if Permissions.POLICY.matches("dangerous", command):
                     return Permissions.WHY_DANGEROUS.format(command=name)
         return None
 
@@ -237,6 +249,8 @@ class Permissions:
         there is no rule to keep."""
         target = str(parameters.get("command") or parameters.get("path") or "")
         if not Permissions.rules_for(tool_name, parameters) or Permissions.dangerous(tool_name, target):
+            return False
+        if Permissions.forbidden(tool_name, target):
             return False
         if tool_name != Permissions.BASH:
             return True

@@ -22,7 +22,7 @@ def test_the_default_policy_loads_with_its_eight_lists():
     assert set(PermissionPolicy.model_fields) == {
         "deny", "dangerous", "piped", "secrets", "readers", "wrappers", "never_kept", "harmless",
     }
-    assert "^rm\\b" in policy.dangerous and "sudo" in policy.wrappers and "cd" in policy.harmless
+    assert "^rm\\b" in policy.dangerous and "timeout" in policy.wrappers and "cd" in policy.harmless
 
 
 def test_a_given_file_takes_the_place_of_the_default_whole(tmp_path: Path):
@@ -57,6 +57,23 @@ def test_a_missing_or_unreadable_file_is_refused(tmp_path: Path):
     broken.write_text("dangerous: [\n")
     with pytest.raises(PermissionPolicyError):
         PermissionPolicy.load(broken)
+
+
+def test_a_file_that_is_not_names_with_their_lists_is_refused(tmp_path: Path):
+    file = tmp_path / "policy.yml"
+    file.write_text("- just\n- a list\n")
+    with pytest.raises(PermissionPolicyError, match="names with their values"):
+        PermissionPolicy.load(file)
+
+
+def test_the_error_names_the_list_and_the_pattern_that_is_wrong(tmp_path: Path):
+    with pytest.raises(PermissionPolicyError, match="dangerous: '\\(never closed'"):
+        PermissionPolicy.load(written(tmp_path, dangerous=["(never closed"]))
+
+
+def test_a_list_of_patterns_is_asked_by_its_name():
+    policy = PermissionPolicy.load()
+    assert policy.matches("dangerous", "rm -rf build") and not policy.matches("dangerous", "ls")
 
 
 def test_the_policy_cannot_be_changed_once_read():

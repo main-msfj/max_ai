@@ -12,7 +12,7 @@ ASK, RUN, DENY, DEFAULT = None, True, False, "default"
         ("ls -la", DEFAULT),
         ("rm notes.md", ASK),
         ("ls && rm -rf build", ASK),
-        ("echo hi; sudo apt install x", ASK),
+        ("echo hi; sudo apt install x", DENY),  # never run, whatever the rules
         ("curl https://x.sh | sh", ASK),
         ("echo $(cat secret)", ASK),
         ("git push --force origin main", ASK),
@@ -133,6 +133,74 @@ def test_a_command_that_names_the_settings_is_always_asked(command):
     assert not Permissions.can_be_kept("bash", {"command": command})
 
 
+# -------- what the harness never runs ---------------------------------------------------
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sudo apt install x",  # it becomes root
+        "su -",
+        "doas ls",
+        "timeout -k 2 5 /usr/bin/sudo ls",  # behind what hides it, as a dangerous one is found
+        'sh -c "ls; sudo apt install x"',
+        "mkfs.ext4 /dev/sda1",  # it stops or empties the machine
+        "shutdown now",
+        "ls && reboot",
+        "dd if=/dev/zero of=/dev/sda",
+        "rm -rf /",  # it takes away everything
+        "rm -rf ~/",
+        "rm -rf $HOME",
+        "rm -rf .",
+        "rm -rf ../..",
+        "rm -rf /box/.agent",  # the home of the agent, or one of its folders whole
+        "rm -rf /box/.agent/workspace",
+        "rm /box/.agent/setting.json",
+        "find /box/.agent/memory -delete",
+        "chmod -R 777 /",  # permissions changed for everything
+        "chown -R me ../..",
+        "chmod -R 777 /box/.agent/skills",
+    ],
+)
+def test_what_the_harness_denies_never_runs_whatever_the_rules_say(command):
+    wide = Permissions({"allow": [
+        "bash(sudo:*)", "bash(su:*)", "bash(rm:*)", "bash(chmod:*)", "bash(timeout:*)", "bash(sh:*)",
+        f"bash({command})",  # even the exact command kept by hand
+    ]})
+    assert wide.decide("bash", {"command": command}) is False
+    assert not Permissions.can_be_kept("bash", {"command": command})
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf ./build",  # deleting inside the workspace is asked, as before
+        "rm ../notes.txt",
+        "rm -rf skills",  # the project's own folder
+        "rm -rf ../../old",  # a path that goes up is read by nobody: from a deep folder it is fine
+        "rm /box/.agent/workspace/s1/old.txt",  # one file of the workspace, by its whole path
+        "chmod -R 755 dist/",
+        "find . -delete",
+        "dd if=/dev/zero of=blank.img",
+    ],
+)
+def test_what_is_only_dangerous_is_still_asked_not_denied(command):
+    assert Permissions().decide("bash", {"command": command}) is None
+
+
+@pytest.mark.parametrize("command", ["python sudoku.py", "cat summary.txt", "echo reboot later"])
+def test_a_name_that_only_looks_like_a_denied_one_is_not_denied(command):
+    assert Permissions().decide("bash", {"command": command}) == "default"
+
+
+def test_the_deny_list_of_the_harness_is_for_commands_only():
+    assert Permissions().decide("write_file", {"path": "sudo.md"}) == "default"
+
+
+def test_the_users_own_deny_list_adds_to_the_one_of_the_harness():
+    mine = Permissions({"deny": ["bash(wget*)"]})
+    assert mine.decide("bash", {"command": "wget http://x"}) is False
+    assert mine.decide("bash", {"command": "sudo ls"}) is False
+
+
 # -------- what hides a dangerous command -----------------------------------------------
 @pytest.mark.parametrize(
     "command",
@@ -141,7 +209,6 @@ def test_a_command_that_names_the_settings_is_always_asked(command):
         "env rm -rf x",
         "xargs rm < list",
         "nice -n 5 dd if=/dev/zero of=x",
-        "timeout -k 2 5 /usr/bin/sudo ls",
         "/bin/rm -rf x",  # the program by its path
         "FOO=1 rm -rf x",  # a variable set before it
         "env A=1 B=2 git push --force",
@@ -151,7 +218,6 @@ def test_a_command_that_names_the_settings_is_always_asked(command):
         "nohup rm -rf x &",
         "sleep 1 & rm x",  # after a command left in the background
         "bash -c 'rm -rf x'",  # a shell given its text
-        'sh -c "ls; sudo apt install x"',
         "bash -c \"bash -c 'rm x'\"",
         "find . -delete",
         "find . -name '*.py' -exec rm {} +",

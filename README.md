@@ -313,8 +313,13 @@ with the same name wins. `TracingMiddleware` is always added first.
 and `deny` lists. A rule is `tool` or `tool(pattern)`: a path pattern for file
 tools; for bash the exact command, `bash(pytest -q)`, or a word prefix,
 `bash(git status:*)`. Deny wins, then ask, then allow; a compound command needs
-every part allowed. Some calls are always asked whatever the rules say:
-`rm`, `sudo`, `git push --force`, `git reset --hard`, `find -delete`, command
+every part allowed. Before any rule, the harness has its own deny list, which
+no rule and no approval lifts: becoming root (`sudo`, `su`, `doas`), stopping
+or emptying the machine (`shutdown`, `mkfs`, `dd of=/dev/…`), and deleting or
+opening up everything (`rm` or `chmod -R` on `/`, the home, or one of the
+agent's folders whole). Your own `deny` adds to it. These lists live in
+`max_ai/core/harness/permission/default.yml`. Some calls are always asked
+whatever the rules say: `rm`, `git push --force`, `git reset --hard`, `find -delete`, command
 substitution, anything that names `setting.json`, and any call that names a file of keys (`.env`, `*.pem`, `*.key`,
 `id_rsa`, `credentials`, `.netrc`). That last one goes by the name written in
 the call: `grep -r KEY .` reads `.env` without naming it, so the real
