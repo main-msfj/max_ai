@@ -44,7 +44,7 @@ def full_agent(tmp_path, **extra) -> Agent:
     return Agent(
         "billing", "d", "i", OpenAIChatCompletionClient(model="gpt-4o-mini"),
         sandbox=LocalSandbox(str(tmp_path / "work")),
-        memory=Memory(read_only=True),
+        memory=Memory(),
         reasoning=ReactLoop(max_iterations=12),
         middlewares=[BudgetMiddleware(max_tokens=5000)],
         output_format=Invoice,
@@ -59,7 +59,7 @@ def test_an_agent_round_trips_through_json(tmp_path):
     agent = Agent.deserialize(row)
 
     assert (agent.name, agent.client.model) == ("billing", "gpt-4o-mini")
-    assert isinstance(agent.sandbox, LocalSandbox) and agent.memory is not None and agent.memory.read_only
+    assert isinstance(agent.sandbox, LocalSandbox) and agent.memory is not None
     assert isinstance(agent.reasoning, ReactLoop) and agent.reasoning.max_iterations == 12
     assert isinstance(agent.middlewares[1], BudgetMiddleware) and agent.middlewares[1].max_tokens == 5000
     assert list(agent.mcp[0].secret.keys) == ["DOCS_TOKEN"] and "tok-never-stored" not in row

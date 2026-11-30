@@ -8,6 +8,7 @@ import shlex
 import typing as t
 from pathlib import Path
 
+from .....base.sandbox import SandboxCore
 from .....base.tools import CoreTool, ToolContext
 from .....types.tool_call import ToolCallRecord, ToolResult
 from .....types.tools import ToolApprovalMode
@@ -67,31 +68,51 @@ class WriteFileTool(CoreTool):
         allowed = [paths["workspace"], paths["tmp"], str(sandbox.layout.memory)]
         start = FilesSeen.write_start(tool_ctx, paths["workspace"], allowed)
         key = FilesSeen.key(start, path)
-        digest = hashlib.sha256(content).hexdigest()
-        request = {
-            "path": path, "cwd": start,
-            "allowed": allowed,
-            "memory": str(sandbox.layout.memory), "memory_max": sandbox.layout.MEMORY_FILE_BYTES,
-            "sha256": digest, "seen": seen.get(key),
-        }
 
-        # 2. The content goes on stdin: an argument has a size limit, stdin does not.
+        # 2. Write it; what went wrong goes to the model in words.
+        try:
+            existed = await self.write(
+                sandbox, path, content, cwd=start, allowed=allowed, seen=seen.get(key)
+            )
+        except ValueError as error:
+            return ToolResult.execution_error(tool_request.id, str(error))
+
+        # 3. The model knows what the file holds now: it wrote it.
+        seen[key] = hashlib.sha256(content).hexdigest()
+
+        # 4. Say whether it is new, so the model notices a replace it did not expect.
+        did = "Replaced" if existed else "Created"
+        lines = len(content.splitlines())
+        return ToolResult.success_result(tool_request.id, f"{did} {path} ({lines} lines).")
+
+    @classmethod
+    async def write(
+        cls,
+        sandbox: SandboxCore,
+        path: str,
+        content: bytes,
+        *,
+        cwd: str,
+        allowed: list[str],
+        seen: str | None = None,  # the hash the model saw of the file, if it read it
+        replace: bool = False,  # the harness writes: an existing file needs no reading
+    ) -> bool:
+        """Write ``content`` to ``path`` inside ``sandbox`` and return whether
+        the file was already there. A ValueError says why it could not."""
+        request = {
+            "path": path, "cwd": cwd, "allowed": allowed,
+            "memory": str(sandbox.layout.memory), "memory_max": sandbox.layout.MEMORY_FILE_BYTES,
+            "sha256": hashlib.sha256(content).hexdigest(), "seen": seen, "replace": replace,
+        }
+        # 1. The content goes on stdin: an argument has a size limit, stdin does not.
         ran = await sandbox.execute_command(
             f"python3 -c {shlex.quote(SCRIPT)} {shlex.quote(json.dumps(request))}",
             stdin=content,
         )
         if ran.exit_code != 0:
-            return ToolResult.execution_error(tool_request.id, f"{path} could not be written.")
+            raise ValueError(f"{path} could not be written.")
+        # 2. The script explains in words what went wrong.
         answer = json.loads(ran.stdout)
-
-        # 3. The script explains in words what went wrong.
         if not answer["ok"]:
-            return ToolResult.execution_error(tool_request.id, f"{path}: {answer['error']}.")
-
-        # 4. The model knows what the file holds now: it wrote it.
-        seen[key] = digest
-
-        # 5. Say whether it is new, so the model notices a replace it did not expect.
-        did = "Replaced" if answer["existed"] else "Created"
-        lines = len(content.splitlines())
-        return ToolResult.success_result(tool_request.id, f"{did} {path} ({lines} lines).")
+            raise ValueError(f"{path}: {answer['error']}.")
+        return bool(answer["existed"])

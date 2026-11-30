@@ -528,7 +528,7 @@ class Agent(ComponentBase[AgentSpec]):
     async def _dispatcher(self, registry: ToolRegistry, box: SandboxCore | None) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
         rules = Permissions(await box.permissions()) if box is not None else None
-        hook = HarnessToolHook(memory=self.memory, agent=self.name, permissions=rules)
+        hook = HarnessToolHook(agent=self.name, permissions=rules)
         # Only the skills this agent was given can be read, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
         return ToolDispatcher(

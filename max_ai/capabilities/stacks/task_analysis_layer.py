@@ -15,8 +15,8 @@ class TaskAnalysisLayer(Component[StackConfig], CoreLayer):
     when to proceed directly, when to ask clarification, and when to plan.
 
     Its instructions are static, except one line that reminds the agent to
-    save what is worth remembering: it shows only with ``memory_tool``, the
-    name of the tool that saves a fact.
+    save what is worth remembering: it shows only with ``memory``, what
+    the prompt says about the agent's memory.
     """
 
     component_schema = StackConfig
@@ -47,4 +47,4 @@ class TaskAnalysisLayer(Component[StackConfig], CoreLayer):
         return self._load_file(self._DEFAULT_TEMPLATE_PATH / f"{self.name}.j2")
 
     def _optional_variables(self) -> set[str]:
-        return {"memory_tool"}
+        return {"memory", "write_tool"}

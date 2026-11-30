@@ -185,7 +185,6 @@ class Harness:
         ``combination_rules`` already said the pieces go together."""
         from ...capabilities.tools.ask_user import AskUserTool
         from ...capabilities.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
-        from ...capabilities.tools.memory import SaveMemoryTool
         from ...capabilities.tools.skill import ReadSkillTool
         from ...capabilities.tools.tasks import StopTaskTool, TaskOutputTool
         from ...capabilities.tools.todos import WriteTodosTool
@@ -201,20 +200,16 @@ class Harness:
         if sandbox is not None:
             ours += [ReadFileTool(), WriteFileTool(), EditFileTool()]
 
-        # 2. A memory that may be written has its own tool to save a fact.
-        if memory is not None and not memory.read_only:
-            ours.append(SaveMemoryTool())
-
-        # 3. An agent with skills reads their instructions with its own tool.
+        # 2. An agent with skills reads their instructions with its own tool.
         if skills is not None:
             ours.append(ReadSkillTool())
 
-        # 4. Whoever runs commands can also work on a separate copy of the
+        # 3. Whoever runs commands can also work on a separate copy of the
         #    repository, and look at or stop what it left in the background.
         if cls.BASH in names:
             ours += [EnterWorktreeTool(), ExitWorktreeTool(), TaskOutputTool(), StopTaskTool()]
 
-        # 5. A tool of the developer with the same name wins.
+        # 4. A tool of the developer with the same name wins.
         return tools + [tool for tool in ours if tool.name not in names]
 
     @classmethod
