@@ -41,6 +41,7 @@ from ..core.model.agent import AgentSpec
 from ..core.model.json_schema import model_from_schema, schema_of
 from ..core.tool import ToolDispatcher, ToolRegistry
 from ..errors.middleware import StopRun
+from ..types.permission import PermissionMode
 from ..types.run_context import RunContext
 
 AnyClient = CoreLLMClient[t.Any]
@@ -121,6 +122,7 @@ class Agent(ComponentBase[AgentSpec]):
         self.output_format = output_format
         self.prompt_layers = list(prompt_layers or ())
         self.sandbox = sandbox
+        self.permission_modes: dict[str, PermissionMode] = {}  # session id -> mode; never saved
 
         self._validate()
         self._build()
@@ -406,7 +408,7 @@ class Agent(ComponentBase[AgentSpec]):
             # 1. Where the tools run, which tools there are and who watches them.
             box = await self._sandbox(ctx)
             registry = await self._registry()
-            dispatcher = await self._dispatcher(registry, box)
+            dispatcher = await self._dispatcher(registry, box, ctx.session_id or "")
             # The model that writes the summaries also keeps the memory at compaction.
             keeper = getattr(self.reasoning.compaction, "client", None)
             loop_hook = HarnessLoopHook(
@@ -525,10 +527,25 @@ class Agent(ComponentBase[AgentSpec]):
         Harness.deferred_rules(registry)
         return registry
 
-    async def _dispatcher(self, registry: ToolRegistry, box: SandboxCore | None) -> ToolDispatcher:
+    def set_permission_mode(self, session_id: str, mode: PermissionMode) -> None:
+        """The mode of one conversation, until the process ends. Only a host calls this."""
+        self.permission_modes[session_id] = mode
+
+    def permission_mode(self, session_id: str) -> PermissionMode:
+        """The mode of one conversation; the one of the settings when none was set."""
+        return self.permission_modes.get(session_id, setting.harness_permission_mode)
+
+    async def _dispatcher(
+        self, registry: ToolRegistry, box: SandboxCore | None, session_id: str
+    ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
         rules = Permissions(rules=await box.permissions()) if box is not None else None
-        hook = HarnessToolHook(agent=self.name, permissions=rules)
+        hook = HarnessToolHook(
+            agent=self.name,
+            permissions=rules,
+            mode=self.permission_mode(session_id),
+            isolated=box is not None and box.isolated,
+        )
         # Only the skills this agent was given can be read, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
         return ToolDispatcher(

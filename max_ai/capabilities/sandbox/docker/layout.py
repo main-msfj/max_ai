@@ -71,6 +71,8 @@ class DockerSandbox(SandboxCore):
     Use it bound: ``sandbox.bind(identifier)``.
     """
 
+    isolated = True
+
     component_schema = DockerSandboxConfig
     component_provider_override = "max_ai.capabilities.sandbox.docker.DockerSandbox"
 

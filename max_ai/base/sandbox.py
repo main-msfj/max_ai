@@ -86,6 +86,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
     HARNESS_OPS: t.ClassVar[frozenset[str]] = frozenset({
         "create", "install", "permit", "unpermit", "settings",
     })
+    isolated: t.ClassVar[bool] = False  # True when a command cannot reach the host's own files
     WAIT_MARGIN: t.ClassVar[float] = 15  # seconds a waited command's call outlives its wait
     WAITED_OUTPUT_CHARS: t.ClassVar[int] = 10_000_000  # output kept of a waited command
 

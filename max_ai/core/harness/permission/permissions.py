@@ -143,16 +143,22 @@ class Permissions:
                     return self.WHY_FORBIDDEN.format(command=command.split()[0])
         return None
 
+    def guarded(self, target: str) -> str | None:
+        """Why a call is asked in every mode, whatever the tool: it names the
+        settings or a file of keys. None when it names neither."""
+        if self.SETTINGS in target:
+            return self.WHY_SETTINGS
+        if self.policy.matches("secrets", target):
+            return self.WHY_SECRETS
+        return None
+
     def danger(self, tool_name: str, target: str) -> str | None:
         """Why a call must be seen by the user, in words for them; None when
         the harness does not ask for it: it touches the settings or a file
         of keys, or it is a command that deletes, takes control or cannot be
         read safely."""
-        if self.SETTINGS in target:
-            return self.WHY_SETTINGS
-        # A file of keys, named by any tool.
-        if self.policy.matches("secrets", target):
-            return self.WHY_SECRETS
+        if guarded := self.guarded(target):
+            return guarded
         if tool_name != self.BASH:
             return None
         if any(mark in target for mark in self.UNREADABLE):

@@ -4,11 +4,12 @@ import logging
 
 from ....base.tools import CoreTool, ToolContext
 from ....config import setting
+from ....types.permission import PermissionMode
 from ....types.run_context import RunContext
 from ....types.tool_call import ToolCallRecord
 from ...messages import HARNESS_SOURCE, UserMessage
 from ...tool.hook import ToolHook
-from ..permission import Action, Judge, Permissions
+from ..permission import Action, Judge, Permissions, Source
 
 logger = logging.getLogger(__name__)
 
@@ -23,33 +24,49 @@ class HarnessToolHook(ToolHook):
         agent: str = "",
         permissions: Permissions | None = None,  # the user's rules, read from setting.json
         judge: Judge | None = None,  # as given; without one, what the settings ask for
+        mode: PermissionMode | None = None,  # of this conversation; the settings' when not given
+        isolated: bool = False,  # the sandbox keeps a command away from the host's own files
     ) -> None:
         self.max_result_chars = setting.harness_tool_result_chars
         self.permissions = permissions or Permissions()
         self.judge = judge or Judge.configured()
         self.agent = agent
+        self.mode = mode or setting.harness_permission_mode
+        self.isolated = isolated
 
     async def permission(
         self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext
     ) -> bool | None:
-        # 1. The rules decide first: deny, dangerous, ask and allow end here.
+        always = self.mode is PermissionMode.ALWAYS_APPROVE
+        # 1. What the rules deny never runs, in any mode.
         verdict = self.permissions.decide(record.tool_name, record.parameters)
         if verdict.action is Action.DENY:
             return False
+        # 2. What the rules ask. In always-approve the user's own ask is not asked, and
+        #    what the harness calls dangerous runs only where the sandbox isolates; a
+        #    call that names the settings or a file of keys is asked in every mode.
         if verdict.action is Action.ASK:
+            guarded = self.permissions.guarded(Permissions.target(record.parameters))
+            if always and not guarded and (verdict.source is Source.USER or self.isolated):
+                return True
             record.approval_reason = verdict.reason  # said to the user with the question
             return None
         if verdict.action is Action.ALLOW:
             return True
-        # 2. Without a rule, the tool's own approval mode: an auto-approved one runs.
+        # 3. Without a rule, the tool's own approval mode: an auto-approved one runs.
         answer = await super().permission(tool, record, tool_ctx)
-        if answer is not None or self.judge is None:
+        if answer is not None:
             return answer
-        # 3. What "always" may not keep (an interpreter, a wrapper, a loop) runs
-        #    code the judge cannot see: it is asked as before.
+        # 4. The call would ask: always-approve runs it, ask asks it.
+        if always:
+            return True
+        if self.mode is PermissionMode.ASK or self.judge is None:
+            return None
+        # 5. auto. What "always" may not keep (an interpreter, a wrapper, a loop)
+        #    runs code the judge cannot see: it is asked.
         if not self.permissions.can_be_kept(record.tool_name, record.parameters):
             return None
-        # 4. The call would ask: the judge may take the question away, never add one.
+        # 6. The judge may take the question away, never add one.
         safe = await self.judge.safe(
             self.last_request(tool_ctx.run_context), record.tool_name, tool.description, record.parameters
         )

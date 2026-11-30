@@ -123,11 +123,11 @@ async def test_the_tools_are_told_which_skills_the_agent_was_given(tmp_path):
                   sandbox=LocalSandbox(str(tmp_path / "work")),
                   skills=LocalSkills(str(tmp_path / "source"), ["pdf"]))
     box = await agent._sandbox(RunContext(user_id="u"))
-    dispatcher = await agent._dispatcher(await agent._registry(), box)
+    dispatcher = await agent._dispatcher(await agent._registry(), box, "s")
     assert dispatcher.skills == ("pdf",)
     # Without skills the tools are told there is none to read.
     plain = Agent("a", "d", "i", FakeClient(), sandbox=LocalSandbox(str(tmp_path / "work")))
-    assert (await plain._dispatcher(await plain._registry(), None)).skills == ()
+    assert (await plain._dispatcher(await plain._registry(), None, "s")).skills == ()
     await agent.close()
 
 

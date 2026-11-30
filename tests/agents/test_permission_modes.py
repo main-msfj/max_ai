@@ -1,0 +1,120 @@
+"""The three modes: what each one does with what the rules say of a call."""
+
+import httpx
+import pytest
+
+from max_ai.base.tools import ToolContext
+from max_ai.capabilities.sandbox.docker import DockerSandbox
+from max_ai.capabilities.sandbox.local import LocalSandbox
+from max_ai.capabilities.tools.bash import BashTool
+from max_ai.capabilities.tools.filesystem import ReadFileTool
+from max_ai.config import setting
+from max_ai.core.harness.hook import HarnessToolHook
+from max_ai.core.harness.permission import Judge, Permissions
+from max_ai.types.permission import PermissionMode
+from max_ai.types.run_context import RunContext
+from max_ai.types.tool_call import ToolCallRecord
+
+ASK, AUTO, ALWAYS = PermissionMode.ASK, PermissionMode.AUTO, PermissionMode.ALWAYS_APPROVE
+RUN, ASKED, DENIED = True, None, False
+RULES = {"allow": ["bash(git status:*)"], "ask": ["bash(pytest*)"], "deny": ["bash(wget*)"]}
+
+
+class Sure:
+    """A judge's server that is always sure, and counts what it was asked."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        verdict = {"choice": "safe", "probabilities": {"safe": 0.99, "ask": 0.01}}
+        return httpx.Response(200, json={"answers": {"verdict": verdict}})
+
+
+@pytest.fixture(autouse=True)
+def key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(Judge.API_KEY_ENV, "k")
+
+
+async def decided(mode: PermissionMode, command: str, *, isolated: bool = False, server: Sure | None = None):
+    """What a hook in ``mode`` answers for a bash command, with ``RULES`` and a sure judge."""
+    judge = Judge("m", transport=httpx.MockTransport(server or Sure()))
+    hook = HarnessToolHook(
+        permissions=Permissions(rules=RULES), judge=judge, mode=mode, isolated=isolated
+    )
+    record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": command})
+    return await hook.permission(BashTool(), record, ToolContext(RunContext(user_id="u", session_id="s")))
+
+
+@pytest.mark.parametrize(
+    ("command", "ask", "auto", "always", "always_isolated"),
+    [
+        ("sudo ls", DENIED, DENIED, DENIED, DENIED),  # denied by the harness
+        ("wget http://x", DENIED, DENIED, DENIED, DENIED),  # denied by the user
+        ("rm notes.md", ASKED, ASKED, ASKED, RUN),  # dangerous: runs only where the sandbox isolates
+        ("pytest -q", ASKED, ASKED, RUN, RUN),  # the user's own ask
+        ("git status --short", RUN, RUN, RUN, RUN),  # allowed
+        ("ls -la", ASKED, RUN, RUN, RUN),  # no rule, and bash asks: the judge in auto
+        ("cat .env", ASKED, ASKED, ASKED, ASKED),  # a file of keys: asked in every mode
+        ("cat ../setting.json", ASKED, ASKED, ASKED, ASKED),  # the settings too
+    ],
+)
+async def test_each_mode_does_this_with_what_the_rules_say(command, ask, auto, always, always_isolated):
+    assert await decided(ASK, command) is ask
+    assert await decided(AUTO, command) is auto
+    assert await decided(ALWAYS, command) is always
+    assert await decided(ALWAYS, command, isolated=True) is always_isolated
+
+
+async def test_the_judge_is_asked_only_in_auto():
+    server = Sure()
+    for mode in (ASK, ALWAYS):
+        await decided(mode, "ls -la", server=server)
+    assert server.calls == 0
+    await decided(AUTO, "ls -la", server=server)
+    assert server.calls == 1
+
+
+async def test_auto_without_a_judge_asks_as_the_mode_ask_does():
+    hook = HarnessToolHook(mode=AUTO)
+    assert hook.judge is None
+    record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": "ls -la"})
+    context = ToolContext(RunContext(user_id="u", session_id="s"))
+    assert await hook.permission(BashTool(), record, context) is ASKED
+
+
+async def test_a_file_of_keys_is_asked_in_always_approve_whatever_the_tool():
+    hook = HarnessToolHook(mode=ALWAYS, isolated=True)
+    context = ToolContext(RunContext(user_id="u", session_id="s"))
+    keys = ToolCallRecord(id="c1", tool_name="read_file", parameters={"path": ".env"})
+    notes = ToolCallRecord(id="c2", tool_name="read_file", parameters={"path": "notes.md"})
+    assert await hook.permission(ReadFileTool(), keys, context) is ASKED
+    assert await hook.permission(ReadFileTool(), notes, context) is RUN
+
+
+def test_a_conversation_starts_in_the_mode_of_the_settings(monkeypatch: pytest.MonkeyPatch):
+    assert setting.harness_permission_mode is ASK and HarnessToolHook().mode is ASK
+    monkeypatch.setattr(setting, "harness_permission_mode", AUTO)
+    assert HarnessToolHook().mode is AUTO
+
+
+def test_only_a_sandbox_that_isolates_says_so():
+    assert DockerSandbox.isolated and not LocalSandbox.isolated
+
+
+async def test_the_agent_keeps_a_mode_for_each_conversation_and_gives_it_to_the_hook(tmp_path):
+    from max_ai.agents import Agent
+    from tests.middleware.fakes import FakeClient
+
+    agent = Agent("a", "d", "i", FakeClient(), sandbox=LocalSandbox(str(tmp_path)))
+    agent.set_permission_mode("ana", ALWAYS)
+    # One conversation's mode is not another's, and it is not part of what is stored.
+    assert agent.permission_mode("ana") is ALWAYS and agent.permission_mode("luis") is ASK
+    assert "always-approve" not in agent.to_json(full=True)
+    box = await agent._sandbox(RunContext(user_id="u"))
+    for session, mode in (("ana", ALWAYS), ("luis", ASK)):
+        hook = (await agent._dispatcher(await agent._registry(), box, session)).hook
+        assert isinstance(hook, HarnessToolHook)
+        assert hook.mode is mode and hook.isolated is False  # a local sandbox does not isolate
+    await agent.close()

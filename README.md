@@ -331,9 +331,25 @@ the call: `grep -r KEY .` reads `.env` without naming it, so the real
 protection is a sandbox where that file does not exist. Without a matching rule, the tool's own `approval_mode` decides
 (`BashTool` asks, the file tools run).
 
-**Judge (optional, off by default)** (`permission/judge.py`): set
-`HARNESS_JUDGE_MODEL` (and `OPENROUTER_API_KEY`) and a call that would otherwise
-ask, of any tool, is sent to that model on OpenRouter's decisions endpoint. If
+**Modes** (`hook/tools.py`): the rules say what a call is; the mode says what
+happens with it. A conversation starts in `HARNESS_PERMISSION_MODE` (`ask`), and
+a host changes it with `agent.set_permission_mode(session_id, mode)`. The mode
+lives in the agent's memory, one per conversation: it is never saved with the
+conversation, so it cannot be changed by editing stored data, and a restart goes
+back to the default. The model has no way to change it.
+
+| Mode | Denied | Dangerous | Your `ask` | Your `allow` | No rule, the tool would ask |
+|---|---|---|---|---|---|
+| `ask` | never runs | asked | asked | runs | asked |
+| `auto` | never runs | asked | asked | runs | the judge; asked when it is not sure |
+| `always-approve` | never runs | runs only in a sandbox that isolates (Docker, E2B); asked in `LocalSandbox` | runs | runs | runs |
+
+A call that names `setting.json` or a file of keys is asked in every mode.
+
+**Judge (the mode `auto`)** (`permission/judge.py`): set
+`HARNESS_JUDGE_MODEL` (and `OPENROUTER_API_KEY`) and, in the mode `auto`, a call
+that would otherwise ask, of any tool, is sent to that model on OpenRouter's
+decisions endpoint. Without a model, `auto` asks as `ask` does. If
 it is at least `HARNESS_JUDGE_MIN_SAFE` (0.9) sure the call is safe, it runs
 without asking. An auto-approved tool never reaches it: there is no question to
 take away.
@@ -655,7 +671,8 @@ ones the code uses today:
 | `HARNESS_CUSTOM_PROMPT_MAX_TOKENS` | 1500 | most your prompt layers may take |
 | `SUMMARY_MODEL` | empty | OpenRouter model for compaction summaries |
 | `HARNESS_MEMORY_AT_COMPACTION` | true | save user facts when messages leave |
-| `HARNESS_JUDGE_MODEL` | empty | OpenRouter model that judges calls that would ask (off when empty) |
+| `HARNESS_PERMISSION_MODE` | `ask` | the mode a conversation starts in: `ask`, `auto` or `always-approve` |
+| `HARNESS_JUDGE_MODEL` | empty | OpenRouter model that judges calls that would ask, in the mode `auto` |
 | `HARNESS_JUDGE_MIN_SAFE`, `HARNESS_JUDGE_SECONDS` | 0.9, 3 | judge threshold and timeout |
 | `GITHUB_TOKEN`, `E2B_API_KEY` | | `GitHubSkills`, `E2BSandbox` |
 | `MAXAI_ALLOWED_PROVIDERS` | | extra packages `deserialize` may load |
