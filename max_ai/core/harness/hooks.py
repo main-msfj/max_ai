@@ -1,7 +1,6 @@
 """The hooks of our harness: what it does around the model and around each tool."""
 
 import logging
-import os
 import typing as t
 
 from ...base.loop import AnyClient, LoopHook, LoopState
@@ -9,12 +8,11 @@ from ...base.sandbox import SandboxCore, TaskStatus
 from ...base.tools import CoreTool, ToolContext
 from ...capabilities.mcp import MCPClientManager
 from ...capabilities.memory import Memory
-from ...capabilities.tools.memory import SaveMemoryTool
 from ...capabilities.tools.tasks import TaskOutputTool
 from ...config import setting
 from ...errors.middleware import StopRun
 from ...types.run_context import RunContext
-from ...types.tool_call import ToolCallRecord, ToolResult
+from ...types.tool_call import ToolCallRecord
 from ..messages import HARNESS_SOURCE, Message, UserMessage
 from ..middleware.chain import MiddlewareChain
 from ..tool.hook import ToolHook
@@ -70,7 +68,7 @@ class HarnessLoopHook(LoopHook):
         middleware: MiddlewareChain | None,
     ) -> None:
         # 1. Only with a memory that can be written, in a sandbox, and when it is on.
-        if self.memory is None or self.sandbox is None or self.memory.read_only:
+        if self.memory is None or self.sandbox is None:
             return
         if not setting.harness_memory_at_compaction:
             return
@@ -152,20 +150,12 @@ class HarnessLoopHook(LoopHook):
 
 
 class HarnessToolHook(ToolHook):
-    """Around each tool: a read-only memory is not written, and the user's
-    rules decide the permission; a bash command without a rule goes to the
-    judge when there is one."""
-
-    WRITERS: t.ClassVar[frozenset[str]] = frozenset({"write_file", "edit_file"})
-    SAVER: t.ClassVar[str] = SaveMemoryTool.TOOL_NAME
-    MEMORY_READ_ONLY: t.ClassVar[str] = (
-        "The memory is read-only here: {path} was not written. Go on without saving it."
-    )
+    """Around each tool: the user's rules decide the permission; a bash
+    command without a rule goes to the judge when there is one."""
 
     def __init__(
         self,
         *,
-        memory: Memory | None = None,
         agent: str = "",
         permissions: Permissions | None = None,  # the user's rules, read from setting.json
         judge: Judge | None = None,  # as given; without one, what the settings ask for
@@ -173,19 +163,7 @@ class HarnessToolHook(ToolHook):
         self.max_result_chars = setting.harness_tool_result_chars
         self.permissions = permissions or Permissions()
         self.judge = judge or Judge.configured()
-        self.memory = memory
         self.agent = agent
-
-    async def before(
-        self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext
-    ) -> ToolResult | None:
-        # 1. A read-only memory is never written: not by the file tools, not by its own.
-        path = self.memory_path(record, tool_ctx)
-        if record.tool_name == self.SAVER:
-            path = f"{record.parameters.get('name')}.md"
-        if path is not None and self.memory is not None and self.memory.read_only:
-            return ToolResult.tool_failure(record.id, self.MEMORY_READ_ONLY.format(path=path))
-        return await super().before(tool, record, tool_ctx)
 
     async def permission(
         self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext
@@ -222,16 +200,3 @@ class HarnessToolHook(ToolHook):
             if isinstance(message, UserMessage) and message.source != HARNESS_SOURCE:
                 return message.text()
         return ""
-
-    @staticmethod
-    def memory_path(record: ToolCallRecord, tool_ctx: ToolContext) -> str | None:
-        """Where the call writes, when that is inside the memory folder."""
-        sandbox = tool_ctx.sandbox
-        path = record.parameters.get("path")
-        if record.tool_name not in HarnessToolHook.WRITERS or sandbox is None or not path:
-            return None
-        # A relative path starts where the model is.
-        start = tool_ctx.run_context.cwd or str(sandbox.layout.workspace)
-        full = os.path.normpath(os.path.join(start, str(path)))
-        memory = str(sandbox.layout.memory)
-        return full if full == memory or full.startswith(memory + os.sep) else None

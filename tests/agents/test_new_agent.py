@@ -22,9 +22,9 @@ def agent(**pieces):
 
 
 def test_an_agent_takes_its_pieces_and_the_loop_has_a_default(tmp_path):
-    made = agent(memory=Memory(read_only=True), sandbox=LocalSandbox(str(tmp_path)))
+    made = agent(memory=Memory(), sandbox=LocalSandbox(str(tmp_path)))
     assert isinstance(made.reasoning, ReactLoop)
-    assert made.toolset == [] and made.memory.read_only
+    assert made.toolset == [] and isinstance(made.memory, Memory)
     assert agent().sandbox is None
 
 
@@ -57,7 +57,7 @@ def test_an_agent_without_a_name_is_refused():
 def test_an_agent_is_stored_and_built_again(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-env")  # only the variable's name is stored
     made = agent(
-        reasoning=ReactLoop(max_iterations=7), memory=Memory(read_only=True),
+        reasoning=ReactLoop(max_iterations=7), memory=Memory(),
         sandbox=LocalSandbox(str(tmp_path)), output_format=Answer,
     )
     stored = made.serialize().model_dump_json()
@@ -65,7 +65,7 @@ def test_an_agent_is_stored_and_built_again(monkeypatch, tmp_path):
     again = Agent.deserialize(stored)
     assert isinstance(again, Agent) and (again.name, again.instructions) == ("helper", "Be brief.")
     assert again.client.model == "openai/gpt-test" and again.reasoning.max_iterations == 7
-    assert again.memory.read_only and "city" in again.output_format.model_json_schema()["properties"]
+    assert isinstance(again.memory, Memory) and "city" in again.output_format.model_json_schema()["properties"]
 
 
 def test_a_python_function_as_tool_cannot_be_stored():

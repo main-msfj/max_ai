@@ -37,7 +37,7 @@ _client: dict[str, t.Any] = {
 INSTRUCTIONS = """You are the bookkeeper of a small business.
 First write your plan with write_todos. Do the sums with a script. Ask about
 an entry you cannot classify and look up exchange rates on the web. Save what
-the user prefers with save_memory. Hand in a web page and a workbook with
+the user prefers in your memory. Hand in a web page and a workbook with
 your skills."""
 
 # What this business is like goes in a prompt layer of its own.

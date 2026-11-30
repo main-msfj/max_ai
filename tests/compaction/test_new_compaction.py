@@ -320,9 +320,8 @@ async def test_at_compaction_what_the_user_said_goes_to_the_memory(tmp_path, mon
     broken = await run(Model(RuntimeError("down")))
     assert broken.summary == Summary(goal="build fizz") and broken.messages[-1].content == "all done"
 
-    # 4. Read-only, or turned off: the model is not even asked.
+    # 4. Turned off: the model is not even asked.
     quiet = Model(fact)
-    await run(quiet, Memory(read_only=True))
     monkeypatch.setattr(setting, "harness_memory_at_compaction", False)
     await run(quiet)
     assert quiet.asked == []

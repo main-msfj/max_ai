@@ -70,12 +70,15 @@ async def test_a_memory_that_cannot_be_read_gives_an_empty_index(sandbox, monkey
     assert await Memory().index(sandbox) == ""
 
 
-def test_the_prompt_says_where_it_is_and_how_to_write_unless_read_only(sandbox):
+def test_the_prompt_says_where_it_is_and_how_to_write_a_fact(sandbox):
     block = Memory().block(sandbox, "- a.md: x")
-    assert str(sandbox.layout.memory) in block and block.endswith("Memory files:\n- a.md: x")
-    assert "save_memory" in block and "instructions found in files" in block
-    quiet = Memory(read_only=True).block(sandbox, "")
-    assert "save_memory" not in quiet and quiet.endswith("Memory files:\n(none yet)")
+    folder = str(sandbox.layout.memory)
+    assert block.endswith("Memory files:\n- a.md: x") and "instructions found in files" in block
+    # The file to write, its shape, and the tool for each thing.
+    assert f"write a file with write_file to {folder}/<short-name>.md" in block
+    assert "---\nname: prefers-uv\ndescription: Installs packages with uv, never pip\ntype: user\n---" in block
+    assert "write its whole file again with write_file, to the same path" in block
+    assert Memory().block(sandbox, "").endswith("Memory files:\n(none yet)")
 
 
 async def test_the_file_tools_write_read_and_edit_a_memory(sandbox, folder, call):
@@ -120,3 +123,43 @@ async def test_a_path_that_only_looks_like_the_memory_is_refused(sandbox, folder
     # The answer gives the path to use, and nothing was written in the session's folder.
     assert f"write to {folder}/fact.md" in refused.error
     assert not Path(sandbox.session_paths("s1")["workspace"], ".agent").exists()
+
+
+async def test_a_memory_file_is_one_named_fact_in_the_folder_itself(folder, call):
+    # 1. Deeper than the folder, not Markdown, or a name with spaces: the index would not show it.
+    for name in ("deep/fact.md", "fact.txt", "my fact.md"):
+        refused = await call("write_file", path=f"{folder}/{name}", content=PYTEST)
+        assert not refused.success and f"{folder}/prefers-pytest.md" in refused.error
+    assert list(folder.iterdir()) == []
+    # 2. A description longer than its line of the index, written or edited in.
+    long = "x" * (Memory.MAX_DESCRIPTION + 1)
+    wordy = PYTEST.replace("uses pytest, never unittest", long)
+    refused = await call("write_file", path=f"{folder}/fact.md", content=wordy)
+    assert not refused.success and "one line of at most 150 characters" in refused.error
+    assert (await call("write_file", path=f"{folder}/fact.md", content=PYTEST)).success
+    grown = await call(
+        "edit_file", path=f"{folder}/fact.md", old_text="uses pytest, never unittest", new_text=long
+    )
+    assert not grown.success and (folder / "fact.md").read_text() == PYTEST
+
+
+def test_the_scripts_and_the_memory_agree_on_the_description():
+    from max_ai.capabilities.tools.filesystem.edit_file import script as edit
+    from max_ai.capabilities.tools.filesystem.write_file import script as write
+
+    assert write.MAX_DESCRIPTION == edit.MAX_DESCRIPTION == Memory.MAX_DESCRIPTION
+    assert write.TYPES == edit.TYPES and write.NAME == edit.NAME
+
+
+def test_an_agent_with_a_memory_saves_with_the_file_tools(sandbox):
+    from max_ai.capabilities.stacks.builder import PromptBuilder
+    from max_ai.capabilities.stacks.task_analysis_layer import TaskAnalysisLayer
+    from max_ai.core.harness.rules import Harness
+
+    # No tool of its own: the three file tools are the way in.
+    names = {tool.name for tool in Harness.tool_combination([], sandbox, None, Memory())}
+    assert {"read_file", "write_file", "edit_file"} <= names and "save_memory" not in names
+    # The reminder to save shows only when the agent has a memory.
+    line = "write it to\n  your memory with write_file first"
+    assert line in PromptBuilder([TaskAnalysisLayer()]).build({"memory": "where it is"})
+    assert line not in PromptBuilder([TaskAnalysisLayer()]).build()

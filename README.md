@@ -295,7 +295,6 @@ and `max_output_tokens` you pass are replaced by its own defaults, with a warnin
 |---|---|
 | `ask_user`, `write_todos` | always |
 | `read_file`, `write_file`, `edit_file` | with a sandbox |
-| `save_memory` | with a memory that is not `read_only` |
 | `read_skill` | with skills |
 | `enter_worktree`, `exit_worktree` | when `bash` is in the toolset |
 | `task_output`, `stop_task` | when `bash` is in the toolset: they look at its [background tasks](#background-tasks) and stop one |
@@ -551,10 +550,12 @@ commands. Check each skill's license.
 
 ### Memory
 
-`Memory(read_only=False)` keeps one Markdown file per fact in `.agent/memory/`.
-An index of the files (one line each, up to 200) is shown in the system prompt;
-the model saves facts with `save_memory` and reads files with `read_file`. With
-`read_only=True` there is no `save_memory` and writes to the folder are refused.
+`Memory()` keeps one Markdown file per fact in `.agent/memory/`. An index of
+the files (one line each, up to 200) is shown in the system prompt. The memory
+has no tool of its own: the model saves a fact by writing `<name>.md` there
+with `write_file`, changes one by writing or editing its file, and reads one
+with `read_file`. A file written there must be a fact: in the folder itself,
+with its header (`name`, `description` of one line, `type`) and at most 100 kB.
 
 ### Compaction
 
@@ -687,7 +688,7 @@ max_ai/
     sandbox/        local, docker, e2b
     skills/         local, github
     memory/         Memory (Markdown files in the sandbox)
-    tools/          bash, tasks, files, ask_user, todos, worktree, search/call_tool, read_skill, save_memory
+    tools/          bash, tasks, files, ask_user, todos, worktree, search/call_tool, read_skill
     stacks/         prompt layers
     mcp/            MCP client
     middleware/     logging, budget, tracing

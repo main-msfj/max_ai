@@ -20,7 +20,7 @@ async def main() -> None:
         description="An assistant that remembers its user.",
         instructions="Keep what the user tells you about themselves, and use it.",
         client=OpenAIChatCompletionClient(model="gpt-5.4-nano"),
-        memory=Memory(),  # the harness adds save_memory; the files live in the sandbox
+        memory=Memory(),  # saved with write_file; the files live in the sandbox
         sandbox=LocalSandbox(root=str(ROOT)),
     )
     try:

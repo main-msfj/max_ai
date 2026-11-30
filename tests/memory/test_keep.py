@@ -47,7 +47,7 @@ def files(sandbox) -> list[str]:
     return sorted(path.name for path in Path(str(sandbox.layout.memory)).glob("*.md"))
 
 
-async def test_what_the_user_said_is_saved_as_save_memory_would(sandbox):
+async def test_what_the_user_said_is_saved_as_a_memory_file(sandbox):
     client = Asked(UV)
     assert await Memory().keep(OLD, client, sandbox, "- old-fact.md: something") == ["uses-uv"]
     text = Path(str(sandbox.layout.memory), "uses-uv.md").read_text()
@@ -74,16 +74,10 @@ async def test_without_messages_of_the_user_the_model_is_not_asked(sandbox):
     assert client.calls == 0
 
 
-async def test_a_read_only_memory_keeps_nothing(sandbox):
-    client = Asked(UV)
-    assert await Memory(read_only=True).keep(OLD, client, sandbox, "") == []
-    assert client.calls == 0 and files(sandbox) == []
-
-
 async def test_a_fact_that_cannot_be_saved_is_left_out_and_the_rest_stay(sandbox):
     bad = {**UV, "name": "../outside", "content": "x"}
-    two_lines = {**UV, "name": "two-lines", "description": "one\ntwo"}
-    assert await Memory().keep(OLD, Asked(bad, two_lines, UV), sandbox, "") == ["uses-uv"]
+    long = {**UV, "name": "too-long", "description": "x" * (Memory.MAX_DESCRIPTION + 1)}
+    assert await Memory().keep(OLD, Asked(bad, long, UV), sandbox, "") == ["uses-uv"]
     assert files(sandbox) == ["uses-uv.md"]
 
 
