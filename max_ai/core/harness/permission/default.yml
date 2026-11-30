@@ -48,7 +48,7 @@ readers: [ls, pwd, wc, cat, head, tail, grep, git status, git diff, git log, git
 wrappers: [timeout, env, nohup, nice, command, time, xargs, exec, stdbuf, ionice]
 
 # They run code the model writes: approved once, never kept.
-never_kept: [python, python3, node, deno, bun, perl, ruby, php, eval, source, "."]
+never_kept: [sh, bash, zsh, dash, python, python3, node, deno, bun, perl, ruby, php, eval, source, "."]
 
 # Never asked on their own.
 harmless: [cd]

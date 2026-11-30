@@ -24,7 +24,7 @@ from ..core.event_type import (
     ToolCallResponseEvent,
 )
 from ..core.harness import messages as harness
-from ..core.harness.permissions import Permissions
+from ..core.harness.permission import Permissions
 from ..core.messages import HARNESS_SOURCE, HARNESS_TAG, UserMessage
 from ..core.tool import ToolDispatcher
 from ..core.tool.display import BASH
@@ -200,7 +200,7 @@ class Conversation:
             except Exception as error:  # noqa: BLE001 — the rule could not be written
                 self.publish(self._note(f"Approved once; the rule was not kept: {error}", "warn"))
             else:
-                kept = Permissions.rules_for(record.tool_name, record.parameters) if always else []
+                kept = Permissions().rules_for(record.tool_name, record.parameters) if always else []
                 if kept:
                     self.host.commands.rules = None  # the Permissions tab shows the new rule
                     await self._approve_covered(kept)
@@ -227,7 +227,7 @@ class Conversation:
 
     async def _approve_covered(self, kept: list[str]) -> None:
         """Other calls of the batch the rule just kept also covers."""
-        rules = Permissions({"allow": kept})
+        rules = Permissions(rules={"allow": kept})
         for record in list(self.context.tool_state.records.values()):
             if record.is_pending_approval and rules.decide(record.tool_name, record.parameters) is True:
                 await self.host.agent.approve(self.context, record.id)

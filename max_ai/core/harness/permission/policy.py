@@ -21,20 +21,20 @@ class PermissionPolicy(BaseModel):
     DEFAULT: t.ClassVar[Path] = Path(__file__).with_name("default.yml")
     PATTERNS: t.ClassVar[tuple[str, ...]] = ("deny", "dangerous", "piped", "secrets")
 
-    deny: tuple[str, ...]  # patterns: never run
-    dangerous: tuple[str, ...]  # patterns: always asked
-    piped: tuple[str, ...]  # patterns: code given to an interpreter on its input
-    secrets: tuple[str, ...]  # patterns: files that hold keys
-    readers: tuple[str, ...]  # names: kept as a prefix by "always allow"
-    wrappers: frozenset[str]  # names: they only run another command
-    never_kept: frozenset[str]  # names: approved once, never kept
-    harmless: frozenset[str]  # names: never asked on their own
+    deny: list[str]  # patterns: never run
+    dangerous: list[str]  # patterns: always asked
+    piped: list[str]  # patterns: code given to an interpreter on its input
+    secrets: list[str]  # patterns: files that hold keys
+    readers: list[str]  # names: kept as a prefix by "always allow"
+    wrappers: list[str]  # names: they only run another command
+    never_kept: list[str]  # names: approved once, never kept
+    harmless: list[str]  # names: never asked on their own
     _compiled: dict[str, list[re.Pattern[str]]] = PrivateAttr(default_factory=dict[str, list[re.Pattern[str]]])
 
     def model_post_init(self, context: t.Any) -> None:
         # Every pattern is compiled once, here: a wrong one fails before the agent starts.
         for name in self.PATTERNS:
-            self._compiled[name] = [self.compiled(name, pattern) for pattern in getattr(self, name)]
+            self._compiled[name] = [self._compile(name, pattern) for pattern in getattr(self, name)]
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> t.Self:
@@ -62,7 +62,7 @@ class PermissionPolicy(BaseModel):
         return any(pattern.search(text) for pattern in self._compiled[name])
 
     @staticmethod
-    def compiled(name: str, pattern: str) -> re.Pattern[str]:
+    def _compile(name: str, pattern: str) -> re.Pattern[str]:
         """``pattern`` ready to search with; the error names its list."""
         try:
             return re.compile(pattern)

@@ -9,7 +9,7 @@ import typing as t
 
 from ..base.tools import CoreTool
 from ..capabilities.mcp.tool import MCPTool
-from ..core.harness.permissions import Permissions
+from ..core.harness.permission import Permissions
 
 if t.TYPE_CHECKING:
     from .conversation import Conversation

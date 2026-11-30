@@ -27,7 +27,7 @@ def test_the_default_policy_loads_with_its_eight_lists():
 
 def test_a_given_file_takes_the_place_of_the_default_whole(tmp_path: Path):
     policy = PermissionPolicy.load(written(tmp_path, dangerous=["^rm\\b"], readers=[]))
-    assert policy.dangerous == ("^rm\\b",) and policy.readers == ()
+    assert policy.dangerous == ["^rm\\b"] and policy.readers == []
 
 
 @pytest.mark.parametrize(
@@ -78,4 +78,4 @@ def test_a_list_of_patterns_is_asked_by_its_name():
 
 def test_the_policy_cannot_be_changed_once_read():
     with pytest.raises(Exception, match="frozen"):
-        PermissionPolicy.load().harmless = frozenset()
+        PermissionPolicy.load().harmless = []

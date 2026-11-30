@@ -34,7 +34,7 @@ from ..capabilities.stacks import NativePrompt
 from ..config import setting
 from ..core.event_type import CoreEvent, FatalErrorEvent, ModelStreamChunkEvent
 from ..core.harness.hooks import HarnessLoopHook, HarnessToolHook
-from ..core.harness.permissions import Permissions
+from ..core.harness.permission import Permissions
 from ..core.harness.rules import Harness
 from ..core.middleware.chain import MiddlewareChain
 from ..core.model.agent import AgentSpec
@@ -325,13 +325,13 @@ class Agent(ComponentBase[AgentSpec]):
         record = ctx.tool_state.records[call_id]
         record.approve()
         # 2. Keep the rule, unless the harness always asks for this call.
-        if not always or not Permissions.can_be_kept(record.tool_name, record.parameters):
+        if not always or not Permissions().can_be_kept(record.tool_name, record.parameters):
             return False
         # 3. In the user's sandbox, made ready if no turn has run yet.
         box = await self._sandbox(ctx)
         if box is None:
             return False
-        for rule in Permissions.rules_for(record.tool_name, record.parameters):
+        for rule in Permissions().rules_for(record.tool_name, record.parameters):
             await box.add_permission("allow", rule)
         return True
 
@@ -527,7 +527,7 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _dispatcher(self, registry: ToolRegistry, box: SandboxCore | None) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
-        rules = Permissions(await box.permissions()) if box is not None else None
+        rules = Permissions(rules=await box.permissions()) if box is not None else None
         hook = HarnessToolHook(agent=self.name, permissions=rules)
         # Only the skills this agent was given can be read, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []

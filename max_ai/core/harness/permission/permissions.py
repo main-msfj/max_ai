@@ -7,8 +7,8 @@ import shlex
 import typing as t
 from collections.abc import Mapping
 
-from ...base.layout import Layout
-from .permission import PermissionPolicy
+from ....base.layout import Layout
+from .policy import PermissionPolicy
 
 
 class Permissions:
@@ -23,8 +23,6 @@ class Permissions:
     KINDS: t.ClassVar[tuple[str, ...]] = ("allow", "ask", "deny")
     BASH: t.ClassVar[str] = "bash"
     SETTINGS: t.ClassVar[str] = Layout.SETTINGS
-    # The lists of the harness, read from its file of rules.
-    POLICY: t.ClassVar[PermissionPolicy] = PermissionPolicy.load()
     # Why a call is asked, said to the user in the approval.
     WHY_SETTINGS: t.ClassVar[str] = "it names the settings: always asked"
     WHY_SECRETS: t.ClassVar[str] = "it names a file of keys: always asked"
@@ -32,12 +30,8 @@ class Permissions:
     WHY_DANGEROUS: t.ClassVar[str] = "{command} deletes or takes control: always asked"
     WHY_PIPED: t.ClassVar[str] = "{command} runs code given on its input: always asked"
     WHY_RULE: t.ClassVar[str] = "one of your rules asks for it"
-    WRAPPERS: t.ClassVar[frozenset[str]] = POLICY.wrappers
     SHELLS: t.ClassVar[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash"})
     PREFIX: t.ClassVar[str] = ":*"  # how a rule that allows a prefix ends
-    READERS: t.ClassVar[tuple[str, ...]] = POLICY.readers
-    # They run code the model writes: approved once, never kept.
-    NEVER_KEPT: t.ClassVar[frozenset[str]] = WRAPPERS | SHELLS | POLICY.never_kept
     # Loops and blocks: several commands in one that cannot be told apart.
     BLOCKS: t.ClassVar[frozenset[str]] = frozenset({
         "for", "while", "until", "if", "case", "select", "function", "do", "done", "then", "fi",
@@ -48,9 +42,13 @@ class Permissions:
     PIECES: t.ClassVar[str] = r"""(?P<text>'[^']*'|"(?:\\.|[^"\\])*"|\\.)|(?P<sep>&&|\|\||;|\||\n|(?<![>&])&(?![>&]))"""
     # The text a heredoc feeds a command is data, not commands.
     HEREDOC: t.ClassVar[str] = r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1[ \t]*(?=\n|$)"
-    HARMLESS: t.ClassVar[frozenset[str]] = POLICY.harmless
 
-    def __init__(self, rules: Mapping[str, list[str]] | None = None) -> None:
+    def __init__(
+        self,
+        policy: PermissionPolicy | None = None,
+        rules: Mapping[str, list[str]] | None = None,
+    ) -> None:
+        self.policy = policy or PermissionPolicy.load()
         given = rules or {}
         self.allow = list(given.get("allow", []))
         self.ask = list(given.get("ask", []))
@@ -94,52 +92,48 @@ class Permissions:
         parts.append(code[start:])
         return [part.strip() for part in parts if part.strip()]
 
-    @staticmethod
-    def harmless(tool_name: str, part: str) -> bool:
+    def harmless(self, tool_name: str, part: str) -> bool:
         """A command that is fine on its own, like changing folder."""
         words = part.split()
-        return tool_name == Permissions.BASH and bool(words) and words[0] in Permissions.HARMLESS
+        return tool_name == self.BASH and bool(words) and words[0] in self.policy.harmless
 
-    @staticmethod
-    def forbidden(tool_name: str, target: str) -> bool:
+    def forbidden(self, tool_name: str, target: str) -> bool:
         """A command that never runs: it is in the deny list of the harness,
         which no rule of the user and no approval lifts."""
-        if tool_name != Permissions.BASH:
+        if tool_name != self.BASH:
             return False
         return any(
-            Permissions.POLICY.matches("deny", command)
-            for part in Permissions.parts(target)
-            for command in Permissions.bare(part)
+            self.policy.matches("deny", command)
+            for part in self.parts(target)
+            for command in self.bare(part)
         )
 
-    @staticmethod
-    def dangerous(tool_name: str, target: str) -> bool:
+    def dangerous(self, tool_name: str, target: str) -> bool:
         """A call the user must see, whatever the rules say."""
-        return Permissions.danger(tool_name, target) is not None
+        return self.danger(tool_name, target) is not None
 
-    @staticmethod
-    def danger(tool_name: str, target: str) -> str | None:
+    def danger(self, tool_name: str, target: str) -> str | None:
         """Why a call must be seen by the user, in words for them; None when
         the harness does not ask for it: it touches the settings or a file
         of keys, or it is a command that deletes, takes control or cannot be
         read safely."""
-        if Permissions.SETTINGS in target:
-            return Permissions.WHY_SETTINGS
+        if self.SETTINGS in target:
+            return self.WHY_SETTINGS
         # A file of keys, named by any tool.
-        if Permissions.POLICY.matches("secrets", target):
-            return Permissions.WHY_SECRETS
-        if tool_name != Permissions.BASH:
+        if self.policy.matches("secrets", target):
+            return self.WHY_SECRETS
+        if tool_name != self.BASH:
             return None
-        if any(mark in target for mark in Permissions.UNREADABLE):
-            return Permissions.WHY_UNREADABLE
+        if any(mark in target for mark in self.UNREADABLE):
+            return self.WHY_UNREADABLE
         # Each part of the command is looked at alone: ``ls && rm x`` has an rm.
-        for part in Permissions.parts(target):
-            for command in Permissions.bare(part):
+        for part in self.parts(target):
+            for command in self.bare(part):
                 name = command.split()[0]
-                if Permissions.POLICY.matches("piped", command):
-                    return Permissions.WHY_PIPED.format(command=name)
-                if Permissions.POLICY.matches("dangerous", command):
-                    return Permissions.WHY_DANGEROUS.format(command=name)
+                if self.policy.matches("piped", command):
+                    return self.WHY_PIPED.format(command=name)
+                if self.policy.matches("dangerous", command):
+                    return self.WHY_DANGEROUS.format(command=name)
         return None
 
     def why(self, tool_name: str, parameters: Mapping[str, t.Any]) -> str | None:
@@ -153,8 +147,7 @@ class Permissions:
             return self.WHY_RULE
         return None
 
-    @staticmethod
-    def bare(part: str) -> list[str]:
+    def bare(self, part: str) -> list[str]:
         """The commands one part of a command really runs, without what
         hides them: brackets, variables set before it, the path of the
         program, a command that only runs another, a shell given its text."""
@@ -172,11 +165,11 @@ class Permissions:
         words[0] = words[0].rpartition("/")[2]
         found = [" ".join(words)]
         # 3. A shell given its text with -c: the text is a command of its own.
-        if words[0] in Permissions.SHELLS and "-c" in words[:-1]:
+        if words[0] in self.SHELLS and "-c" in words[:-1]:
             inner = words[words.index("-c") + 1]
-            found += [command for piece in Permissions.parts(inner) for command in Permissions.bare(piece)]
+            found += [command for piece in self.parts(inner) for command in self.bare(piece)]
         # 4. A command that only runs another: every word after it may be that one.
-        elif words[0] in Permissions.WRAPPERS:
+        elif words[0] in self.policy.wrappers:
             for start in range(1, len(words)):
                 rest = words[start:]
                 rest[0] = rest[0].rpartition("/")[2]
@@ -223,42 +216,41 @@ class Permissions:
             return True
         return any(re.match(r"\d*&?>", word) or word.startswith("--output") for word in words)
 
-    @staticmethod
-    def rules_for(tool_name: str, parameters: Mapping[str, t.Any]) -> list[str]:
+    def rules_for(self, tool_name: str, parameters: Mapping[str, t.Any]) -> list[str]:
         """The rule "always allow" keeps: for bash, a prefix when the command
         only reads, else the exact command (none for a lone cd); any other
         tool whole."""
-        if tool_name != Permissions.BASH:
+        if tool_name != self.BASH:
             return [tool_name]
         command = str(parameters.get("command") or "").strip()
-        parts = [part for part in Permissions.parts(command) if not Permissions.harmless(tool_name, part)]
+        parts = [part for part in self.parts(command) if not self.harmless(tool_name, part)]
         if not parts:
             return []
         # 1. One command that only reads and writes nowhere: its prefix.
-        if len(parts) == 1 and not Permissions.redirects(parts[0]):
-            for reader in Permissions.READERS:
+        if len(parts) == 1 and not self.redirects(parts[0]):
+            for reader in self.policy.readers:
                 if parts[0] == reader or parts[0].startswith(reader + " "):
-                    return [f"{tool_name}({reader}{Permissions.PREFIX})"]
+                    return [f"{tool_name}({reader}{self.PREFIX})"]
         # 2. Anything else: what the user saw, whole.
         return [f"{tool_name}({command})"]
 
-    @staticmethod
-    def can_be_kept(tool_name: str, parameters: Mapping[str, t.Any]) -> bool:
+    def can_be_kept(self, tool_name: str, parameters: Mapping[str, t.Any]) -> bool:
         """Whether "always allow" may be offered: never for a dangerous call,
         for what runs code the model writes, for loops and blocks, nor when
         there is no rule to keep."""
         target = str(parameters.get("command") or parameters.get("path") or "")
-        if not Permissions.rules_for(tool_name, parameters) or Permissions.dangerous(tool_name, target):
+        if not self.rules_for(tool_name, parameters) or self.dangerous(tool_name, target):
             return False
-        if Permissions.forbidden(tool_name, target):
+        if self.forbidden(tool_name, target):
             return False
-        if tool_name != Permissions.BASH:
+        if tool_name != self.BASH:
             return True
-        for part in Permissions.parts(target):
+        for part in self.parts(target):
             # 1. A loop or a block: its commands cannot be told apart.
-            if part.startswith(("(", "{")) or part.split()[0] in Permissions.BLOCKS:
+            if part.startswith(("(", "{")) or part.split()[0] in self.BLOCKS:
                 return False
             # 2. An interpreter, or a command that only runs another.
-            if any(command.split()[0] in Permissions.NEVER_KEPT for command in Permissions.bare(part)):
+            names = {command.split()[0] for command in self.bare(part)}
+            if names & {*self.policy.never_kept, *self.policy.wrappers}:
                 return False
         return True

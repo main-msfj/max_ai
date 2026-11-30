@@ -49,7 +49,7 @@ from ..core.event_type import (
 )
 from ..core.harness import messages as harness
 from ..core.harness.hooks import HarnessLoopHook
-from ..core.harness.permissions import Permissions
+from ..core.harness.permission import Permissions
 from ..core.ids import short_id
 from ..core.messages import HARNESS_SOURCE, HARNESS_TAG, AssistantMessage, UserMessage
 from ..core.model.session import SessionInfo
@@ -1170,7 +1170,7 @@ class MaxAIApp(App[None]):
         for record in [r for r in open_calls if r.is_pending_approval]:
             name = record.tool_name
             # A rule kept earlier in this batch may already cover this call.
-            if kept and Permissions({"allow": kept}).decide(name, record.parameters) is True:
+            if kept and Permissions(rules={"allow": kept}).decide(name, record.parameters) is True:
                 await self.agent.approve(ctx, record.id)
                 await self._write_system(f"{name}: approved (always allowed)", style=SUCCESS)
                 continue
@@ -1201,10 +1201,10 @@ class MaxAIApp(App[None]):
     async def _ask_approval(self, record: ToolCallRecord) -> int | str | None:
         """The option picked (0 once, 1 always, 2 deny), or a new message."""
         # 1. "Always" only when a rule can be kept and is not a dangerous call.
-        keep = self.agent.sandbox is not None and Permissions.can_be_kept(
+        keep = self.agent.sandbox is not None and Permissions().can_be_kept(
             record.tool_name, record.parameters
         )
-        rule = ", ".join(Permissions.rules_for(record.tool_name, record.parameters))
+        rule = ", ".join(Permissions().rules_for(record.tool_name, record.parameters))
         # A long exact command is already on screen: the option only says so.
         if len(rule) > self.RULE_WIDTH or "\n" in rule:
             rule = "this exact command"
@@ -1252,7 +1252,7 @@ class MaxAIApp(App[None]):
             self._approved[record.id] = (note, line)
             await self._mount(note)
             return
-        rules = Permissions.rules_for(name, record.parameters)
+        rules = Permissions().rules_for(name, record.parameters)
         kept.extend(rules)
         rule = ", ".join(rules)
         where = "kept in your setting.json" if saved else "for this call only"

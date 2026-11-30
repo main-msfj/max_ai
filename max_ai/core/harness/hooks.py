@@ -17,7 +17,7 @@ from ..messages import HARNESS_SOURCE, Message, UserMessage
 from ..middleware.chain import MiddlewareChain
 from ..tool.hook import ToolHook
 from .judge import Judge
-from .permissions import Permissions
+from .permission import Permissions
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +181,7 @@ class HarnessToolHook(ToolHook):
             return answer
         # 3. What "always" may not keep (an interpreter, a wrapper, a loop) runs
         #    code the judge cannot see: it is asked as before.
-        if not Permissions.can_be_kept(record.tool_name, record.parameters):
+        if not self.permissions.can_be_kept(record.tool_name, record.parameters):
             return None
         # 4. Bash would ask: the judge may take the question away, never add one.
         safe = await self.judge.safe(

@@ -14,7 +14,7 @@ from max_ai.capabilities.tools.filesystem import WriteFileTool
 from max_ai.cli.app import MaxAIApp
 from max_ai.core.harness.hooks import HarnessToolHook
 from max_ai.core.harness.judge import Judge
-from max_ai.core.harness.permissions import Permissions
+from max_ai.core.harness.permission import Permissions
 from max_ai.core.messages import HARNESS_SOURCE, UserMessage
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
@@ -108,7 +108,7 @@ async def test_an_answer_of_another_shape_is_no_verdict():
 )
 async def test_the_judge_is_not_called_when_a_rule_decides(rules, command, expected):
     server = Server(0.99)
-    hook = HarnessToolHook(permissions=Permissions(rules), judge=judge(server))
+    hook = HarnessToolHook(permissions=Permissions(rules=rules), judge=judge(server))
     assert await ask(hook, bash(command)) is expected
     assert server.calls == []
 

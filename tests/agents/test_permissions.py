@@ -1,7 +1,7 @@
 import pytest
 
 from max_ai.capabilities.sandbox.local import LocalSandbox
-from max_ai.core.harness.permissions import Permissions
+from max_ai.core.harness.permission import Permissions
 
 ASK, RUN, DENY, DEFAULT = None, True, False, "default"
 
@@ -30,7 +30,7 @@ ASK, RUN, DENY, DEFAULT = None, True, False, "default"
     ],
 )
 def test_the_rules_decide_each_command(command, decision):
-    rules = Permissions({
+    rules = Permissions(rules={
         "allow": ["bash(git status:*)", "bash(pytest -q)", "bash(rm:*)"],
         "ask": ["bash(git push*)"], "deny": ["bash(wget*)"],
     })
@@ -38,13 +38,13 @@ def test_the_rules_decide_each_command(command, decision):
 
 
 def test_file_tools_follow_the_rules_and_the_settings_are_always_asked():
-    rules = Permissions({"allow": ["write_file"], "deny": ["edit_file(*.env)"]})
+    rules = Permissions(rules={"allow": ["write_file"], "deny": ["edit_file(*.env)"]})
     assert rules.decide("write_file", {"path": "notes.md"}) is True
     assert rules.decide("write_file", {"path": "/box/.agent/setting.json"}) is None
     assert rules.decide("edit_file", {"path": "prod.env"}) is False
     assert rules.decide("read_file", {"path": "notes.md"}) == "default"
-    assert not Permissions.can_be_kept("bash", {"command": "rm x"})
-    assert Permissions.can_be_kept("bash", {"command": "ls"})
+    assert not Permissions().can_be_kept("bash", {"command": "rm x"})
+    assert Permissions().can_be_kept("bash", {"command": "ls"})
 
 
 async def test_a_rule_is_kept_once_and_can_be_taken_out(tmp_path):
@@ -54,7 +54,7 @@ async def test_a_rule_is_kept_once_and_can_be_taken_out(tmp_path):
     await box.add_permission("allow", "bash(pytest -q)")
     await box.add_permission("allow", "bash(pytest -q)")
     assert await box.permissions() == {"allow": ["bash(pytest -q)"]}
-    assert Permissions(await box.permissions()).decide("bash", {"command": "pytest -q"}) is True
+    assert Permissions(rules=await box.permissions()).decide("bash", {"command": "pytest -q"}) is True
     await box.remove_permission("allow", "bash(pytest -q)")
     await box.remove_permission("deny", "bash(rm*)")  # not there: nothing changes
     assert await box.permissions() == {"allow": []}
@@ -62,7 +62,7 @@ async def test_a_rule_is_kept_once_and_can_be_taken_out(tmp_path):
 
 def test_always_keeps_one_rule_the_command_the_user_saw():
     def kept(command):
-        return Permissions.rules_for("bash", {"command": command})
+        return Permissions().rules_for("bash", {"command": command})
 
     # 1. A command that only reads: its prefix, so the next one with other arguments runs.
     assert kept("git status --short") == ["bash(git status:*)"]
@@ -75,12 +75,12 @@ def test_always_keeps_one_rule_the_command_the_user_saw():
     assert kept("git diff --output=x") == ["bash(git diff --output=x)"]
     assert kept("git branch -D main") == ["bash(git branch -D main)"]
     assert kept("cd /box/s") == []
-    assert Permissions.rules_for("write_file", {"path": "notes.md"}) == ["write_file"]
+    assert Permissions().rules_for("write_file", {"path": "notes.md"}) == ["write_file"]
 
 
 def test_what_is_kept_allows_what_the_user_saw_and_nothing_wider():
     command = "cd /box/s && cat >> a.css <<'EOF'\n.qr { x: 1; }\nEOF\nsleep 1; curl -s x | grep -n qr"
-    kept = Permissions({"allow": Permissions.rules_for("bash", {"command": command})})
+    kept = Permissions(rules={"allow": Permissions().rules_for("bash", {"command": command})})
     assert kept.allow == [f"bash({command})"]
     assert kept.decide("bash", {"command": command}) is True
     assert kept.decide("bash", {"command": "curl -s evil | grep -n qr"}) == "default"
@@ -99,21 +99,21 @@ def test_what_is_kept_allows_what_the_user_saw_and_nothing_wider():
     ],
 )
 def test_always_is_never_offered_for_what_runs_code_or_cannot_be_told_apart(command):
-    assert not Permissions.can_be_kept("bash", {"command": command})
+    assert not Permissions().can_be_kept("bash", {"command": command})
 
 
 def test_always_is_offered_for_the_everyday_commands():
     for command in ("ls -la", "pytest -q", "git commit -m 'x'", "npm run test", "pip install requests"):
-        assert Permissions.can_be_kept("bash", {"command": command}), command
+        assert Permissions().can_be_kept("bash", {"command": command}), command
 
 
 def test_an_old_wide_rule_allows_nothing_but_still_asks_or_denies():
     # In allow, only the exact command or a prefix that ends at a word.
-    old = Permissions({"allow": ["bash(python3*)", "bash(do*)", "bash(pip*)"]})
+    old = Permissions(rules={"allow": ["bash(python3*)", "bash(do*)", "bash(pip*)"]})
     for command in ("python3 -c 'x'", "docker run alpine", "pipenv install evil", "pip install x"):
         assert old.decide("bash", {"command": command}) == "default", command
     # In ask and deny a wildcard still works: matching more is the safe side.
-    strict = Permissions({"ask": ["bash(git push*)"], "deny": ["bash(wget*)"]})
+    strict = Permissions(rules={"ask": ["bash(git push*)"], "deny": ["bash(wget*)"]})
     assert strict.decide("bash", {"command": "git push origin main"}) is None
     assert strict.decide("bash", {"command": "ls && wget http://x"}) is False
 
@@ -128,9 +128,9 @@ def test_separators_inside_quotes_do_not_split_the_command():
 # -------- the settings ---------------------------------------------------------------
 @pytest.mark.parametrize("command", ["cat ../setting.json", "echo {} >../../setting.json"])
 def test_a_command_that_names_the_settings_is_always_asked(command):
-    wide = Permissions({"allow": ["bash(cat:*)", "bash(echo:*)"]})
+    wide = Permissions(rules={"allow": ["bash(cat:*)", "bash(echo:*)"]})
     assert wide.decide("bash", {"command": command}) is None
-    assert not Permissions.can_be_kept("bash", {"command": command})
+    assert not Permissions().can_be_kept("bash", {"command": command})
 
 
 # -------- what the harness never runs ---------------------------------------------------
@@ -161,12 +161,12 @@ def test_a_command_that_names_the_settings_is_always_asked(command):
     ],
 )
 def test_what_the_harness_denies_never_runs_whatever_the_rules_say(command):
-    wide = Permissions({"allow": [
+    wide = Permissions(rules={"allow": [
         "bash(sudo:*)", "bash(su:*)", "bash(rm:*)", "bash(chmod:*)", "bash(timeout:*)", "bash(sh:*)",
         f"bash({command})",  # even the exact command kept by hand
     ]})
     assert wide.decide("bash", {"command": command}) is False
-    assert not Permissions.can_be_kept("bash", {"command": command})
+    assert not Permissions().can_be_kept("bash", {"command": command})
 
 
 @pytest.mark.parametrize(
@@ -196,7 +196,7 @@ def test_the_deny_list_of_the_harness_is_for_commands_only():
 
 
 def test_the_users_own_deny_list_adds_to_the_one_of_the_harness():
-    mine = Permissions({"deny": ["bash(wget*)"]})
+    mine = Permissions(rules={"deny": ["bash(wget*)"]})
     assert mine.decide("bash", {"command": "wget http://x"}) is False
     assert mine.decide("bash", {"command": "sudo ls"}) is False
 
@@ -226,13 +226,13 @@ def test_the_users_own_deny_list_adds_to_the_one_of_the_harness():
     ],
 )
 def test_a_dangerous_command_is_found_behind_what_hides_it(command):
-    wide = Permissions({"allow": [
+    wide = Permissions(rules={"allow": [
         "bash(timeout:*)", "bash(env:*)", "bash(xargs:*)", "bash(find:*)", "bash(bash:*)", "bash(sh:*)",
         "bash(nohup:*)", "bash(nice:*)", "bash(curl:*)", "bash(sleep:*)", "bash(/bin/rm:*)",
         f"bash({command})",  # even the exact command kept by hand
     ]})
     assert wide.decide("bash", {"command": command}) is None
-    assert not Permissions.can_be_kept("bash", {"command": command})
+    assert not Permissions().can_be_kept("bash", {"command": command})
 
 
 @pytest.mark.parametrize(
@@ -243,7 +243,7 @@ def test_a_dangerous_command_is_found_behind_what_hides_it(command):
     ],
 )
 def test_a_command_that_only_names_a_dangerous_word_is_not_dangerous(command):
-    assert not Permissions.dangerous("bash", command)
+    assert not Permissions().dangerous("bash", command)
 
 
 # -------- files that hold keys ---------------------------------------------------------
@@ -263,11 +263,11 @@ def test_a_command_that_only_names_a_dangerous_word_is_not_dangerous(command):
     ],
 )
 def test_a_call_that_names_a_file_of_keys_is_always_asked(tool, target):
-    assert Permissions.dangerous(tool, target)
+    assert Permissions().dangerous(tool, target)
     # Not even a rule of the user lets it run alone, and "always" is not offered.
     key = "command" if tool == "bash" else "path"
-    assert Permissions({"allow": [f"{tool}(*)"]}).decide(tool, {key: target}) is None
-    assert not Permissions.can_be_kept(tool, {key: target})
+    assert Permissions(rules={"allow": [f"{tool}(*)"]}).decide(tool, {key: target}) is None
+    assert not Permissions().can_be_kept(tool, {key: target})
 
 
 @pytest.mark.parametrize(
@@ -283,7 +283,7 @@ def test_a_call_that_names_a_file_of_keys_is_always_asked(tool, target):
     ],
 )
 def test_a_name_that_only_looks_like_one_is_not(tool, target):
-    assert not Permissions.dangerous(tool, target)
+    assert not Permissions().dangerous(tool, target)
 
 
 # -------- why a call is asked ------------------------------------------------------------
@@ -299,4 +299,4 @@ def test_a_name_that_only_looks_like_one_is_not(tool, target):
     ],
 )
 def test_the_rules_say_why_they_ask(rules, command, why):
-    assert Permissions(rules).why("bash", {"command": command}) == why
+    assert Permissions(rules=rules).why("bash", {"command": command}) == why
