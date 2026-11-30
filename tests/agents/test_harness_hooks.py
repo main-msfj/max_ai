@@ -4,7 +4,7 @@ from max_ai.base.loop import LoopState
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.memory import Memory
 from max_ai.capabilities.sandbox.local import LocalSandbox
-from max_ai.core.harness.hooks import HarnessLoopHook
+from max_ai.core.harness.hook import HarnessLoopHook
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
 

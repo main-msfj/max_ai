@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     harness_judge_model: str = Field(
         default="",
         validation_alias="HARNESS_JUDGE_MODEL",
-        description="OpenRouter decisions model that judges bash commands without a rule; "
+        description="OpenRouter decisions model that judges a call without a rule that would ask; "
         "empty: no judge, the user is asked.",
     )
     harness_judge_min_safe: float = Field(

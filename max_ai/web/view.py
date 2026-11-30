@@ -37,7 +37,7 @@ from ..core.event_type import (
     ToolCallEvent,
     ToolCallResponseEvent,
 )
-from ..core.harness.permissions import Permissions
+from ..core.harness.permission import Permissions
 from ..core.messages import HARNESS_SOURCE, AssistantMessage, ToolMessage
 from ..core.tool.display import BASH, exit_code, result_text, tool_summary
 from ..types.run_context import RunContext
@@ -339,11 +339,11 @@ class Requests:
             shown = str(params.get("command") or "")
         else:
             shown = json.dumps(params, indent=2, ensure_ascii=False, default=str)
-        keep = can_keep and Permissions.can_be_kept(record.tool_name, params)
+        keep = can_keep and Permissions().can_be_kept(record.tool_name, params)
         return {
             "id": record.id, "name": record.tool_name, "params": shown,
             "bash": record.tool_name == BASH, "reason": str(params.get("description") or ""),
-            "rules": Permissions.rules_for(record.tool_name, params) if keep else [],
+            "rules": Permissions().rules_for(record.tool_name, params) if keep else [],
         }
 
     @staticmethod

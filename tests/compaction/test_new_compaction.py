@@ -288,7 +288,7 @@ async def test_at_compaction_what_the_user_said_goes_to_the_memory(tmp_path, mon
     from max_ai.capabilities.memory import Memory
     from max_ai.capabilities.sandbox.local import LocalSandbox
     from max_ai.config import setting
-    from max_ai.core.harness.hooks import HarnessLoopHook
+    from max_ai.core.harness.hook import HarnessLoopHook
 
     sandbox = LocalSandbox(root=str(tmp_path)).bind("u")
     await sandbox.prepare()

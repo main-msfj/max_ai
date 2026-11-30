@@ -12,9 +12,8 @@ from max_ai.base.tools import ToolContext
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.filesystem import WriteFileTool
 from max_ai.cli.app import MaxAIApp
-from max_ai.core.harness.hooks import HarnessToolHook
-from max_ai.core.harness.judge import Judge
-from max_ai.core.harness.permissions import Permissions
+from max_ai.core.harness.hook import HarnessToolHook
+from max_ai.core.harness.permission import Judge, Permissions
 from max_ai.core.messages import HARNESS_SOURCE, UserMessage
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
@@ -67,12 +66,12 @@ async def test_a_command_the_judge_is_sure_about_runs_without_asking():
     record = bash("pytest -q")
     assert await ask(HarnessToolHook(judge=judge(server)), record) is True
     assert record.approval_reason == "judge: safe (0.97)"
-    # It got the user's own words, the model's claim and the exact command.
+    # It got the user's own words, what the tool says of itself and the whole call.
     sent = server.calls[0]
     assert sent["model"] == "typesafe/jev-1.14"
     assert "run the tests" in sent["state"] and "[harness]" not in sent["state"]
-    assert "(its claim):\nRun the tests" in sent["state"]
-    assert sent["state"].endswith("The command:\npytest -q")
+    assert f"(its own claim):\nbash: {BashTool.DESCRIPTION}" in sent["state"]
+    assert sent["state"].endswith('The call:\n{"command": "pytest -q", "description": "Run the tests"}')
 
 
 async def test_a_command_the_judge_is_not_sure_about_asks_and_says_so():
@@ -108,7 +107,7 @@ async def test_an_answer_of_another_shape_is_no_verdict():
 )
 async def test_the_judge_is_not_called_when_a_rule_decides(rules, command, expected):
     server = Server(0.99)
-    hook = HarnessToolHook(permissions=Permissions(rules), judge=judge(server))
+    hook = HarnessToolHook(permissions=Permissions(rules=rules), judge=judge(server))
     assert await ask(hook, bash(command)) is expected
     assert server.calls == []
 
@@ -126,23 +125,40 @@ async def test_code_the_judge_cannot_see_is_asked_without_calling_it(command):
     assert server.calls == [] and record.approval_reason is None
 
 
-async def test_the_judge_only_sees_bash():
-    server = Server(0.99)
-    record = ToolCallRecord(id="c1", tool_name="write_file", parameters={"path": "a", "content": "x"})
-    tool = WriteFileTool()
-    tool.approval_mode = ToolApprovalMode.ASK_APPROVED  # a tool that asks, and is not bash
-    assert await ask(HarnessToolHook(judge=judge(server)), record, tool) is None
-    assert server.calls == []
-
-
-async def test_without_a_key_or_with_a_command_too_long_nothing_is_sent(monkeypatch):
+async def test_the_judge_sees_any_tool_that_would_ask_and_none_that_is_auto_approved():
     server = Server(0.99)
     hook = HarnessToolHook(judge=judge(server))
-    # Too long to send whole: cutting it could hide what it does.
-    assert await ask(hook, bash("echo " + "a" * Judge.MAX_CHARS)) is None
-    monkeypatch.delenv(Judge.API_KEY_ENV)
-    assert await ask(hook, bash("pytest -q")) is None
+    record = ToolCallRecord(id="c1", tool_name="write_file", parameters={"path": "a", "content": "x"})
+    # As it is, write_file is auto-approved: it runs and the judge is not asked.
+    assert await ask(hook, record, WriteFileTool()) is True
     assert server.calls == []
+    # A tool that asks, and is not bash: the judge takes the question away.
+    tool = WriteFileTool()
+    tool.approval_mode = ToolApprovalMode.ASK_APPROVED
+    assert await ask(hook, record, tool) is True
+    assert record.approval_reason == "judge: safe (0.99)"
+    assert f"write_file: {tool.description}" in server.calls[0]["state"]
+
+
+async def test_without_a_key_nothing_is_sent(monkeypatch):
+    server = Server(0.99)
+    monkeypatch.delenv(Judge.API_KEY_ENV)
+    assert await ask(HarnessToolHook(judge=judge(server)), bash("pytest -q")) is None
+    assert server.calls == []
+
+
+async def test_a_long_call_is_judged_by_its_start_and_its_size_is_said():
+    server = Server(0.99)
+    record = bash("echo " + "a" * Judge.MAX_CHARS)
+    assert await ask(HarnessToolHook(judge=judge(server)), record) is True
+    cut = Judge.CUT.format(shown=Judge.MAX_CHARS, total=len(json.dumps(record.parameters)))
+    assert server.calls[0]["state"].endswith(cut)
+
+
+def test_the_judge_reads_a_call_of_any_tool():
+    state = Judge("m").state("find the news", "exa__search", "Search the web.", {"query": "día"})
+    assert "exa__search: Search the web." in state and state.endswith('The call:\n{"query": "día"}')
+    assert "(nothing)" in Judge("m").state("", "t", "", {})
 
 
 async def test_there_is_no_judge_until_the_settings_name_a_model(monkeypatch):
