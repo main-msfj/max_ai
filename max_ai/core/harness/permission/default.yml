@@ -1,0 +1,49 @@
+# The rules of the harness: what it never runs, what it always asks, and the
+# lists it reads a bash command with. The first four lists are patterns (regex)
+# matched with each command of a call; the last four are command names.
+# A file given to PermissionPolicy.load() takes the place of this one, whole.
+
+# Never run, whatever the user's rules or the mode say.
+deny: []
+
+# Always asked, whatever the tool or the user's allow list say.
+dangerous:
+  - '^rm\b'
+  - '^sudo\b'
+  - '^dd\b'
+  - '^mkfs'
+  - '^shutdown\b'
+  - '^reboot\b'
+  - '^(chmod|chown)\s+(-\w*R|--recursive)'
+  - '^git\s+push\b.*(--force|-f\b)'
+  - '^git\s+reset\s+--hard'
+  - '^git\s+clean\b'
+  - '^kill(all)?\b'
+  - '^eval\b'
+  - '^doas\b'
+  - '^find\b.*\s-(delete|exec|execdir|ok|okdir)\b'
+
+# Something is given to an interpreter on its input: always asked.
+piped:
+  - '^(sh|bash|zsh|python3?)(\s+-)?$'
+  - '^(sh|bash|zsh)\s+-s\b'
+
+# Files that hold keys: a call that names one is always asked, whatever the tool.
+secrets:
+  - '(^|[\s/''\"=<>])\.env(\.(?!example|sample|template)[\w-]+)?($|[\s''\";|&)<>])'
+  - '\.(pem|key)($|[\s''\";|&)<>])'
+  - '\bid_(rsa|ed25519|ecdsa)\b'
+  - '\bcredentials(\.\w+)?($|[\s''\";|&)<>])'
+  - '(^|[\s/''\"=<>])\.netrc\b'
+
+# Commands that only read: "always allow" keeps them as a prefix.
+readers: [ls, pwd, wc, cat, head, tail, grep, git status, git diff, git log, git show]
+
+# Commands that only run another one: what they run is what counts.
+wrappers: [timeout, env, nohup, nice, command, time, xargs, exec, stdbuf, ionice, sudo, doas]
+
+# They run code the model writes: approved once, never kept.
+never_kept: [python, python3, node, deno, bun, perl, ruby, php, eval, source, "."]
+
+# Never asked on their own.
+harmless: [cd]

@@ -8,6 +8,7 @@ import typing as t
 from collections.abc import Mapping
 
 from ...base.layout import Layout
+from .permission import PermissionPolicy
 
 
 class Permissions:
@@ -22,26 +23,11 @@ class Permissions:
     KINDS: t.ClassVar[tuple[str, ...]] = ("allow", "ask", "deny")
     BASH: t.ClassVar[str] = "bash"
     SETTINGS: t.ClassVar[str] = Layout.SETTINGS
-    # Something is given to an interpreter on its input: alone, or told to read it.
-    PIPED: t.ClassVar[tuple[str, ...]] = (
-        r"^(sh|bash|zsh|python3?)(\s+-)?$", r"^(sh|bash|zsh)\s+-s\b",
-    )
-    # Always asked, whatever the tool or the user's allow list say.
-    DANGEROUS: t.ClassVar[tuple[str, ...]] = (
-        r"^rm\b", r"^sudo\b", r"^dd\b", r"^mkfs", r"^shutdown\b", r"^reboot\b",
-        r"^(chmod|chown)\s+(-\w*R|--recursive)", r"^git\s+push\b.*(--force|-f\b)",
-        r"^git\s+reset\s+--hard", r"^git\s+clean\b", r"^kill(all)?\b", r"^eval\b", r"^doas\b",
-        r"^find\b.*\s-(delete|exec|execdir|ok|okdir)\b",  # find that deletes or runs a command
-        *PIPED,
-    )
-    # Files that hold keys: a call that names one is always asked, whatever the tool.
-    SECRETS: t.ClassVar[tuple[str, ...]] = (
-        r"(^|[\s/'\"=<>])\.env(\.(?!example|sample|template)[\w-]+)?($|[\s'\";|&)<>])",
-        r"\.(pem|key)($|[\s'\";|&)<>])",
-        r"\bid_(rsa|ed25519|ecdsa)\b",
-        r"\bcredentials(\.\w+)?($|[\s'\";|&)<>])",
-        r"(^|[\s/'\"=<>])\.netrc\b",
-    )
+    # The lists of the harness, read from its file of rules.
+    POLICY: t.ClassVar[PermissionPolicy] = PermissionPolicy.load()
+    PIPED: t.ClassVar[tuple[str, ...]] = POLICY.piped
+    DANGEROUS: t.ClassVar[tuple[str, ...]] = POLICY.dangerous
+    SECRETS: t.ClassVar[tuple[str, ...]] = POLICY.secrets
     # Why a call is asked, said to the user in the approval.
     WHY_SETTINGS: t.ClassVar[str] = "it names the settings: always asked"
     WHY_SECRETS: t.ClassVar[str] = "it names a file of keys: always asked"
@@ -49,21 +35,12 @@ class Permissions:
     WHY_DANGEROUS: t.ClassVar[str] = "{command} deletes or takes control: always asked"
     WHY_PIPED: t.ClassVar[str] = "{command} runs code given on its input: always asked"
     WHY_RULE: t.ClassVar[str] = "one of your rules asks for it"
-    # Commands that only run another one: what they run is what counts.
-    WRAPPERS: t.ClassVar[frozenset[str]] = frozenset({
-        "timeout", "env", "nohup", "nice", "command", "time", "xargs", "exec", "stdbuf", "ionice",
-    })
+    WRAPPERS: t.ClassVar[frozenset[str]] = POLICY.wrappers
     SHELLS: t.ClassVar[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash"})
     PREFIX: t.ClassVar[str] = ":*"  # how a rule that allows a prefix ends
-    # Commands that only read: "always allow" keeps them as a prefix.
-    READERS: t.ClassVar[tuple[str, ...]] = (
-        "ls", "pwd", "wc", "cat", "head", "tail", "grep",
-        "git status", "git diff", "git log", "git show",
-    )
+    READERS: t.ClassVar[tuple[str, ...]] = POLICY.readers
     # They run code the model writes: approved once, never kept.
-    NEVER_KEPT: t.ClassVar[frozenset[str]] = WRAPPERS | SHELLS | frozenset({
-        "python", "python3", "node", "deno", "bun", "perl", "ruby", "php", "eval", "source", ".",
-    })
+    NEVER_KEPT: t.ClassVar[frozenset[str]] = WRAPPERS | SHELLS | POLICY.never_kept
     # Loops and blocks: several commands in one that cannot be told apart.
     BLOCKS: t.ClassVar[frozenset[str]] = frozenset({
         "for", "while", "until", "if", "case", "select", "function", "do", "done", "then", "fi",
@@ -74,7 +51,7 @@ class Permissions:
     PIECES: t.ClassVar[str] = r"""(?P<text>'[^']*'|"(?:\\.|[^"\\])*"|\\.)|(?P<sep>&&|\|\||;|\||\n|(?<![>&])&(?![>&]))"""
     # The text a heredoc feeds a command is data, not commands.
     HEREDOC: t.ClassVar[str] = r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1[ \t]*(?=\n|$)"
-    HARMLESS: t.ClassVar[frozenset[str]] = frozenset({"cd"})  # never asked on its own
+    HARMLESS: t.ClassVar[frozenset[str]] = POLICY.harmless
 
     def __init__(self, rules: Mapping[str, list[str]] | None = None) -> None:
         given = rules or {}

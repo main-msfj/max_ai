@@ -1,0 +1,64 @@
+"""The rules of the harness, read from a file and checked."""
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from max_ai.core.harness.permission import PermissionPolicy
+from max_ai.errors.harness import PermissionPolicyError
+
+
+def written(folder: Path, **changes: object) -> Path:
+    """The default policy with ``changes``, written to a file of its own."""
+    rules = yaml.safe_load(PermissionPolicy.DEFAULT.read_text()) | changes
+    file = folder / "policy.yml"
+    file.write_text(yaml.safe_dump(rules))
+    return file
+
+
+def test_the_default_policy_loads_with_its_eight_lists():
+    policy = PermissionPolicy.load()
+    assert set(PermissionPolicy.model_fields) == {
+        "deny", "dangerous", "piped", "secrets", "readers", "wrappers", "never_kept", "harmless",
+    }
+    assert "^rm\\b" in policy.dangerous and "sudo" in policy.wrappers and "cd" in policy.harmless
+
+
+def test_a_given_file_takes_the_place_of_the_default_whole(tmp_path: Path):
+    policy = PermissionPolicy.load(written(tmp_path, dangerous=["^rm\\b"], readers=[]))
+    assert policy.dangerous == ("^rm\\b",) and policy.readers == ()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"extra": ["x"]},  # a list the harness does not know
+        {"dangerous": ["(never closed"]},  # not a pattern
+        {"readers": "ls"},  # not a list
+    ],
+)
+def test_a_wrong_policy_is_refused(tmp_path: Path, changes: dict[str, object]):
+    with pytest.raises(PermissionPolicyError):
+        PermissionPolicy.load(written(tmp_path, **changes))
+
+
+def test_a_policy_without_one_of_its_lists_is_refused(tmp_path: Path):
+    file = tmp_path / "policy.yml"
+    file.write_text("dangerous: []\n")
+    with pytest.raises(PermissionPolicyError):
+        PermissionPolicy.load(file)
+
+
+def test_a_missing_or_unreadable_file_is_refused(tmp_path: Path):
+    with pytest.raises(PermissionPolicyError):
+        PermissionPolicy.load(tmp_path / "nowhere.yml")
+    broken = tmp_path / "broken.yml"
+    broken.write_text("dangerous: [\n")
+    with pytest.raises(PermissionPolicyError):
+        PermissionPolicy.load(broken)
+
+
+def test_the_policy_cannot_be_changed_once_read():
+    with pytest.raises(Exception, match="frozen"):
+        PermissionPolicy.load().harmless = frozenset()
