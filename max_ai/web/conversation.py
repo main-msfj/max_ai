@@ -24,7 +24,7 @@ from ..core.event_type import (
     ToolCallResponseEvent,
 )
 from ..core.harness import messages as harness
-from ..core.harness.permission import Permissions
+from ..core.harness.permission import Action, Permissions
 from ..core.messages import HARNESS_SOURCE, HARNESS_TAG, UserMessage
 from ..core.tool import ToolDispatcher
 from ..core.tool.display import BASH
@@ -229,7 +229,7 @@ class Conversation:
         """Other calls of the batch the rule just kept also covers."""
         rules = Permissions(rules={"allow": kept})
         for record in list(self.context.tool_state.records.values()):
-            if record.is_pending_approval and rules.decide(record.tool_name, record.parameters) is True:
+            if record.is_pending_approval and rules.decide(record.tool_name, record.parameters).action is Action.ALLOW:
                 await self.host.agent.approve(self.context, record.id)
                 self.publish(self.html.delete(f"req-{record.id}"))
 

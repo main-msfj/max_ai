@@ -14,7 +14,7 @@ from max_ai.capabilities.stacks.custom_layer import CustomLayer
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.decorator import tool as as_tool
 from max_ai.config import Settings, setting
-from max_ai.core.harness.hooks import HarnessToolHook
+from max_ai.core.harness.hook import HarnessToolHook
 from max_ai.core.harness.rules import Harness
 from max_ai.core.model.llm import ModelConfig
 from max_ai.errors.harness import HarnessError

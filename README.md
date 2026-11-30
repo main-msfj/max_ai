@@ -201,12 +201,11 @@ middleware stops it, or it fails (`error`, `cancelled`).
  │                                                                │
  │  call_tool(name, args)? it becomes the call to the real tool   │
  │  unknown tool, bad arguments, no sandbox   ──▶ error result    │
- │  hook.before: writes to a read-only memory ──▶ error result    │
  │                                                                │
  │  permission                                                    │
- │    rules in setting.json: deny ▶ dangerous ▶ ask ▶ allow       │
+ │    the harness's deny ▶ your deny ▶ dangerous ▶ ask ▶ allow    │
  │    no rule: the tool's approval_mode                           │
- │    bash would ask: the judge may let it run (optional)         │
+ │    a call would ask: the judge may let it run (optional)       │
  │       │                  │                     │               │
  │     allow               ask                  deny ──▶ result   │
  │       │                  └──▶ waits for agent.approve(ctx, id) │
@@ -308,12 +307,18 @@ user said. Marking a step as started or done never asks.
 `bash` itself is never added: pass `BashTool()` in `toolset`. A tool of yours
 with the same name wins. `TracingMiddleware` is always added first.
 
-**Permissions** (`permissions.py`): each user's rules live in
+**Permissions** (`core/harness/permission/`): `default.yml` holds what the
+harness knows beforehand, `PermissionPolicy` reads and checks it, and
+`Permissions.decide()` answers with a `Verdict`: the action (`allow`, `deny`,
+`ask` or `none`), the reason in words for the user, and whose rule it was.
+Every tool call goes through it, whatever the tool. Each user's rules live in
 `.agent/setting.json` in their sandbox under `permissions`, with `allow`, `ask`
 and `deny` lists. A rule is `tool` or `tool(pattern)`: a path pattern for file
 tools; for bash the exact command, `bash(pytest -q)`, or a word prefix,
-`bash(git status:*)`. Deny wins, then ask, then allow; a compound command needs
-every part allowed. Before any rule, the harness has its own deny list, which
+`bash(git status:*)`. A rule without a pattern may name several tools:
+`exa__*` is a whole MCP server. Deny wins, then ask, then allow; a compound
+command needs every part allowed, and a prefix rule speaks for one command
+only: `git status:*` does not allow `git status && npm publish`. Before any rule, the harness has its own deny list, which
 no rule and no approval lifts: becoming root (`sudo`, `su`, `doas`), stopping
 or emptying the machine (`shutdown`, `mkfs`, `dd of=/dev/…`), and deleting or
 opening up everything (`rm` or `chmod -R` on `/`, the home, or one of the
@@ -326,17 +331,18 @@ the call: `grep -r KEY .` reads `.env` without naming it, so the real
 protection is a sandbox where that file does not exist. Without a matching rule, the tool's own `approval_mode` decides
 (`BashTool` asks, the file tools run).
 
-**Judge (optional, off by default)** (`judge.py`): set `HARNESS_JUDGE_MODEL`
-(and `OPENROUTER_API_KEY`) and a bash command that would otherwise ask is sent
-to that model on OpenRouter's decisions endpoint. If it is at least
-`HARNESS_JUDGE_MIN_SAFE` (0.9) sure the command is safe, it runs without asking.
+**Judge (optional, off by default)** (`permission/judge.py`): set
+`HARNESS_JUDGE_MODEL` (and `OPENROUTER_API_KEY`) and a call that would otherwise
+ask, of any tool, is sent to that model on OpenRouter's decisions endpoint. If
+it is at least `HARNESS_JUDGE_MIN_SAFE` (0.9) sure the call is safe, it runs
+without asking. An auto-approved tool never reaches it: there is no question to
+take away.
 It only removes questions; it never overrides deny, ask or dangerous rules, and
 any failure falls back to asking. **Data flow:** each judged call sends the
-command whole, and the model's description of it and the user's last message
-cut at 4,000 characters, to OpenRouter. A command longer than that is not
-sent: the user is asked.
+tool's name and description, its parameters and the user's last message to
+OpenRouter, each cut at 4,000 characters with a note of its full size.
 
-**Memory at compaction** (`hooks.py`): when messages leave the window, a model
+**Memory at compaction** (`hook/loop.py`): when messages leave the window, a model
 extracts up to 5 facts the user stated about themselves or their work and saves
 them to the memory (`HARNESS_MEMORY_AT_COMPACTION=false` turns it off).
 
@@ -649,7 +655,7 @@ ones the code uses today:
 | `HARNESS_CUSTOM_PROMPT_MAX_TOKENS` | 1500 | most your prompt layers may take |
 | `SUMMARY_MODEL` | empty | OpenRouter model for compaction summaries |
 | `HARNESS_MEMORY_AT_COMPACTION` | true | save user facts when messages leave |
-| `HARNESS_JUDGE_MODEL` | empty | OpenRouter model that judges bash commands (off when empty) |
+| `HARNESS_JUDGE_MODEL` | empty | OpenRouter model that judges calls that would ask (off when empty) |
 | `HARNESS_JUDGE_MIN_SAFE`, `HARNESS_JUDGE_SECONDS` | 0.9, 3 | judge threshold and timeout |
 | `GITHUB_TOKEN`, `E2B_API_KEY` | | `GitHubSkills`, `E2BSandbox` |
 | `MAXAI_ALLOWED_PROVIDERS` | | extra packages `deserialize` may load |

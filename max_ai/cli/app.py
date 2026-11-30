@@ -48,8 +48,8 @@ from ..core.event_type import (
     ToolCallResponseEvent,
 )
 from ..core.harness import messages as harness
-from ..core.harness.hooks import HarnessLoopHook
-from ..core.harness.permission import Permissions
+from ..core.harness.hook import HarnessLoopHook
+from ..core.harness.permission import Action, Permissions
 from ..core.ids import short_id
 from ..core.messages import HARNESS_SOURCE, HARNESS_TAG, AssistantMessage, UserMessage
 from ..core.model.session import SessionInfo
@@ -1170,7 +1170,7 @@ class MaxAIApp(App[None]):
         for record in [r for r in open_calls if r.is_pending_approval]:
             name = record.tool_name
             # A rule kept earlier in this batch may already cover this call.
-            if kept and Permissions(rules={"allow": kept}).decide(name, record.parameters) is True:
+            if kept and Permissions(rules={"allow": kept}).decide(name, record.parameters).action is Action.ALLOW:
                 await self.agent.approve(ctx, record.id)
                 await self._write_system(f"{name}: approved (always allowed)", style=SUCCESS)
                 continue

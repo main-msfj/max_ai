@@ -33,7 +33,7 @@ from ..capabilities.memory import Memory
 from ..capabilities.stacks import NativePrompt
 from ..config import setting
 from ..core.event_type import CoreEvent, FatalErrorEvent, ModelStreamChunkEvent
-from ..core.harness.hooks import HarnessLoopHook, HarnessToolHook
+from ..core.harness.hook import HarnessLoopHook, HarnessToolHook
 from ..core.harness.permission import Permissions
 from ..core.harness.rules import Harness
 from ..core.middleware.chain import MiddlewareChain
