@@ -190,6 +190,8 @@ async def test_the_model_s_commands_have_no_privileges(docker):
     for command in (
         f"echo '{{}}' > {layout.settings}",
         f"rm {layout.settings}",
+        f"cat {layout.settings}",  # its rules are not its to read either
+        f"python3 -c 'open(\"{layout.settings}\").read()'",
         f"mkdir {layout.skills}/mine",
         f"mv {layout.root} {layout.root}.old",
         "touch /usr/local/bin/python3",
@@ -197,7 +199,8 @@ async def test_the_model_s_commands_have_no_privileges(docker):
     ):
         refused = await sandbox.execute_command(command)
         assert refused.exit_code != 0, command
-    assert (await sandbox.execute_command(f"cat {layout.settings}")).exit_code == 0  # read: yes
+    # The harness still reads them: the rules and the installed skills.
+    assert await sandbox.permissions() == {} and await sandbox.installed_skills() == {}
 
 
 @needs_docker

@@ -82,8 +82,10 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
     ``_from_config``. Everything else is written here, once.
     """
 
-    # What only the harness does: these write setting.json or the skills.
-    HARNESS_OPS: t.ClassVar[frozenset[str]] = frozenset({"create", "install", "permit", "unpermit"})
+    # What only the harness does: these read or write setting.json, or write the skills.
+    HARNESS_OPS: t.ClassVar[frozenset[str]] = frozenset({
+        "create", "install", "permit", "unpermit", "settings",
+    })
     WAIT_MARGIN: t.ClassVar[float] = 15  # seconds a waited command's call outlives its wait
     WAITED_OUTPUT_CHARS: t.ClassVar[int] = 10_000_000  # output kept of a waited command
 

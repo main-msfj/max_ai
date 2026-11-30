@@ -110,6 +110,7 @@ async def test_the_model_s_commands_have_no_privileges(e2b, skill_archive):
         "sudo -n true",
         f"echo '{{}}' > {layout.settings}",
         f"rm {layout.settings}",
+        f"cat {layout.settings}",  # its rules are not its to read either
         f"echo x >> {layout.skills}/pdf/SKILL.md",
         f"mv {layout.root} {layout.root}.old",
         "touch /usr/bin/python3",

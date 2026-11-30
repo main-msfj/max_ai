@@ -315,8 +315,7 @@ tools; for bash the exact command, `bash(pytest -q)`, or a word prefix,
 `bash(git status:*)`. Deny wins, then ask, then allow; a compound command needs
 every part allowed. Some calls are always asked whatever the rules say:
 `rm`, `sudo`, `git push --force`, `git reset --hard`, `find -delete`, command
-substitution, anything touching `setting.json` or writing to the skills
-folder, and any call that names a file of keys (`.env`, `*.pem`, `*.key`,
+substitution, anything that names `setting.json`, and any call that names a file of keys (`.env`, `*.pem`, `*.key`,
 `id_rsa`, `credentials`, `.netrc`). That last one goes by the name written in
 the call: `grep -r KEY .` reads `.env` without naming it, so the real
 protection is a sandbox where that file does not exist. Without a matching rule, the tool's own `approval_mode` decides
@@ -465,7 +464,8 @@ Security:
 - **`DockerSandbox`** runs one container per user (`docker-sandbox-<user_id>`)
   with a volume of the same name. The model's commands run as uid 1000 with
   `--cap-drop ALL`, `no-new-privileges` and a read-only root filesystem; they can
-  write only the workspace, tmp, memory and tasks, not `setting.json` or the skills.
+  write only the workspace, tmp, memory and tasks, not `setting.json` or the skills,
+  and cannot read `setting.json`: only the harness reads the user's rules.
   With no `networks` there is no network; `networks=[...]` is an allowlist of
   domains reached through a proxy (HTTP(S) clients that honour `HTTPS_PROXY`).
   An open domain such as github.com is also a way to send files out. Limits:
