@@ -465,7 +465,8 @@ Security:
 - **`DockerSandbox`** runs one container per user (`docker-sandbox-<user_id>`)
   with a volume of the same name. The model's commands run as uid 1000 with
   `--cap-drop ALL`, `no-new-privileges` and a read-only root filesystem; they can
-  write only the workspace, tmp, memory and tasks, not `setting.json` or the skills.
+  write only the workspace, tmp, memory and tasks, not `setting.json` or the skills,
+  and cannot read `setting.json`: only the harness reads the user's rules.
   With no `networks` there is no network; `networks=[...]` is an allowlist of
   domains reached through a proxy (HTTP(S) clients that honour `HTTPS_PROXY`).
   An open domain such as github.com is also a way to send files out. Limits:

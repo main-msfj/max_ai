@@ -94,7 +94,7 @@ def write_settings(path: str, content: Json) -> None:
         file.write(json.dumps(content, indent=2) + "\n")
         file.flush()
         os.fsync(file.fileno())
-    os.chmod(temp, 0o644)
+    os.chmod(temp, 0o600)
     os.replace(temp, path)
 
 
@@ -122,7 +122,7 @@ def create(request: Json) -> Json:
     handle, temp = tempfile.mkstemp(dir=os.path.dirname(settings), prefix=INCOMING)
     with os.fdopen(handle, "w", encoding="utf-8") as file:
         file.write(json.dumps(request["content"], indent=2) + "\n")
-    os.chmod(temp, 0o644)
+    os.chmod(temp, 0o600)
     # link fails if the file exists and never shows it empty: two creations
     # at once leave one complete setting.json, and an existing one stays.
     try:
