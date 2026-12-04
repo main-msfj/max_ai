@@ -1510,12 +1510,15 @@ class MaxAIApp(App[None]):
         self._stop_watching()
         self.context = ctx
         self._stopped.clear()
-        self._watched = False  # this conversation gets its own watch
-        await self._transcript().remove_children()
-        self._rail = self._summary = None
-        self._tools.clear()
-        self._todos = None
-        await self._replay(ctx)
+        self._watched = True  # no watch starts while the conversation is redrawn
+        try:
+            await self._transcript().remove_children()
+            self._rail = self._summary = None
+            self._tools.clear()
+            self._todos = None
+            await self._replay(ctx)
+        finally:
+            self._watched = False  # this conversation gets its own watch
         self._refresh_usage()
         # The panel follows the session's folder.
         self._refresh_workspace()
