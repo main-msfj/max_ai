@@ -1266,6 +1266,9 @@ class MaxAIApp(App[None]):
             block = ToolBlock(event.tool_name, event.parameters)
             await self._mount(block)
             self._tools[event.tool_call_id] = block
+            # Approved before its block was drawn (a resumed conversation): it runs now.
+            if event.tool_call_id in self._approved:
+                await self._offer_send(event.tool_call_id)
             return
         # 2. It waits for the user.
         if isinstance(event, ToolApprovalEvent):

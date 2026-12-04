@@ -287,3 +287,14 @@ async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_whil
             source="t", tool_call_id="c1", tool_result=ToolResult.success_result("c1", "done")))
         await pilot.pause(0.1)
         assert "○ bash: approved once" in lines() and not any("send to" in line for line in lines())
+        # 3. A resumed conversation: approved before its block is drawn, the key is offered too.
+        resumed = ToolCallRecord(id="c2", tool_name="bash", parameters=call)
+        app.context.tool_state.add(resumed)
+        await app._apply_approval(resumed, 0, [])
+        await app._write_event(ToolCallEvent(source="t", tool_call_id="c2", tool_name="bash", parameters=call))
+        await pilot.pause(0.1)
+        assert lines().count("○ bash: approved once |  send to background  ctrl+g") == 1
+        # 4. A call that may still ask shows no key at its first event.
+        await app._write_event(ToolCallEvent(source="t", tool_call_id="c3", tool_name="bash", parameters=call))
+        await pilot.pause(0.1)
+        assert sum("send to" in line for line in lines()) == 1
