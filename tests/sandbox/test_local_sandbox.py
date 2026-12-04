@@ -1,6 +1,9 @@
 """LocalSandbox: this computer is the sandbox."""
 
 import asyncio
+import os
+
+import pytest
 
 from max_ai.base.sandbox import SandboxCore
 from max_ai.capabilities.sandbox.local import LocalSandbox
@@ -88,3 +91,19 @@ async def test_a_cancelled_command_leaves_nothing_running(tmp_path):
 async def test_output_that_is_not_text_does_not_fail(tmp_path):
     result = await LocalSandbox(root=str(tmp_path)).execute_command(r"printf '\xff\xfe'")
     assert result.exit_code == 0
+
+
+async def test_a_cancel_that_finds_the_command_already_ended_stays_a_cancel(tmp_path, monkeypatch):
+    box = LocalSandbox(str(tmp_path)).bind("marvin")
+    await box.prepare()
+
+    # The command has ended when the kill comes: the system says there is no such process.
+    def gone(pid: int, sig: int) -> None:
+        raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr(os, "killpg", gone)
+    running = asyncio.create_task(box.execute_command("sleep 5"))
+    await asyncio.sleep(0.3)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
