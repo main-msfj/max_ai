@@ -21,6 +21,16 @@ needs_e2b = pytest.mark.skipif(
 FETCH = "python3 -c \"import urllib.request as u; print(u.urlopen('{}', timeout=15).status)\""
 
 
+async def until(check, seconds: float) -> bool:
+    """Ask ``check`` every 3 seconds until it says yes, for ``seconds`` at most."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if await check():
+            return True
+        await asyncio.sleep(3)
+    return await check()
+
+
 @pytest.fixture
 async def e2b(request):
     """Bound sandboxes whose machines are deleted after the test."""
@@ -173,8 +183,10 @@ async def test_the_machine_pauses_by_itself_and_the_next_command_wakes_it(e2b, m
     #    on for as long as that command may run; the end of the turn says the idle time.)
     assert await state()
     await sandbox.keep(setting.harness_sandbox_idle_seconds)
-    await asyncio.sleep(40)
-    assert await state() == []
+    async def off() -> bool:
+        return await state() == []
+
+    assert await until(off, 60)
     # 2. The next command wakes it, with the user's files.
     read = await sandbox.execute_command(f"cat {sandbox.layout.workspace}/s1/a.txt")
     assert read.stdout == "kept"
@@ -212,13 +224,19 @@ async def test_a_task_sleeps_with_the_machine_and_goes_on_when_it_wakes(e2b, mon
     await sandbox.keep(15)
     assert (await box.get_info()).end_at.timestamp() - time.time() < 30
     # 2. Nobody comes: the machine sleeps, the task with it, well past the task time.
-    await asyncio.sleep(60)
-    assert not await running()
+    async def asleep() -> bool:
+        return not await running()
+
+    assert await until(asleep, 90)
+    await asyncio.sleep(20)  # asleep well past the task time
     # 3. A command wakes it: the task still runs, and counted only while awake.
     before = await count()
     assert before < 45
-    await asyncio.sleep(5)
-    assert await count() > before
+
+    async def counted() -> bool:
+        return await count() > before
+
+    assert await until(counted, 20)
 
 
 @needs_e2b
@@ -263,8 +281,10 @@ async def test_a_host_that_watches_lets_the_machine_sleep_with_its_task(monkeypa
         assert box._box is not None
         left = (await box._box.get_info()).end_at.timestamp() - time.time()
         assert left < 90
-        await asyncio.sleep(max(left, 0) + 20)
-        assert not await running()
+        async def asleep() -> bool:
+            return not await running()
+
+        assert await until(asleep, max(left, 0) + 40)
         # 4. The user comes back: the task still runs, and counted only while awake.
         (task,) = await box.tasks("s1", lines=1)
         assert task.state is TaskStatus.RUNNING

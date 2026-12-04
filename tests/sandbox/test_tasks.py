@@ -276,6 +276,27 @@ async def test_a_command_out_of_time_is_stopped_with_what_it_printed(tmp_path):
     assert not marker.exists()
 
 
+async def test_where_a_pause_keeps_the_processes_a_waited_command_has_no_cap_either(tmp_path):
+    class Sleeping(LocalSandbox):
+        snapshot = True  # stands for E2B: only the flag is looked at
+
+    sandbox = Sleeping(root=str(tmp_path)).bind("user-1")
+    await sandbox.prepare()
+    # 1. While it is waited for, its folder says no cap: sent to the background it would go on.
+    running = asyncio.ensure_future(waited(sandbox, "sleep 1; echo done", tmp_path))
+    root = Path(str(sandbox.layout.tasks)) / "s1"
+    for _ in range(100):
+        found = [path for path in root.glob("*/seconds")] if root.exists() else []
+        if found:
+            break
+        await asyncio.sleep(0.05)
+    assert json.loads(found[0].read_text()) == 0
+    assert (await running).output == "done\n"
+    # 2. One that is not sent there still stops when its wait ends.
+    ran = await waited(sandbox, "sleep 30", tmp_path, wait=0.5)
+    assert (ran.state, ran.timed_out) == ("stopped", True) and folders(sandbox) == []
+
+
 async def test_a_long_output_of_a_waited_command_goes_whole_to_a_file(tmp_path):
     sandbox = await box(tmp_path)
     ran = await waited(sandbox, "seq 1 2000", tmp_path)

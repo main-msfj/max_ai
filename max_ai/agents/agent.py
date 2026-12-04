@@ -201,6 +201,7 @@ class Agent(ComponentBase[AgentSpec]):
         self._boxes: dict[str, SandboxCore] = {}  # closed when idle, and by close()
         self._dispatchers: dict[tuple[str, str], ToolDispatcher] = {}  # of the turns running now
         self._used: dict[str, float] = {}  # when each user's sandbox was last used
+        self._kept_until: dict[str, float] = {}  # user -> until when a task of theirs keeps the sandbox on
         self._closed = False
 
         # 4. close() waits for the runs that are still going.
@@ -356,6 +357,7 @@ class Agent(ComponentBase[AgentSpec]):
             await box.close()
         self._boxes.clear()
         self._used.clear()
+        self._kept_until.clear()
         await self.client.aclose()
 
     # -------- ONE TURN, STEP BY STEP -----------------------------------------
@@ -497,6 +499,7 @@ class Agent(ComponentBase[AgentSpec]):
                     continue
                 box = self._boxes.pop(user, None)
                 del self._used[user]
+                self._kept_until.pop(user, None)
                 # 2. One that cannot be closed is only told: the turn goes on.
                 try:
                     if box is not None:
@@ -514,11 +517,17 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _keep(self, box: SandboxCore, ctx: RunContext) -> None:
         """Tell the sandbox how long to stay on after this turn: the task time when the
-        session left a task running, the idle time when not."""
+        session left a task running, the idle time when not; never less than what is
+        left of the time another session of the user was given for its task."""
         # 1. Another session of this user is at work: its commands keep the sandbox on.
         if self._turns(ctx.user_id) > 1:
             return
-        seconds = setting.harness_task_seconds if ctx.tasks else setting.harness_sandbox_idle_seconds
+        now = time.monotonic()
+        if ctx.tasks:
+            self._kept_until[ctx.user_id] = now + setting.harness_task_seconds
+        # A task of another session of this user keeps its time: never less than what is left of it.
+        left = self._kept_until.get(ctx.user_id, 0) - now
+        seconds = max(setting.harness_sandbox_idle_seconds, left)
         # 2. A sandbox that cannot be told stays on its own time: the turn ended well.
         try:
             await box.keep(seconds)

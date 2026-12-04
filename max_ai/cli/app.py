@@ -480,8 +480,7 @@ class MaxAIApp(App[None]):
         expected = {(BackgroundType.BASH, key) for key in self.context.tasks}
         expected |= {(BackgroundType.MCP, key) for key in self.context.mcp_tasks}
         self._stopped &= expected
-        stopped = sum(1 for kind, _ in self._stopped if kind is BackgroundType.BASH)
-        return len(self.context.tasks) - stopped
+        return len(expected - self._stopped)
 
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:

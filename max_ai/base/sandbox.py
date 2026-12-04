@@ -222,7 +222,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
                 folder=str(self.layout.tasks / session_id), command=command, cwd=cwd,
                 home=self.session_paths(session_id)["workspace"],
                 # The cap of a task never comes before the wait is over.
-                seconds=max(setting.harness_task_seconds, wait + self.WAIT_MARGIN),
+                seconds=0 if self.snapshot else max(setting.harness_task_seconds, wait + self.WAIT_MARGIN),
                 max=setting.harness_task_max, limit=self.WAITED_OUTPUT_CHARS,
                 wait=wait, token=token, chars=chars, log=log, after=after,
             )

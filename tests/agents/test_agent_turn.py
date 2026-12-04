@@ -247,7 +247,13 @@ async def test_the_end_of_a_turn_tells_the_sandbox_how_long_to_stay_on(tmp_path,
     box = agent._boxes["ana"]
     ana.tasks[await box.start_task("s1", "sleep 30", str(tmp_path / "work"))] = "sleep 30"
     await agent.run("dos", ana)
-    assert KeptSandbox.kept[-1] == setting.harness_task_seconds
+    assert KeptSandbox.kept[-1] == pytest.approx(setting.harness_task_seconds, abs=1)
+    # Another session of hers ends with nothing running: the task keeps what is left of its time.
+    await agent.run("otra", RunContext(user_id="ana", session_id="s9"))
+    assert KeptSandbox.kept[-1] == pytest.approx(setting.harness_task_seconds, abs=5)
+    # Another user is not given that time.
+    await agent.run("hola", RunContext(user_id="luis", session_id="s1"))
+    assert KeptSandbox.kept[-1] == setting.harness_sandbox_idle_seconds
     # 3. Another session of hers is at work: its commands keep it on, nothing is told.
     told = len(KeptSandbox.kept)
     async with agent._lock(RunContext(user_id="ana", session_id="s2")):

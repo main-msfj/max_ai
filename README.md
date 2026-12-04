@@ -559,6 +559,7 @@ depends on the agent's process staying alive. Its record is the folder
 
   ```python
   from max_ai.background import BackgroundWatcher
+  from max_ai.base.sandbox import TaskStatus
 
   async for task in BackgroundWatcher(agent).watch(ctx):
       if task.state is not TaskStatus.RUNNING:

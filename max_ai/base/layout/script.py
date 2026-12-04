@@ -461,7 +461,12 @@ def launch(request: Json, waited: str | None = None) -> str:
         os.rename(fresh, folder)
 
     # 4. A copy of this process stays to watch; the call itself goes on.
-    watcher = os.fork()
+    try:
+        watcher = os.fork()
+    except OSError:
+        # No watcher: the task never ran, and must not count as running.
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     if watcher == 0:
         try:
             os.setsid()
