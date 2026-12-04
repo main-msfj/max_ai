@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from max_ai.agents.agent import Agent
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.mcp import HTTPSecret, HTTPServerConfig, StdioMCPServerConfig
+from max_ai.capabilities.sandbox.e2b import E2BSandbox
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.skills import LocalSkills
@@ -60,7 +61,9 @@ async def main() -> None:
             ),
         ],
         skills=LocalSkills(str(HERE / "skills"), ["slow-tests"]),
-        sandbox=LocalSandbox(root=str(BOX)),  # this computer: easy to look at, not isolation
+        # This computer: easy to look at, not isolation. RUNNER_SANDBOX=e2b: a
+        # machine in E2B, where a task sleeps with the sandbox and goes on later.
+        sandbox=E2BSandbox() if os.getenv("RUNNER_SANDBOX") == "e2b" else LocalSandbox(root=str(BOX)),
     )
 
     try:

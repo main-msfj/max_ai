@@ -87,6 +87,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         "create", "install", "permit", "unpermit", "settings",
     })
     isolated: t.ClassVar[bool] = False  # True when a command cannot reach the host's own files
+    TASK_LIST_SECONDS: t.ClassVar[float] = 20  # a look is short: it must not keep a sandbox on
     snapshot: t.ClassVar[bool] = False  # True when a pause keeps the processes: a task sleeps and goes on
     WAIT_MARGIN: t.ClassVar[float] = 15  # seconds a waited command's call outlives its wait
     WAITED_OUTPUT_CHARS: t.ClassVar[int] = 10_000_000  # output kept of a waited command
@@ -189,7 +190,8 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         with the last ``lines`` it printed."""
         validate_id("session_id", session_id)
         answer = await self._run(
-            "task_list", folder=str(self.layout.tasks / session_id), id=task_id, lines=lines
+            "task_list", timeout=self.TASK_LIST_SECONDS,
+            folder=str(self.layout.tasks / session_id), id=task_id, lines=lines,
         )
         return [
             TaskState(**{**task, "state": TaskStatus(task["state"])}) for task in answer["tasks"]

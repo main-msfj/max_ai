@@ -27,4 +27,14 @@ made-up suite of twelve tests where one fails), an MCP server (Exa), a toy
 MCP server of this folder whose tool runs as a task (`slow_mcp.py`) and a
 `LocalSandbox`.
 
+With `RUNNER_SANDBOX=e2b` (and `E2B_API_KEY`) the sandbox is a machine in
+E2B: leave a slow task running and write nothing, and the machine sleeps with
+the task; your next message wakes it and the task goes on. Short times make
+it quick to see:
+
+```sh
+RUNNER_SANDBOX=e2b HARNESS_TASK_SECONDS=120 HARNESS_SANDBOX_IDLE_SECONDS=60 \
+  uv run python example-deploy/runner/agent.py
+```
+
 What a run leaves behind (`box/`, `sessions/`) is ignored by git.
