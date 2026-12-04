@@ -190,3 +190,70 @@ def test_a_background_command_and_the_task_tools_say_what_they_do():
     assert tool_summary("task_output", {"task_id": "2"}) == "task 2"
     assert tool_summary("task_output", {}) == "all tasks"
     assert [tool_label(name) for name in ("task_output", "stop_task")] == ["Task output", "Stop task"]
+
+
+async def test_a_tool_is_its_title_alone_until_verbose_and_the_lines_of_a_turn_are_short(tmp_path):
+    from max_ai.capabilities.tools.bash import BashTool
+    from max_ai.cli.blocks import NoteLine
+    from max_ai.core.event_type import (
+        ReasoningIterationEvent,
+        ToolAutoApprovalEvent,
+        ToolCallEvent,
+        ToolCallResponseEvent,
+    )
+    from max_ai.types.tool_call import ToolCallRecord, ToolResult
+    from tests.cli.test_textual_interaction import make_app
+
+    (tmp_path / "work").mkdir()
+    app = make_app(tmp_path, [BashTool()])
+    call = {"command": "ls src", "description": "List the sources"}
+
+    def lines() -> list[str]:
+        return [str(line.render()) for line in app.query(NoteLine)]
+
+    async with app.run_test() as pilot:
+        await app.agent.sandbox.bind(app.user_id).prepare()
+        # 1. Not verbose: the block is its title; what went in and came out is hidden.
+        await app._write_event(ToolCallEvent(source="t", tool_call_id="c1", tool_name="bash", parameters=call))
+        await app._write_event(ToolCallResponseEvent(
+            source="t", tool_call_id="c1", tool_result=ToolResult.success_result("c1", "a.py\nb.py"),
+        ))
+        await pilot.pause(0.2)
+        block = app.query_one(ToolBlock)
+        card = block.query_one(".card")
+        assert "Bash  List the sources" in block._title().plain and not card.display
+        # A click still opens it.
+        block.on_click()
+        await pilot.pause(0.1)
+        assert card.display
+        block.on_click()
+        # 2. Verbose: every block shows its card, and going back hides it again.
+        await app.action_toggle_verbose()
+        await pilot.pause(0.1)
+        assert card.display
+        # 3. In verbose the iteration is written at the end of the approval line, not below it.
+        await app._write_event(ToolAutoApprovalEvent(source="t", tool_call_id="c2", tool_name="stop_task"))
+        await app._write_event(ReasoningIterationEvent(source="t", iteration=2, max_iterations=50))
+        await pilot.pause(0.1)
+        assert "● stop_task · auto-approved · iteration 2/50" in lines()
+        record = ToolCallRecord(id="c3", tool_name="bash", parameters=call)
+        app.context.tool_state.add(record)
+        await app._apply_approval(record, 0, [])
+        await app._write_event(ReasoningIterationEvent(source="t", iteration=3, max_iterations=50))
+        await pilot.pause(0.1)
+        assert "○ bash: approved once · iteration 3/50" in lines()
+        # With no approval before it, the iteration has its own line.
+        await app._write_event(ReasoningIterationEvent(source="t", iteration=4, max_iterations=50))
+        await pilot.pause(0.1)
+        assert "· iteration 4/50" in lines()
+        # 4. A rule that is kept is said short: the rule itself is not shown.
+        again = ToolCallRecord(id="c4", tool_name="bash", parameters=call)
+        app.context.tool_state.add(again)
+        kept: list[str] = []
+        await app._apply_approval(again, 1, kept)
+        await pilot.pause(0.1)
+        assert "○ bash: always allowed · change it in setting.json" in lines()
+        assert kept == ["bash(ls:*)"] and not any("bash(ls" in line for line in lines())
+        await app.action_toggle_verbose()
+        await pilot.pause(0.1)
+        assert not card.display

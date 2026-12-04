@@ -114,7 +114,7 @@ COMMANDS = {
     "/clear": "start a new conversation (same as /new)",
     "/mode": "pick the permission mode from a list, or name it: /mode auto",
     "/thinking": "show or hide thinking boxes",
-    "/verbose": "show or hide runtime events",
+    "/verbose": "show or hide what each tool got and gave, and runtime events",
     "/workspace": "show or hide the files of this session",
     "/theme": "show the color themes, or pick one: /theme blue",
     "/exit": "quit",
@@ -244,6 +244,8 @@ class MaxAIApp(App[None]):
         self._todo_call_ids: set[str] = set()
         # The "approved once" line of each call that waits for its result.
         self._approved: dict[str, tuple[NoteLine, Text]] = {}
+        # The last approval line: in verbose the iteration is written at its end.
+        self._last_approval: tuple[NoteLine, Text] | None = None
         self._in_turn = False  # a turn of the agent is being drawn
         self._rail: TurnRail | None = None  # where that turn is drawn
         # The line that closed the last turn, while nothing came after it.
@@ -655,6 +657,9 @@ class MaxAIApp(App[None]):
 
     async def action_toggle_verbose(self) -> None:
         self.verbose = not self.verbose
+        # Every tool block follows: its card of IN and OUT shows only in verbose.
+        for block in self.query(ToolBlock):
+            block.set_brief(not self.verbose)
         self._refresh_usage()
 
     def action_interrupt(self) -> None:
@@ -763,6 +768,7 @@ class MaxAIApp(App[None]):
         # A turn starts: whoever waited for a background task waits no more.
         self._stop_watching()
         self._watched = False
+        self._last_approval = None
         self._busy = True
         self._turn_started_at = time.monotonic()
         self._retry = None
@@ -935,7 +941,7 @@ class MaxAIApp(App[None]):
             ("enter", "send · shift+enter or ctrl+j for a new line"),
             ("esc", "interrupt the running turn"),
             ("ctrl+t", "thinking on/off"),
-            ("ctrl+o", "verbose runtime events on/off"),
+            ("ctrl+o", "verbose on/off: IN and OUT of each tool, and runtime events"),
             ("ctrl+b", "workspace"),
             ("shift+tab", "next permission mode: ask, auto, always-approve"),
             (ToolBlock.SEND_KEY, "send the running command to the background"),
@@ -1204,8 +1210,21 @@ class MaxAIApp(App[None]):
         etype = event.event_type
         if etype in _NEVER_SHOWN:
             return
-        if self.verbose:
-            await self._mount(NoteLine(event_line(event)))
+        if not self.verbose:
+            return
+        line = event_line(event)
+        # The iteration goes at the end of the approval line before it, when there is one.
+        if etype == "reasoning_iteration" and self._last_approval is not None:
+            note, said = self._last_approval
+            self._last_approval = None
+            said = said.copy()
+            said.append(f" · {line.plain.lstrip('· ').strip()}", style=DIM)
+            note.update(said)
+            return
+        note = NoteLine(line)
+        await self._mount(note)
+        if etype == "tool_auto_approval":
+            self._last_approval = (note, line)
 
     async def _write_tool_event(
         self, event: ToolCallEvent | ToolApprovalEvent | ToolCallResponseEvent | TodosEvent
@@ -1262,6 +1281,8 @@ class MaxAIApp(App[None]):
                 await self._mount(NoteLine(line))
             else:
                 approved[0].update(line)
+                if self._last_approval is not None and self._last_approval[0] is approved[0]:
+                    self._last_approval = (approved[0], line)
             self._refresh_usage()
 
     def _close_finished_blocks(self) -> None:
@@ -1424,13 +1445,16 @@ class MaxAIApp(App[None]):
             line = self._system_line(f"{name}: approved once", SUCCESS)
             note = NoteLine(line)
             self._approved[record.id] = (note, line)
+            self._last_approval = (note, line)
             await self._mount(note)
             return
-        rules = Permissions().rules_for(name, record.parameters)
-        kept.extend(rules)
-        rule = ", ".join(rules)
-        where = "kept in your setting.json" if saved else "for this call only"
-        await self._write_system(f"{name}: always allowed {rule} ({where})", style=SUCCESS)
+        kept.extend(Permissions().rules_for(name, record.parameters))
+        # The rule itself is not shown: it is as long as the command.
+        where = "change it in setting.json" if saved else "for this call only"
+        line = self._system_line(f"{name}: always allowed · {where}", SUCCESS)
+        note = NoteLine(line)
+        self._last_approval = (note, line)
+        await self._mount(note)
 
     @staticmethod
     def _questions(record: ToolCallRecord) -> list[Question]:
