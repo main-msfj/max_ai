@@ -61,7 +61,7 @@ class Permissions:
     WHY_DENY: t.ClassVar[str] = "one of your rules denies it"
     SHELLS: t.ClassVar[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash"})
     PREFIX: t.ClassVar[str] = ":*"  # how a rule that allows a prefix ends
-    RULE: t.ClassVar[str] = r"[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
+    RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
     WHY_USELESS: t.ClassVar[str] = "this rule would never apply: {reason}"
     # Loops and blocks: several commands in one that cannot be told apart.
@@ -223,7 +223,8 @@ class Permissions:
                 rest = words[start:]
                 rest[0] = rest[0].rpartition("/")[2]
                 found.append(" ".join(rest))
-        return found
+        # A quoted nothing ('') names no command.
+        return [command for command in found if command.strip()]
 
     @staticmethod
     def matches(

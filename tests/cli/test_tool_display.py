@@ -298,3 +298,8 @@ async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_whil
         await app._write_event(ToolCallEvent(source="t", tool_call_id="c3", tool_name="bash", parameters=call))
         await pilot.pause(0.1)
         assert sum("send to" in line for line in lines()) == 1
+        # 5. Esc stops the turn: no line goes on offering a key that does nothing.
+        await app._close_interrupted()
+        await pilot.pause(0.1)
+        assert not any("send to" in line for line in lines())
+        assert "○ bash: approved once" in lines() and app._approved == {} and app._own_lines == set()

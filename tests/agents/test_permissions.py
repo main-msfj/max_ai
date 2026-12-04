@@ -394,3 +394,19 @@ def test_a_rule_written_by_hand_is_refused_when_it_is_malformed_or_would_never_a
     assert "never run" in (rules.refuses("allow", "bash(sudo ls:*)") or "")
     assert "always asked" in (rules.refuses("allow", "read_file(.env)") or "")
     assert "always asked" in (rules.refuses("allow", "bash(cat setting.json)") or "")
+
+
+def test_a_rule_of_several_lines_is_accepted_as_always_allow_keeps_it():
+    rules = Permissions()
+    kept = rules.rules_for("bash", {"command": "git status\ngit log"})
+    assert kept == ["bash(git status\ngit log)"]
+    assert rules.refuses("allow", kept[0]) is None
+
+
+def test_a_quoted_nothing_is_no_command_and_breaks_nothing():
+    rules = Permissions()
+    assert rules.bare("''") == []
+    assert rules.decide("bash", {"command": "''"}).action is Action.NONE
+    assert rules.decide("bash", {"command": "ls && ''"}).action is Action.NONE
+    assert rules.refuses("allow", "bash('')") is None
+    assert rules.refuses("allow", "bash(echo '')") is None

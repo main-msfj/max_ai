@@ -604,15 +604,12 @@ class MaxAIApp(App[None]):
         self._busy = True
         try:
             after = await self.push_screen_wait(SettingsScreen(before))
-        finally:
-            self._busy = False
-            self._refresh_status()
-        if after is None:
-            return
-        # 3. Only what changed is written: the rules taken out, then the new ones.
-        gone = [(kind, rule) for kind in after for rule in before.get(kind, []) if rule not in after[kind]]
-        new = [(kind, rule) for kind in after for rule in after[kind] if rule not in before.get(kind, [])]
-        try:
+            if after is None:
+                return
+            # 3. Only what changed is written: the rules taken out, then the new ones.
+            #    Still busy: a message sent now would cut the writes halfway.
+            gone = [(kind, rule) for kind in after for rule in before.get(kind, []) if rule not in after[kind]]
+            new = [(kind, rule) for kind in after for rule in after[kind] if rule not in before.get(kind, [])]
             for kind, rule in gone:
                 await box.remove_permission(kind, rule)
             for kind, rule in new:
@@ -620,6 +617,9 @@ class MaxAIApp(App[None]):
         except Exception as error:  # noqa: BLE001 — a failed write must not kill the UI
             await self._write_system(f"The rules were not all kept: {error}", style=ERROR)
             return
+        finally:
+            self._busy = False
+            self._refresh_status()
         said = f"{len(new)} added, {len(gone)} taken out" if new or gone else "nothing changed"
         await self._write_system(f"setting.json: {said}", style=SUCCESS)
 
@@ -1290,6 +1290,19 @@ class MaxAIApp(App[None]):
             line.append(f" · {cls._first_line(rest.removeprefix('Command: '))}", style=DIM)
         return line
 
+    async def _end_offer(self, call_id: str) -> tuple[NoteLine, Text] | None:
+        """The call is over: its line no longer offers the key. A line that
+        only said it was running goes; the approval's one is given back."""
+        approved = self._approved.pop(call_id, None)
+        if approved is None:
+            return None
+        if call_id in self._own_lines:
+            self._own_lines.discard(call_id)
+            await approved[0].remove()
+            return None
+        approved[0].update(approved[1])
+        return approved
+
     async def _offer_send(self, call_id: str) -> None:
         """A command the turn waits for can go to the background: the key is
         offered once, on the line of its approval or on one of its own."""
@@ -1351,14 +1364,7 @@ class MaxAIApp(App[None]):
         # 5. A command was left running: one line says so, with its number.
         result = event.tool_result
         started = result.metadata.get("task_id") if result is not None and result.success else None
-        approved = self._approved.pop(event.tool_call_id, None)
-        # A line that only said it was running goes with it.
-        if approved is not None and event.tool_call_id in self._own_lines:
-            self._own_lines.discard(event.tool_call_id)
-            await approved[0].remove()
-            approved = None
-        if approved is not None:
-            approved[0].update(approved[1])  # the key is no longer offered
+        approved = await self._end_offer(event.tool_call_id)
         if started is not None:
             # On the line of its approval when it was asked, else on its own.
             line = Text("○ ", style=SYSTEM) if approved is None else approved[1].copy()
@@ -1806,8 +1812,9 @@ class MaxAIApp(App[None]):
             UserMessage(source=HARNESS_SOURCE, content=f"{HARNESS_TAG} {harness.TURN_INTERRUPTED}")
         )
         await self._finish_assistant()
-        for block in self._tools.values():
+        for call_id, block in self._tools.items():
             block.complete(None)
+            await self._end_offer(call_id)
         self._tools.clear()
         await self._write_system(
             "Interrupted · what ran so far stays in the conversation.", style=WARNING,
