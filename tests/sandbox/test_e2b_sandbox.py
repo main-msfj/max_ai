@@ -273,14 +273,17 @@ async def test_a_host_that_watches_lets_the_machine_sleep_with_its_task(monkeypa
         ctx.tasks[await box.start_task("s1", command, work)] = command
         assert [event async for event in agent.run_stream_events("hi", ctx)]
         ended = time.time()
+        assert box._box is not None
+        end = (await box._box.get_info()).end_at.timestamp()
         # 2. The host watches: looks at 2, 6, 14 and 30 s, then says it still runs and stops.
         told = [task async for task in BackgroundWatcher(agent).watch(ctx)]
         assert [task.state for task in told] == [TaskStatus.RUNNING]
         assert 30 <= time.time() - ended < 55
-        # 3. Its looks did not keep the machine on: it has an end, and sleeps at it.
-        assert box._box is not None
-        left = (await box._box.get_info()).end_at.timestamp() - time.time()
-        assert left < 90
+        # 3. Its looks did not keep the machine on: its end is where the turn left it
+        #    (a look near the end may move it a few seconds), and it sleeps at it.
+        after = (await box._box.get_info()).end_at.timestamp()
+        assert after - end < 20
+        left = after - time.time()
         async def asleep() -> bool:
             return not await running()
 

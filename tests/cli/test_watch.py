@@ -75,6 +75,10 @@ async def test_after_the_last_look_the_task_is_said_and_nobody_asks_again(tmp_pa
             # The task is still expected, and no new watch starts.
             await pilot.pause(0.5)
             assert app.context.tasks and app._watch is None and not app._busy
+            # Another conversation gets its own watch.
+            await app._run_command("/new")
+            await pilot.pause(0.2)
+            assert not app._watched
 
 
 async def test_tasks_stops_the_one_picked_and_no_turn_starts_for_it(tmp_path, monkeypatch):
