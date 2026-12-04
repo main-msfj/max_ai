@@ -484,7 +484,7 @@ async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tm
         ))
         await pilot.pause(0.3)
         lines = [str(line.render()) for line in app.query(NoteLine)]
-        assert "○ Background task 1: stopped." in lines and "running" not in usage()
+        assert "○ Background task 1 result: stopped · sleep 30" in lines and "running" not in usage()
 
 
 @pytest.mark.asyncio
@@ -501,17 +501,23 @@ async def test_ctrl_g_sends_the_command_that_is_waited_for_to_the_background(tmp
         # 1. Nothing runs: the key does nothing.
         await pilot.press("ctrl+g")
         assert told == []
-        # 2. A command is waited for: its card names the key, and the key tells the agent.
+        # 2. A command is waited for: one line names the key, once, and the key tells the agent.
+        from max_ai.core.event_type import ToolAutoApprovalEvent
+
         call = {"command": "pytest -q", "description": "Run the tests"}
         await app._write_event(ToolCallEvent(source="t", tool_call_id="c1", tool_name="bash", parameters=call))
+        await app._write_event(ToolAutoApprovalEvent(source="t", tool_call_id="c1", tool_name="bash"))
         await pilot.pause(0.2)
         block = app.query_one(ToolBlock)
-        assert block._out().plain == "OUT  running… ·  ↗ send to background  ctrl+g"
+        offered = [line for line in app.query(NoteLine) if "send to background" in str(line.render())]
+        assert [str(line.render()) for line in offered] == ["○ bash: running |  send to background  ctrl+g"]
+        assert "send to" not in block._out().plain
+        assert "send to" not in str(app.query_one("#status", Static).render())
         await pilot.press("ctrl+g")
         assert told == [app.context]
-        # The button in the card does the same, for a terminal that keeps the key.
-        column = block._out().plain.index("send to")
-        await pilot.click(block._part("output"), offset=(column, 1))  # under the line
+        # The button on that line does the same, for a terminal that keeps the key.
+        column = str(offered[0].render()).index("send to")
+        await pilot.click(offered[0], offset=(column + 2, 0))
         assert told == [app.context, app.context]
         # 3. It went: the card says so in one line, and one line gives its number.
         await app._write_event(ToolCallResponseEvent(

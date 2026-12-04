@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import signal
 from pathlib import Path
@@ -77,11 +78,11 @@ class LocalSandbox(SandboxCore):
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout)
         except asyncio.TimeoutError:
-            os.killpg(process.pid, signal.SIGKILL)
+            self.kill(process)
             stdout, stderr = await process.communicate()
             timed_out = True
         except asyncio.CancelledError:
-            os.killpg(process.pid, signal.SIGKILL)  # stopped from outside: nothing stays running
+            self.kill(process)  # stopped from outside: nothing stays running
             raise
         # Output is not always text: never fail on it.
         return CommandResult(
@@ -90,3 +91,9 @@ class LocalSandbox(SandboxCore):
             None if timed_out else process.returncode,
             timed_out=timed_out,
         )
+
+    @staticmethod
+    def kill(process: asyncio.subprocess.Process) -> None:
+        """Kill the command and every child; one that already ended is left alone."""
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)

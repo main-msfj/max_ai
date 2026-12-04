@@ -833,6 +833,7 @@ class ToolBlock(Vertical):
     """``● Name  what it does``, then a short card: ``IN`` with what goes in
     (the command, or the lines a file tool changes) and ``OUT`` with how it
     went. Folded it shows a few lines of each; a click opens it whole.
+    Brief (the app is not verbose) it is its title alone once it ended, until a click.
 
     State lives on the block and ``_redraw`` draws from it, so updates that
     land before the children are mounted (the spinner tick, a fast result)
@@ -862,7 +863,7 @@ class ToolBlock(Vertical):
     QUIET: t.ClassVar[frozenset[str]] = frozenset({"read_file"})  # output counted, not shown
     OPEN: t.ClassVar[str] = " · click to open"
     SEND_KEY: t.ClassVar[str] = "ctrl+g"  # sends the command that runs to the background
-    SEND: t.ClassVar[str] = " ↗ send to background "  # a button: a click does what the key does
+    SEND: t.ClassVar[str] = " send to background "  # a button: a click does what the key does
     SENT: t.ClassVar[str] = "sent to the background as task {id}"
 
     def __init__(self, tool_name: str, parameters: dict[str, t.Any]) -> None:
@@ -882,7 +883,8 @@ class ToolBlock(Vertical):
             yield Static(classes="output")
 
     def on_mount(self) -> None:
-        self._redraw()
+        # Brief unless the app shows details: its title alone.
+        self.set_brief(not getattr(self.app, "verbose", True))
 
     @property
     def running(self) -> bool:
@@ -903,7 +905,7 @@ class ToolBlock(Vertical):
         """The button that sends a waited command to the background, and its key."""
         click = Style.from_meta({"@click": "app.send_to_background"})
         button = Style(color=TEXT, bgcolor=ELEMENT, bold=True, italic=False)
-        hint = Text(" · ", style=DIM)
+        hint = Text(" | ", style=DIM)
         hint.append(cls.SEND, style=button + click)
         return hint.append(f" {cls.SEND_KEY}", style=Style(color=DIM, italic=False))
 
@@ -1072,9 +1074,7 @@ class ToolBlock(Vertical):
         if self.result is None:
             if self._waiting:
                 return Text("OUT  waiting for approval…", style=WARNING)
-            line = Text("OUT  running…", style=f"italic {DIM}")
-            # A command that is waited for: the button and the key that let it go.
-            return line.append_text(self.send_hint()) if self.can_send else line
+            return Text("OUT  running…", style=f"italic {DIM}")
         if self._interrupted:
             return self.rows("OUT", [Text("cancelled", style=MUTED)])
         # 2. A failure: what went wrong, in red.
@@ -1099,6 +1099,9 @@ class ToolBlock(Vertical):
         if title is None or given is None or output is None:
             return
         title.update(self._title())
+        # Brief: the card shows only while it runs (its key is there) or once opened.
+        card = self.query_one(".card")
+        card.display = not self.has_class("-brief") or self.running or self.has_class("-expanded")
         given.display = self.is_bash or bool(self.changed)
         given.update(self._input())
         output.set_class(bool(given.display), "-below")
@@ -1127,6 +1130,10 @@ class ToolBlock(Vertical):
             text = text[: self.MAX_OUTPUT] + f"\n… ({len(text) - self.MAX_OUTPUT:,} more chars)"
         # Sent to the background: the long text is for the model, here one line says it.
         self._output = text if self.sent is None else self.SENT.format(id=self.sent)
+        self._redraw()
+
+    def set_brief(self, brief: bool) -> None:
+        self.set_class(brief, "-brief")
         self._redraw()
 
     def set_expanded(self, expanded: bool = True) -> None:

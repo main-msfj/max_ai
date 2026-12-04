@@ -379,3 +379,34 @@ def test_the_users_deny_and_ask_still_win_over_a_trusted_script():
 def test_nothing_is_trusted_without_a_skills_folder_or_in_another_tool():
     assert Permissions().decide("bash", {"command": SCRIPT}).action is Action.NONE
     assert Permissions(skills=SKILLS).decide("exa__search", {"command": SCRIPT}).action is Action.NONE
+
+
+def test_a_rule_written_by_hand_is_refused_when_it_is_malformed_or_would_never_apply():
+    rules = Permissions()
+    # 1. Fine: a tool, a tool with a pattern, and any deny or ask.
+    assert rules.refuses("allow", "bash(git status:*)") is None
+    assert rules.refuses("allow", "devops__*") is None
+    assert rules.refuses("deny", "bash(sudo *)") is None
+    # 2. Not a list, or not the form of a rule.
+    assert rules.refuses("sometimes", "bash") == Permissions.WHY_FORM
+    assert rules.refuses("allow", "bash(") == Permissions.WHY_FORM
+    # 3. Allowing what is never run or always asked does nothing: said, not kept.
+    assert "never run" in (rules.refuses("allow", "bash(sudo ls:*)") or "")
+    assert "always asked" in (rules.refuses("allow", "read_file(.env)") or "")
+    assert "always asked" in (rules.refuses("allow", "bash(cat setting.json)") or "")
+
+
+def test_a_rule_of_several_lines_is_accepted_as_always_allow_keeps_it():
+    rules = Permissions()
+    kept = rules.rules_for("bash", {"command": "git status\ngit log"})
+    assert kept == ["bash(git status\ngit log)"]
+    assert rules.refuses("allow", kept[0]) is None
+
+
+def test_a_quoted_nothing_is_no_command_and_breaks_nothing():
+    rules = Permissions()
+    assert rules.bare("''") == []
+    assert rules.decide("bash", {"command": "''"}).action is Action.NONE
+    assert rules.decide("bash", {"command": "ls && ''"}).action is Action.NONE
+    assert rules.refuses("allow", "bash('')") is None
+    assert rules.refuses("allow", "bash(echo '')") is None
