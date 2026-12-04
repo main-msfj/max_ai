@@ -285,6 +285,7 @@ async def test_a_host_that_watches_lets_the_machine_sleep_with_its_task(monkeypa
             return not await running()
 
         assert await until(asleep, max(left, 0) + 40)
+        await asyncio.sleep(30)  # asleep a while: that time must not be counted
         # 4. The user comes back: the task still runs, and counted only while awake.
         (task,) = await box.tasks("s1", lines=1)
         assert task.state is TaskStatus.RUNNING
