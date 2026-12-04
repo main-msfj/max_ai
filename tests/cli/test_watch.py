@@ -32,7 +32,7 @@ async def test_a_task_that_ends_while_nobody_writes_is_told_by_itself(tmp_path, 
                 if list(app.query(AssistantBlock)) and not app._busy:
                     break
             lines = [str(line.render()) for line in app.query(NoteLine)]
-            assert "○ Background task 1: done, exit code 0." in lines
+            assert "○ Background task 1 result: done, exit code 0 · sleep 1; echo finished" in lines
             assert len(list(app.query(AssistantBlock))) == 1
             # 3. Nothing is expected any more: nobody waits.
             await pilot.pause(0.3)
@@ -108,5 +108,5 @@ async def test_tasks_stops_the_one_picked_and_no_turn_starts_for_it(tmp_path, mo
             await say(app, pilot, "hola")
             await idle(app, pilot)
             assert list(app.context.tasks) == ["1"] and app._stopped == set()
-            assert any("Background task 2: stopped." in line for line in
+            assert any("Background task 2 result: stopped" in line for line in
                        [str(line.render()) for line in app.query(NoteLine)])

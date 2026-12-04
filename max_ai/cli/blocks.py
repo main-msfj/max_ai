@@ -863,7 +863,7 @@ class ToolBlock(Vertical):
     QUIET: t.ClassVar[frozenset[str]] = frozenset({"read_file"})  # output counted, not shown
     OPEN: t.ClassVar[str] = " · click to open"
     SEND_KEY: t.ClassVar[str] = "ctrl+g"  # sends the command that runs to the background
-    SEND: t.ClassVar[str] = " ↗ send to background "  # a button: a click does what the key does
+    SEND: t.ClassVar[str] = " send to background "  # a button: a click does what the key does
     SENT: t.ClassVar[str] = "sent to the background as task {id}"
 
     def __init__(self, tool_name: str, parameters: dict[str, t.Any]) -> None:
@@ -905,7 +905,7 @@ class ToolBlock(Vertical):
         """The button that sends a waited command to the background, and its key."""
         click = Style.from_meta({"@click": "app.send_to_background"})
         button = Style(color=TEXT, bgcolor=ELEMENT, bold=True, italic=False)
-        hint = Text(" · ", style=DIM)
+        hint = Text(" | ", style=DIM)
         hint.append(cls.SEND, style=button + click)
         return hint.append(f" {cls.SEND_KEY}", style=Style(color=DIM, italic=False))
 
@@ -1074,9 +1074,7 @@ class ToolBlock(Vertical):
         if self.result is None:
             if self._waiting:
                 return Text("OUT  waiting for approval…", style=WARNING)
-            line = Text("OUT  running…", style=f"italic {DIM}")
-            # A command that is waited for: the button and the key that let it go.
-            return line.append_text(self.send_hint()) if self.can_send else line
+            return Text("OUT  running…", style=f"italic {DIM}")
         if self._interrupted:
             return self.rows("OUT", [Text("cancelled", style=MUTED)])
         # 2. A failure: what went wrong, in red.

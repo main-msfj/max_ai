@@ -73,7 +73,7 @@ def test_a_command_and_what_it_printed_show_a_few_lines_until_opened():
 
     script = "python3 - <<'EOF'\n" + "\n".join(f"step_{n}()" for n in range(8)) + "\nEOF"
     block = ToolBlock("bash", {"command": script, "description": "Run the steps"})
-    assert block._out().plain == "OUT  running… ·  ↗ send to background  ctrl+g"
+    assert block._out().plain == "OUT  running…"  # the key is offered on a line of the transcript
     block.result = ToolResult.success_result("c1", "exit code: 3\n" + "\n".join(f"out {n}" for n in range(9)))
     block._output = "\n".join(f"out {n}" for n in range(9))
     assert block._input().plain.splitlines() == [
@@ -231,21 +231,17 @@ async def test_a_tool_is_its_title_alone_until_verbose_and_the_lines_of_a_turn_a
         await app.action_toggle_verbose()
         await pilot.pause(0.1)
         assert card.display
-        # 3. In verbose the iteration is written at the end of the approval line, not below it.
+        # 3. In verbose the approval is one line; the iteration is never a line of its own.
         await app._write_event(ToolAutoApprovalEvent(source="t", tool_call_id="c2", tool_name="stop_task"))
         await app._write_event(ReasoningIterationEvent(source="t", iteration=2, max_iterations=50))
         await pilot.pause(0.1)
-        assert "● stop_task · auto-approved · iteration 2/50" in lines()
-        record = ToolCallRecord(id="c3", tool_name="bash", parameters=call)
-        app.context.tool_state.add(record)
-        await app._apply_approval(record, 0, [])
-        await app._write_event(ReasoningIterationEvent(source="t", iteration=3, max_iterations=50))
+        assert "● stop_task · auto-approved" in lines() and not any("iteration" in line for line in lines())
+        # Done counts the model calls, and in verbose says their limit.
+        from max_ai.base.loop import LoopState
+
+        await app._write_turn_summary(LoopState(iteration=2))
         await pilot.pause(0.1)
-        assert "○ bash: approved once · iteration 3/50" in lines()
-        # With no approval before it, the iteration has its own line.
-        await app._write_event(ReasoningIterationEvent(source="t", iteration=4, max_iterations=50))
-        await pilot.pause(0.1)
-        assert "· iteration 4/50" in lines()
+        assert any("· 2 model calls of 50" in line for line in lines())
         # 4. A rule that is kept is said short: the rule itself is not shown.
         again = ToolCallRecord(id="c4", tool_name="bash", parameters=call)
         app.context.tool_state.add(again)
@@ -257,3 +253,37 @@ async def test_a_tool_is_its_title_alone_until_verbose_and_the_lines_of_a_turn_a
         await app.action_toggle_verbose()
         await pilot.pause(0.1)
         assert not card.display
+
+
+async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_while_it_runs(tmp_path):
+    from max_ai.capabilities.tools.bash import BashTool
+    from max_ai.cli.blocks import NoteLine
+    from max_ai.core.event_type import ToolApprovalEvent, ToolCallEvent, ToolCallResponseEvent
+    from max_ai.types.tool_call import ToolCallRecord, ToolResult
+    from tests.cli.test_textual_interaction import make_app
+
+    (tmp_path / "work").mkdir()
+    app = make_app(tmp_path, [BashTool()])
+    call = {"command": "python3 for_loop.py", "description": "Run the script"}
+
+    def lines() -> list[str]:
+        return [str(line.render()) for line in app.query(NoteLine)]
+
+    async with app.run_test() as pilot:
+        # 1. It asks, the user approves once, and it runs: the key is on that same line.
+        started = ToolCallEvent(source="t", tool_call_id="c1", tool_name="bash", parameters=call)
+        await app._write_event(started)
+        await app._write_event(ToolApprovalEvent(
+            source="t", tool_call_id="c1", tool_name="bash", parameters=call, reason_for_approval="d"))
+        record = ToolCallRecord(id="c1", tool_name="bash", parameters=call)
+        app.context.tool_state.add(record)
+        await app._apply_approval(record, 0, [])
+        assert "○ bash: approved once" in lines()
+        await app._write_event(started)
+        await pilot.pause(0.1)
+        assert "○ bash: approved once |  send to background  ctrl+g" in lines()
+        # 2. It ends by itself: the key is no longer offered.
+        await app._write_event(ToolCallResponseEvent(
+            source="t", tool_call_id="c1", tool_result=ToolResult.success_result("c1", "done")))
+        await pilot.pause(0.1)
+        assert "○ bash: approved once" in lines() and not any("send to" in line for line in lines())

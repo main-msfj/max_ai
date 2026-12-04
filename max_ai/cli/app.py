@@ -44,8 +44,10 @@ from ..core.event_type import (
     ModelResponseEvent,
     ModelRetryEvent,
     ModelStreamChunkEvent,
+    ReasoningIterationEvent,
     TodosEvent,
     ToolApprovalEvent,
+    ToolAutoApprovalEvent,
     ToolCallEvent,
     ToolCallResponseEvent,
 )
@@ -144,6 +146,7 @@ _NEVER_SHOWN = {
 }
 # How the harness's note of a background task that ended begins.
 _TASK_NOTE = HarnessLoopHook.BACKGROUND_ENDED.partition("{")[0]
+_MCP_NOTE = HarnessLoopHook.TASK_ENDED.partition("{")[0]
 # Seconds a ``!command`` may run.
 _SHELL_TIMEOUT = 120.0
 
@@ -244,8 +247,8 @@ class MaxAIApp(App[None]):
         self._todo_call_ids: set[str] = set()
         # The "approved once" line of each call that waits for its result.
         self._approved: dict[str, tuple[NoteLine, Text]] = {}
-        # The last approval line: in verbose the iteration is written at its end.
-        self._last_approval: tuple[NoteLine, Text] | None = None
+        self._own_lines: set[str] = set()  # calls whose line says only that they run: gone when they end
+        self._max_iterations = 0  # the limit of model calls of the turn, said with Done in verbose
         self._in_turn = False  # a turn of the agent is being drawn
         self._rail: TurnRail | None = None  # where that turn is drawn
         # The line that closed the last turn, while nothing came after it.
@@ -433,9 +436,6 @@ class MaxAIApp(App[None]):
         line.append(f" · ↓ {self._turn_tokens:,} tokens · ", style=DIM)
         line.append("esc", style=f"bold {MUTED}")
         line.append(" to interrupt", style=DIM)
-        # A command is waited for: the button and the key that send it to the background.
-        if any(block.can_send for block in self._tools.values()):
-            line.append_text(ToolBlock.send_hint())
         status.update(line)
 
     def _refresh_usage(self) -> None:
@@ -768,7 +768,6 @@ class MaxAIApp(App[None]):
         # A turn starts: whoever waited for a background task waits no more.
         self._stop_watching()
         self._watched = False
-        self._last_approval = None
         self._busy = True
         self._turn_started_at = time.monotonic()
         self._retry = None
@@ -1197,34 +1196,56 @@ class MaxAIApp(App[None]):
             return
         # A background task ended: said always, with how it ended.
         if isinstance(event, LoopNoticeEvent) and event.message.startswith(_TASK_NOTE):
-            note = event.message.splitlines()[0]
-            # On the line that closed the last turn when nothing came after it.
-            if self._summary is not None:
-                closed, line = self._summary
-                line.append(" · ", style=MUTED)
-                line.append(note[0].lower() + note[1:], style=SYSTEM)
-                closed.update(line)
-                return
-            await self._mount(NoteLine(f"○ {note}", style=SYSTEM))
+            await self._mount(NoteLine(self._task_result(event.message)))
+            return
+        if isinstance(event, LoopNoticeEvent) and event.message.startswith(_MCP_NOTE):
+            await self._mount(NoteLine(f"○ {event.message.splitlines()[0]}", style=SYSTEM))
+            return
+        # The iteration is not a line: Done counts the model calls, with their limit in verbose.
+        if isinstance(event, ReasoningIterationEvent):
+            self._max_iterations = event.max_iterations
             return
         etype = event.event_type
         if etype in _NEVER_SHOWN:
             return
+        # A command runs without having asked: the key that lets it go is offered.
+        if isinstance(event, ToolAutoApprovalEvent) and not self.verbose:
+            await self._offer_send(event.tool_call_id)
         if not self.verbose:
             return
         line = event_line(event)
-        # The iteration goes at the end of the approval line before it, when there is one.
-        if etype == "reasoning_iteration" and self._last_approval is not None:
-            note, said = self._last_approval
-            self._last_approval = None
-            said = said.copy()
-            said.append(f" · {line.plain.lstrip('· ').strip()}", style=DIM)
-            note.update(said)
-            return
         note = NoteLine(line)
         await self._mount(note)
-        if etype == "tool_auto_approval":
-            self._last_approval = (note, line)
+        if isinstance(event, ToolAutoApprovalEvent):
+            self._approved[event.tool_call_id] = (note, line)
+            await self._offer_send(event.tool_call_id)
+
+    @classmethod
+    def _task_result(cls, message: str) -> Text:
+        """The harness's note of a background task as one line: which task,
+        how it ended and its command. What comes below is the agent's answer to it."""
+        note, _, rest = message.partition("\n")
+        head, found, state = note.rstrip(".").partition(": ")
+        line = Text("○ ", style=SYSTEM)
+        line.append(f"{head} result: {state}" if found else note, style=f"italic {SYSTEM}")
+        if rest.startswith("Command: "):
+            line.append(f" · {cls._first_line(rest.removeprefix('Command: '))}", style=DIM)
+        return line
+
+    async def _offer_send(self, call_id: str) -> None:
+        """A command the turn waits for can go to the background: the key is
+        offered once, on the line of its approval or on one of its own."""
+        block = self._tools.get(call_id)
+        if block is None or not block.can_send:
+            return
+        if call_id not in self._approved:
+            line = self._system_line(f"{block.tool_name}: running")
+            note = NoteLine(line)
+            await self._mount(note)
+            self._approved[call_id] = (note, line)
+            self._own_lines.add(call_id)
+        note, line = self._approved[call_id]
+        note.update(line.copy().append_text(ToolBlock.send_hint()))
 
     async def _write_tool_event(
         self, event: ToolCallEvent | ToolApprovalEvent | ToolCallResponseEvent | TodosEvent
@@ -1240,6 +1261,7 @@ class MaxAIApp(App[None]):
                 return
             if event.tool_call_id in self._tools:
                 self._tools[event.tool_call_id].set_waiting(False)
+                await self._offer_send(event.tool_call_id)
                 return
             block = ToolBlock(event.tool_name, event.parameters)
             await self._mount(block)
@@ -1269,6 +1291,13 @@ class MaxAIApp(App[None]):
         result = event.tool_result
         started = result.metadata.get("task_id") if result is not None and result.success else None
         approved = self._approved.pop(event.tool_call_id, None)
+        # A line that only said it was running goes with it.
+        if approved is not None and event.tool_call_id in self._own_lines:
+            self._own_lines.discard(event.tool_call_id)
+            await approved[0].remove()
+            approved = None
+        if approved is not None:
+            approved[0].update(approved[1])  # the key is no longer offered
         if started is not None:
             # On the line of its approval when it was asked, else on its own.
             line = Text("○ ", style=SYSTEM) if approved is None else approved[1].copy()
@@ -1281,8 +1310,6 @@ class MaxAIApp(App[None]):
                 await self._mount(NoteLine(line))
             else:
                 approved[0].update(line)
-                if self._last_approval is not None and self._last_approval[0] is approved[0]:
-                    self._last_approval = (approved[0], line)
             self._refresh_usage()
 
     def _close_finished_blocks(self) -> None:
@@ -1339,7 +1366,8 @@ class MaxAIApp(App[None]):
             color = ERROR if state.finish_reason in ("error", "cancelled") else WARNING
             line = Text(f"■ Stopped after {elapsed}s", style=f"bold {color}")
             line.append(f" · {state.finish_reason.replace('_', ' ')}", style=MUTED)
-        line.append(f" · {state.iteration} model call{'s' if state.iteration != 1 else ''}",
+        limit = f" of {self._max_iterations}" if self.verbose and self._max_iterations else ""
+        line.append(f" · {state.iteration} model call{'s' if state.iteration != 1 else ''}{limit}",
                     style=MUTED)
         if state.compactions:
             line.append(f" · compacted {state.compactions}x", style=MUTED)
@@ -1445,7 +1473,6 @@ class MaxAIApp(App[None]):
             line = self._system_line(f"{name}: approved once", SUCCESS)
             note = NoteLine(line)
             self._approved[record.id] = (note, line)
-            self._last_approval = (note, line)
             await self._mount(note)
             return
         kept.extend(Permissions().rules_for(name, record.parameters))
@@ -1453,7 +1480,7 @@ class MaxAIApp(App[None]):
         where = "change it in setting.json" if saved else "for this call only"
         line = self._system_line(f"{name}: always allowed · {where}", SUCCESS)
         note = NoteLine(line)
-        self._last_approval = (note, line)
+        self._approved[record.id] = (note, line)
         await self._mount(note)
 
     @staticmethod
