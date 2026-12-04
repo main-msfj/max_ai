@@ -594,7 +594,9 @@ it ended in is not kept, and a file the model had read is noticed at the
 next write.
 
 In the CLI a background command has its own tag, the line at the bottom counts
-the tasks that run, and `/tasks` lists them. While a command is waited for,
+the tasks that run, and `/tasks` lists the ones still running, bash's and
+the MCP servers', to stop one from there (`agent.stop_background(ctx, task)`):
+no turn starts, and the model reads it with the next message. While a command is waited for,
 its card and the status line name the key that sends it to the background.
 `example-deploy/runner/` is an agent to see it working.
 
@@ -794,6 +796,11 @@ Planned, not started; order inside a group is not a commitment.
   as a client and as a server.
 - **Always-on agent:** an agent that stays up and wakes on a schedule or an
   event, not only on a user message.
+- **Any slow call to the background:** today only a bash command can be let
+  go while the turn waits for it. A call to an MCP server, or any slow tool,
+  should be let go the same way so the work goes on. Where the server runs
+  tasks the client only stops waiting; where it does not, the host keeps the
+  call open and tells the result when it comes (lost if the program closes).
 - **Sandbox on first use:** today a turn starts the user's sandbox before the
   model is called, even for a greeting. Start it at the first tool that needs
   it; the open question is the memory index, which lives inside it. Measure

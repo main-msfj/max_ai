@@ -3,13 +3,14 @@ meanwhile. Try: "run the tests, and meanwhile search what is new in pytest"."""
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 from max_ai.agents.agent import Agent
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
-from max_ai.capabilities.mcp import HTTPSecret, HTTPServerConfig
+from max_ai.capabilities.mcp import HTTPSecret, HTTPServerConfig, StdioMCPServerConfig
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.skills import LocalSkills
@@ -23,7 +24,8 @@ BOX = HERE / "box"  # the sandbox: the work of each session, the skills and the 
 INSTRUCTIONS = """You help a developer with their project.
 A command that may take a minute or more runs in the background: say it
 started and go on with what else was asked. When you are told it ended, report
-its result. Look things up on the web when asked."""
+its result. Look things up on the web when asked. A report is made with
+slow_report: it takes a while, so say it started and go on."""
 
 
 async def main() -> None:
@@ -48,7 +50,14 @@ async def main() -> None:
                     keys={"EXA_API_KEY": os.getenv("EXA_API_KEY")},
                 ),
                 approval_mode=ToolApprovalMode.AUTO_APPROVED,
-            )
+            ),
+            # A toy server of this folder: its one tool runs as a task on the server.
+            StdioMCPServerConfig(
+                server_id="reports",
+                command=sys.executable,
+                args=[str(HERE / "slow_mcp.py")],
+                approval_mode=ToolApprovalMode.AUTO_APPROVED,
+            ),
         ],
         skills=LocalSkills(str(HERE / "skills"), ["slow-tests"]),
         sandbox=LocalSandbox(root=str(BOX)),  # this computer: easy to look at, not isolation
