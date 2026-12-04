@@ -41,11 +41,15 @@ async def test_a_background_task_that_ended_is_told_once(tmp_path):
         if (await sandbox.tasks("s", "2"))[0].state != "running":
             break
         await asyncio.sleep(0.05)
-    # The one that ended is told with how it ended and what it printed; the other stays.
+    # The one that ended is told with how it ended and what it printed; the other stays,
+    # and on the first model call of the turn it is said to be still running.
     assert await hook.notes(ctx, state) == [
-        "Background task 2: done, exit code 3.\nCommand: echo\nIts last lines:\none\ntwo"
+        "Background task 1 is still running.\nCommand: sleep 30",
+        "Background task 2: done, exit code 3.\nCommand: echo\nIts last lines:\none\ntwo",
     ]
     assert ctx.tasks == {"1": "sleep 30"}
+    # Later in the same turn it is not said again.
+    state.iteration = 1
     assert await hook.notes(ctx, state) == []
     # Stopped from outside, and one whose folder is gone: each told, then forgotten.
     await sandbox.stop_task("s", "1")
@@ -55,6 +59,21 @@ async def test_a_background_task_that_ended_is_told_once(tmp_path):
         "Background task 7 is no longer in the sandbox; how it ended was lost.\nCommand: make all",
     ]
     assert ctx.tasks == {}
+
+
+async def test_where_a_pause_keeps_the_processes_a_running_task_is_said_to_have_slept(tmp_path):
+    class Sleeping(LocalSandbox):
+        snapshot = True  # stands for E2B: only the flag is looked at
+
+    sandbox = Sleeping(root=str(tmp_path)).bind("u")
+    await sandbox.prepare()
+    hook, ctx = HarnessLoopHook(sandbox=sandbox), RunContext(user_id="u", session_id="s")
+    ctx.tasks[await sandbox.start_task("s", "sleep 30", str(tmp_path))] = "sleep 30"
+    assert await hook.notes(ctx, LoopState()) == [
+        "Background task 1 is still running: it sleeps while the sandbox is off and goes on now.\n"
+        "Command: sleep 30"
+    ]
+    await sandbox.stop_task("s", "1")
 
 
 async def test_the_sandbox_is_asked_about_tasks_only_when_some_are_pending(tmp_path, caplog):

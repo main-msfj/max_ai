@@ -398,8 +398,10 @@ class Agent(ComponentBase[AgentSpec]):
                 raise
             finally:
                 # The sandbox's idle time is counted from the end of the turn.
-                if ctx.user_id in self._boxes:
+                box = self._boxes.get(ctx.user_id)
+                if box is not None:
                     self._used[ctx.user_id] = time.monotonic()
+                    await self._keep(box, ctx)
 
     async def _steps(self, ctx: RunContext, state: LoopState, stream: bool) -> AsyncGenerator[CoreEvent]:
         """What a turn does: get ready, then the loop. A failure while
@@ -491,7 +493,7 @@ class Agent(ComponentBase[AgentSpec]):
             # 1. Under the user's sandbox lock: a turn of theirs that starts
             #    now waits, and then makes a new one.
             async with self._lock(RunContext(user_id=user), self.SANDBOX_LOCK):
-                if self._used.get(user, limit + 1) > limit or self._busy(user):
+                if self._used.get(user, limit + 1) > limit or self._turns(user):
                     continue
                 box = self._boxes.pop(user, None)
                 del self._used[user]
@@ -502,13 +504,26 @@ class Agent(ComponentBase[AgentSpec]):
                 except Exception:  # noqa: BLE001 — never stops another user's turn
                     logger.warning("The idle sandbox of %s could not be closed", user, exc_info=True)
 
-    def _busy(self, user: str) -> bool:
-        """A turn of ``user`` is going: one of their sessions holds its lock."""
-        return any(
+    def _turns(self, user: str) -> int:
+        """How many turns of ``user`` are going: each holds the lock of its session."""
+        return sum(
             lock.locked()
             for (owner, what), lock in list(self._locks.items())
             if owner == user and what != self.SANDBOX_LOCK
         )
+
+    async def _keep(self, box: SandboxCore, ctx: RunContext) -> None:
+        """Tell the sandbox how long to stay on after this turn: the task time when the
+        session left a task running, the idle time when not."""
+        # 1. Another session of this user is at work: its commands keep the sandbox on.
+        if self._turns(ctx.user_id) > 1:
+            return
+        seconds = setting.harness_task_seconds if ctx.tasks else setting.harness_sandbox_idle_seconds
+        # 2. A sandbox that cannot be told stays on its own time: the turn ended well.
+        try:
+            await box.keep(seconds)
+        except Exception:  # noqa: BLE001 — never breaks a turn that ended
+            logger.warning("The sandbox of %s could not be told how long to stay on", ctx.user_id, exc_info=True)
 
     async def _registry(self) -> ToolRegistry:
         """The tools of a run: the agent's, the MCP servers' and what reaches them."""

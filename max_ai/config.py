@@ -103,6 +103,12 @@ class Settings(BaseSettings):
         validation_alias="HARNESS_SANDBOX_SECONDS",
         description="How long a sandbox lives; no tool may run longer.",
     )
+    harness_sandbox_idle_seconds: float = Field(
+        default=90,
+        gt=0,
+        validation_alias="HARNESS_SANDBOX_IDLE_SECONDS",
+        description="How long a sandbox stays on after a turn that left nothing running.",
+    )
     harness_plan_approval: bool = Field(
         default=True,
         validation_alias="HARNESS_PLAN_APPROVAL",
@@ -154,7 +160,8 @@ class Settings(BaseSettings):
         default=600,
         gt=0,
         validation_alias="HARNESS_TASK_SECONDS",
-        description="Most a background task may run; no longer than a sandbox lives.",
+        description="How long a sandbox stays on for a background task: then the task is stopped, "
+        "or sleeps where the sandbox keeps its processes.",
     )
     harness_task_output_chars: int = Field(
         default=100_000,

@@ -87,6 +87,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         "create", "install", "permit", "unpermit", "settings",
     })
     isolated: t.ClassVar[bool] = False  # True when a command cannot reach the host's own files
+    snapshot: t.ClassVar[bool] = False  # True when a pause keeps the processes: a task sleeps and goes on
     WAIT_MARGIN: t.ClassVar[float] = 15  # seconds a waited command's call outlives its wait
     WAITED_OUTPUT_CHARS: t.ClassVar[int] = 10_000_000  # output kept of a waited command
 
@@ -118,6 +119,9 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
 
     async def close(self) -> None:
         """Release what the provider started (a container). Nothing by default."""
+
+    async def keep(self, seconds: float) -> None:
+        """Stay on ``seconds`` more without a command, then close by itself. Nothing by default."""
 
     # -------- WRITTEN ONCE -------------------------------------------------------
     def bind(self, identifier: str, variables: dict[str, str] | None = None) -> t.Self:
@@ -166,12 +170,13 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
     async def start_task(self, session_id: str, command: str, cwd: str) -> str:
         """Start ``command`` as a background task of the session and return
         its id. It runs inside the sandbox for at most ``harness_task_seconds``,
-        whatever happens to this process."""
+        whatever happens to this process; without a cap where a pause keeps the
+        processes: there it sleeps with the sandbox and goes on."""
         validate_id("session_id", session_id)
         answer = await self._run(
             "task_start", folder=str(self.layout.tasks / session_id),
             command=command, cwd=cwd, home=self.session_paths(session_id)["workspace"],
-            seconds=setting.harness_task_seconds,
+            seconds=0 if self.snapshot else setting.harness_task_seconds,
             max=setting.harness_task_max, limit=setting.harness_task_output_chars,
         )
         self._started_tasks = True

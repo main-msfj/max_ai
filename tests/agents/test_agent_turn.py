@@ -221,3 +221,40 @@ async def test_a_command_the_turn_waits_for_can_be_sent_to_the_background(tmp_pa
     assert (await box.tasks("s1"))[0].state == "running"
     await agent.close()
     assert (await box.tasks("s1"))[0].state == "stopped"
+
+
+class KeptSandbox(LocalSandbox):
+    kept: list[float] = []
+    fails = False
+
+    async def keep(self, seconds: float) -> None:
+        if KeptSandbox.fails:
+            raise RuntimeError("the provider said no")
+        KeptSandbox.kept.append(seconds)
+
+
+async def test_the_end_of_a_turn_tells_the_sandbox_how_long_to_stay_on(tmp_path, monkeypatch):
+    from max_ai.config import setting
+
+    (tmp_path / "work").mkdir()
+    KeptSandbox.kept, KeptSandbox.fails = [], False
+    agent = Agent("a", "d", "i", FakeClient(), sandbox=KeptSandbox(str(tmp_path / "work")))
+    ana = RunContext(user_id="ana", session_id="s1")
+    # 1. Nothing left running: the idle time.
+    await agent.run("uno", ana)
+    assert KeptSandbox.kept == [setting.harness_sandbox_idle_seconds]
+    # 2. A task left running: the task time.
+    box = agent._boxes["ana"]
+    ana.tasks[await box.start_task("s1", "sleep 30", str(tmp_path / "work"))] = "sleep 30"
+    await agent.run("dos", ana)
+    assert KeptSandbox.kept[-1] == setting.harness_task_seconds
+    # 3. Another session of hers is at work: its commands keep it on, nothing is told.
+    told = len(KeptSandbox.kept)
+    async with agent._lock(RunContext(user_id="ana", session_id="s2")):
+        await agent.run("tres", ana)
+    assert len(KeptSandbox.kept) == told
+    # 4. A sandbox that cannot be told does not break the turn.
+    KeptSandbox.fails = True
+    assert (await agent.run("cuatro", ana)).finish_reason == "stop"
+    await box.stop_task("s1", "1")
+    await agent.close()

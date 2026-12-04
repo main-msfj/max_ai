@@ -32,6 +32,11 @@ class HarnessLoopHook(LoopHook):
         "Background task {id} is no longer in the sandbox; how it ended was lost.\n"
         "Command: {command}"
     )
+    BACKGROUND_RUNNING: t.ClassVar[str] = "Background task {id} is still running.\nCommand: {command}"
+    BACKGROUND_SLEPT: t.ClassVar[str] = (
+        "Background task {id} is still running: it sleeps while the sandbox is off and goes on now.\n"
+        "Command: {command}"
+    )
     BACKGROUND_LINES: t.ClassVar[int] = 20  # of the end of its output, told with the task
 
     def __init__(
@@ -91,7 +96,7 @@ class HarnessLoopHook(LoopHook):
         # The usual notes, then the tasks that ended: on the MCP servers and in the sandbox.
         notes = await super().notes(ctx, state)
         notes += await self.ended_mcp_tasks(ctx)
-        notes += await self.ended_tasks(ctx)
+        notes += await self.ended_tasks(ctx, state)
         return notes
 
     async def ended_mcp_tasks(self, ctx: RunContext) -> list[str]:
@@ -115,9 +120,9 @@ class HarnessLoopHook(LoopHook):
             notes.append(self.TASK_ENDED.format(tool=task.tool_name, result=text))
         return notes
 
-    async def ended_tasks(self, ctx: RunContext) -> list[str]:
+    async def ended_tasks(self, ctx: RunContext, state: LoopState) -> list[str]:
         """The background tasks of ``ctx`` that ended: forget them and
-        return one note for each."""
+        return one note for each. One that still runs is said once a turn."""
         # 1. Nothing pending: the sandbox is not asked.
         if self.sandbox is None or not ctx.tasks or not ctx.session_id:
             return []
@@ -132,6 +137,10 @@ class HarnessLoopHook(LoopHook):
         for task_id, command in list(ctx.tasks.items()):
             task = known.get(task_id)
             if task is not None and task.state is TaskStatus.RUNNING:
+                # Said on the first model call of a turn: the user is back and it is not over.
+                if state.iteration == 0:
+                    text = self.BACKGROUND_SLEPT if self.sandbox.snapshot else self.BACKGROUND_RUNNING
+                    notes.append(text.format(id=task_id, command=command))
                 continue
             del ctx.tasks[task_id]
             if task is None:

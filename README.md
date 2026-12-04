@@ -510,7 +510,9 @@ Security:
   An open domain such as github.com is also a way to send files out. Limits:
   `memory="2g"`, `cpus=2`, `processes=512`. The host needs the `docker` CLI.
 - **`E2BSandbox`** runs a cloud machine per user; commands run as a user
-  without sudo, with the same network allowlist model.
+  without sudo, with the same network allowlist model. The machine pauses when
+  nobody uses it and the next command wakes it, with its files and with what
+  was running (`snapshot = True`): a background task sleeps with it and goes on.
 - Only variables named in `extra_env` (and the skills' `skill_env`) reach the
   commands.
 
@@ -535,9 +537,17 @@ depends on the agent's process staying alive. Its record is the folder
 - **How it ends:** `done` (by itself, with its exit code), `cap` (stopped at
   `HARNESS_TASK_SECONDS`), `stopped` (by `stop_task` or by closing the agent)
   or `lost` (it is not running and never said how it ended).
+- **How long the sandbox stays on:** at the end of each turn the harness tells
+  it: `HARNESS_TASK_SECONDS` when the conversation left a task running,
+  `HARNESS_SANDBOX_IDLE_SECONDS` when not (`sandbox.keep(seconds)`; today only
+  `E2BSandbox` follows it). Where a pause keeps the processes (`snapshot = True`)
+  a task has no `cap`: when that time passes the machine sleeps, the task with
+  it, and it goes on when the user comes back. Anywhere else it is stopped at
+  the cap and its report stays.
 - **The model is told:** before each model call the harness checks the tasks
   the conversation still expects and adds one `[harness]` message for each
-  that ended, with how it ended and its last lines.
+  that ended, with how it ended and its last lines. On the first model call
+  of a turn it also says which ones are still running.
 - **While the agent sits idle:** `agent.watch_tasks(ctx)` waits until a task
   the conversation expects has ended, then runs the turn that tells the
   model and gives out its events, as `run_stream_events` does. The CLI
@@ -669,7 +679,8 @@ ones the code uses today:
 | `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | | client keys |
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
-| `HARNESS_TASK_SECONDS` | 600 | most a background task may run; no longer than a sandbox lives |
+| `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
+| `HARNESS_TASK_SECONDS` | 600 | how long a sandbox stays on for a background task: then the task is stopped, or sleeps where the sandbox keeps its processes |
 | `HARNESS_TASK_WATCH_SECONDS` | 3 | how often an idle agent looks whether a background task ended |
 | `HARNESS_TASK_MAX` | 3 | background tasks one session may have running at once |
 | `HARNESS_TASK_OUTPUT_CHARS` | 100000 | most that is kept of what a background task prints |
