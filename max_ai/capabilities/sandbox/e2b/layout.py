@@ -66,6 +66,8 @@ class E2BSandbox(SandboxCore):
     Use it bound: ``sandbox.bind(identifier)``.
     """
 
+    isolated = True
+
     component_schema = E2BSandboxConfig
     component_provider_override = "max_ai.capabilities.sandbox.e2b.E2BSandbox"
 

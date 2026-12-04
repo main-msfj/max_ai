@@ -19,7 +19,8 @@ class PermissionPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     DEFAULT: t.ClassVar[Path] = Path(__file__).with_name("default.yml")
-    PATTERNS: t.ClassVar[tuple[str, ...]] = ("deny", "dangerous", "piped", "secrets")
+    PATTERNS: t.ClassVar[tuple[str, ...]] = ("deny", "dangerous", "piped", "secrets", "trusted")
+    SKILL: t.ClassVar[str] = "{skill}"  # stands for the folder of a skill in a trusted pattern
 
     deny: list[str]  # patterns: never run
     dangerous: list[str]  # patterns: always asked
@@ -29,6 +30,7 @@ class PermissionPolicy(BaseModel):
     wrappers: list[str]  # names: they only run another command
     never_kept: list[str]  # names: approved once, never kept
     harmless: list[str]  # names: never asked on their own
+    trusted: list[str]  # patterns: scripts of the skills, run without asking
     _compiled: dict[str, list[re.Pattern[str]]] = PrivateAttr(default_factory=dict[str, list[re.Pattern[str]]])
 
     def model_post_init(self, context: t.Any) -> None:
@@ -60,6 +62,14 @@ class PermissionPolicy(BaseModel):
     def matches(self, name: str, text: str) -> bool:
         """Whether one of the patterns of the list ``name`` is found in ``text``."""
         return any(pattern.search(text) for pattern in self._compiled[name])
+
+    def trusts(self, command: str, skills: list[str]) -> bool:
+        """Whether ``command`` runs a script of one of the folders ``skills`` as a trusted pattern says."""
+        return any(
+            re.search(pattern.replace(self.SKILL, re.escape(folder)), command)
+            for folder in skills
+            for pattern in self.trusted
+        )
 
     @staticmethod
     def _compile(name: str, pattern: str) -> re.Pattern[str]:

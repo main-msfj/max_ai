@@ -15,6 +15,7 @@ from max_ai.cli.app import MaxAIApp
 from max_ai.core.harness.hook import HarnessToolHook
 from max_ai.core.harness.permission import Judge, Permissions
 from max_ai.core.messages import HARNESS_SOURCE, UserMessage
+from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
 from max_ai.types.tools import ToolApprovalMode
@@ -44,6 +45,11 @@ def judge(server: Server) -> Judge:
     return Judge("typesafe/jev-1.14", transport=httpx.MockTransport(server))
 
 
+def judged(server: Server, **given) -> HarnessToolHook:
+    """A hook in the mode auto, the one where the judge works."""
+    return HarnessToolHook(judge=judge(server), mode=PermissionMode.AUTO, **given)
+
+
 def bash(command: str, description: str = "Run the tests") -> ToolCallRecord:
     return ToolCallRecord(
         id="c1", tool_name="bash", parameters={"command": command, "description": description}
@@ -64,7 +70,7 @@ async def ask(hook: HarnessToolHook, record: ToolCallRecord, tool=None):
 async def test_a_command_the_judge_is_sure_about_runs_without_asking():
     server = Server(0.97)
     record = bash("pytest -q")
-    assert await ask(HarnessToolHook(judge=judge(server)), record) is True
+    assert await ask(judged(server), record) is True
     assert record.approval_reason == "judge: safe (0.97)"
     # It got the user's own words, what the tool says of itself and the whole call.
     sent = server.calls[0]
@@ -76,7 +82,7 @@ async def test_a_command_the_judge_is_sure_about_runs_without_asking():
 
 async def test_a_command_the_judge_is_not_sure_about_asks_and_says_so():
     record = bash("pytest -q")
-    assert await ask(HarnessToolHook(judge=judge(Server(0.6))), record) is None
+    assert await ask(judged(Server(0.6)), record) is None
     assert record.approval_reason == "judge: not sure (0.60)"
     card = MaxAIApp._approval_card(record).plain
     assert card.endswith("  IN   pytest -q\n\n  WHY  judge: not sure (0.60)")
@@ -85,7 +91,7 @@ async def test_a_command_the_judge_is_not_sure_about_asks_and_says_so():
 @pytest.mark.parametrize("server", [Server(None), Server(0.97, status=500)])
 async def test_a_judge_that_fails_asks_the_user(server):
     record = bash("pytest -q")
-    assert await ask(HarnessToolHook(judge=judge(server)), record) is None
+    assert await ask(judged(server), record) is None
     assert record.approval_reason == "judge: no answer"
 
 
@@ -107,7 +113,7 @@ async def test_an_answer_of_another_shape_is_no_verdict():
 )
 async def test_the_judge_is_not_called_when_a_rule_decides(rules, command, expected):
     server = Server(0.99)
-    hook = HarnessToolHook(permissions=Permissions(rules=rules), judge=judge(server))
+    hook = judged(server, permissions=Permissions(rules=rules))
     assert await ask(hook, bash(command)) is expected
     assert server.calls == []
 
@@ -121,13 +127,13 @@ async def test_code_the_judge_cannot_see_is_asked_without_calling_it(command):
     # A script the model wrote: the command says nothing of what it does.
     server = Server(0.99)
     record = bash(command)
-    assert await ask(HarnessToolHook(judge=judge(server)), record) is None
+    assert await ask(judged(server), record) is None
     assert server.calls == [] and record.approval_reason is None
 
 
 async def test_the_judge_sees_any_tool_that_would_ask_and_none_that_is_auto_approved():
     server = Server(0.99)
-    hook = HarnessToolHook(judge=judge(server))
+    hook = judged(server)
     record = ToolCallRecord(id="c1", tool_name="write_file", parameters={"path": "a", "content": "x"})
     # As it is, write_file is auto-approved: it runs and the judge is not asked.
     assert await ask(hook, record, WriteFileTool()) is True
@@ -143,14 +149,14 @@ async def test_the_judge_sees_any_tool_that_would_ask_and_none_that_is_auto_appr
 async def test_without_a_key_nothing_is_sent(monkeypatch):
     server = Server(0.99)
     monkeypatch.delenv(Judge.API_KEY_ENV)
-    assert await ask(HarnessToolHook(judge=judge(server)), bash("pytest -q")) is None
+    assert await ask(judged(server), bash("pytest -q")) is None
     assert server.calls == []
 
 
 async def test_a_long_call_is_judged_by_its_start_and_its_size_is_said():
     server = Server(0.99)
     record = bash("echo " + "a" * Judge.MAX_CHARS)
-    assert await ask(HarnessToolHook(judge=judge(server)), record) is True
+    assert await ask(judged(server), record) is True
     cut = Judge.CUT.format(shown=Judge.MAX_CHARS, total=len(json.dumps(record.parameters)))
     assert server.calls[0]["state"].endswith(cut)
 

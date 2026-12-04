@@ -11,6 +11,8 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .types.permission import PermissionMode
+
 
 class Settings(BaseSettings):
     """Global Settings for Max AI Framework"""
@@ -117,11 +119,16 @@ class Settings(BaseSettings):
         description="When messages leave, what the user said that is worth remembering "
         "is saved to the memory.",
     )
+    harness_permission_mode: PermissionMode = Field(
+        default=PermissionMode.ASK,
+        validation_alias="HARNESS_PERMISSION_MODE",
+        description="The mode a conversation starts in: ask, auto (the judge) or always-approve.",
+    )
     harness_judge_model: str = Field(
         default="",
         validation_alias="HARNESS_JUDGE_MODEL",
-        description="OpenRouter decisions model that judges a call without a rule that would ask; "
-        "empty: no judge, the user is asked.",
+        description="OpenRouter decisions model that judges a call without a rule that would ask, "
+        "in the mode auto; empty: no judge, the user is asked.",
     )
     harness_judge_min_safe: float = Field(
         default=0.9,

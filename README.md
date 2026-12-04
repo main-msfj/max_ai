@@ -318,7 +318,13 @@ tools; for bash the exact command, `bash(pytest -q)`, or a word prefix,
 `bash(git status:*)`. A rule without a pattern may name several tools:
 `exa__*` is a whole MCP server. Deny wins, then ask, then allow; a compound
 command needs every part allowed, and a prefix rule speaks for one command
-only: `git status:*` does not allow `git status && npm publish`. Before any rule, the harness has its own deny list, which
+only: `git status:*` does not allow `git status && npm publish`. A script of
+a skill this agent was given runs without asking in every mode (the `trusted` list:
+`python3 <skills folder>/…/script.py`), unless your `deny` or `ask` names it,
+and only in a sandbox that isolates (Docker, E2B): there the model cannot write
+that folder. In `LocalSandbox` it follows the mode and the rules, like any
+command, and so does the script of a skill left in the folder from before, or
+one with a wrapper before it, `..` or a quote in the path, or output sent to a file. Before any rule, the harness has its own deny list, which
 no rule and no approval lifts: becoming root (`sudo`, `su`, `doas`), stopping
 or emptying the machine (`shutdown`, `mkfs`, `dd of=/dev/…`), and deleting or
 opening up everything (`rm` or `chmod -R` on `/`, the home, or one of the
@@ -331,9 +337,31 @@ the call: `grep -r KEY .` reads `.env` without naming it, so the real
 protection is a sandbox where that file does not exist. Without a matching rule, the tool's own `approval_mode` decides
 (`BashTool` asks, the file tools run).
 
-**Judge (optional, off by default)** (`permission/judge.py`): set
-`HARNESS_JUDGE_MODEL` (and `OPENROUTER_API_KEY`) and a call that would otherwise
-ask, of any tool, is sent to that model on OpenRouter's decisions endpoint. If
+**Modes** (`hook/tools.py`): the rules say what a call is; the mode says what
+happens with it. A conversation starts in `HARNESS_PERMISSION_MODE` (`ask`), and
+a host changes it with `agent.set_permission_mode(ctx, mode)`. The mode
+lives in the agent's memory, one per user and conversation: it is never saved
+with the conversation, so it cannot be changed by editing stored data, and a
+restart goes back to the default. The model has no way to change it. A change
+counts from the next tool call, also in a turn that is running; a background
+task already started goes on.
+
+| Mode | Denied | Dangerous | Your `ask` | Your `allow` | No rule, the tool would ask |
+|---|---|---|---|---|---|
+| `ask` | never runs | asked | asked | runs | asked |
+| `auto` | never runs | asked | asked | runs | the judge; asked when it is not sure |
+| `always-approve` | never runs | runs only in a sandbox that isolates (Docker, E2B); asked in `LocalSandbox` | runs | runs | runs |
+
+A call whose `command` or `path` names `setting.json` or a file of keys is asked
+in every mode. An MCP
+tool runs on its server, not in the sandbox, and the harness cannot know what it
+does inside: in `always-approve` it runs without asking. Use `deny` for the ones
+you never want.
+
+**Judge (the mode `auto`)** (`permission/judge.py`): set
+`HARNESS_JUDGE_MODEL` (and `OPENROUTER_API_KEY`) and, in the mode `auto`, a call
+that would otherwise ask, of any tool, is sent to that model on OpenRouter's
+decisions endpoint. Without a model, `auto` asks as `ask` does. If
 it is at least `HARNESS_JUDGE_MIN_SAFE` (0.9) sure the call is safe, it runs
 without asking. An auto-approved tool never reaches it: there is no question to
 take away.
@@ -655,7 +683,8 @@ ones the code uses today:
 | `HARNESS_CUSTOM_PROMPT_MAX_TOKENS` | 1500 | most your prompt layers may take |
 | `SUMMARY_MODEL` | empty | OpenRouter model for compaction summaries |
 | `HARNESS_MEMORY_AT_COMPACTION` | true | save user facts when messages leave |
-| `HARNESS_JUDGE_MODEL` | empty | OpenRouter model that judges calls that would ask (off when empty) |
+| `HARNESS_PERMISSION_MODE` | `ask` | the mode a conversation starts in: `ask`, `auto` or `always-approve` |
+| `HARNESS_JUDGE_MODEL` | empty | OpenRouter model that judges calls that would ask, in the mode `auto` |
 | `HARNESS_JUDGE_MIN_SAFE`, `HARNESS_JUDGE_SECONDS` | 0.9, 3 | judge threshold and timeout |
 | `GITHUB_TOKEN`, `E2B_API_KEY` | | `GitHubSkills`, `E2BSandbox` |
 | `MAXAI_ALLOWED_PROVIDERS` | | extra packages `deserialize` may load |

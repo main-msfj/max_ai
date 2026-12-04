@@ -41,6 +41,7 @@ from ..core.model.agent import AgentSpec
 from ..core.model.json_schema import model_from_schema, schema_of
 from ..core.tool import ToolDispatcher, ToolRegistry
 from ..errors.middleware import StopRun
+from ..types.permission import PermissionMode
 from ..types.run_context import RunContext
 
 AnyClient = CoreLLMClient[t.Any]
@@ -121,6 +122,7 @@ class Agent(ComponentBase[AgentSpec]):
         self.output_format = output_format
         self.prompt_layers = list(prompt_layers or ())
         self.sandbox = sandbox
+        self.permission_modes: dict[tuple[str, str], PermissionMode] = {}  # (user, session) -> mode; never saved
 
         self._validate()
         self._build()
@@ -406,7 +408,7 @@ class Agent(ComponentBase[AgentSpec]):
             # 1. Where the tools run, which tools there are and who watches them.
             box = await self._sandbox(ctx)
             registry = await self._registry()
-            dispatcher = await self._dispatcher(registry, box)
+            dispatcher = await self._dispatcher(registry, box, ctx)
             # The model that writes the summaries also keeps the memory at compaction.
             keeper = getattr(self.reasoning.compaction, "client", None)
             loop_hook = HarnessLoopHook(
@@ -434,6 +436,9 @@ class Agent(ComponentBase[AgentSpec]):
             retry=Harness.retry_rules(self.client.retry),
         )
         turn = (ctx.user_id, ctx.session_id or ctx.run_id)
+        # The mode may have changed while the turn got ready.
+        if isinstance(dispatcher.hook, HarnessToolHook):
+            dispatcher.hook.mode = self.permission_mode(ctx)
         self._dispatchers[turn] = dispatcher
         try:
             async for event in events:
@@ -525,12 +530,39 @@ class Agent(ComponentBase[AgentSpec]):
         Harness.deferred_rules(registry)
         return registry
 
-    async def _dispatcher(self, registry: ToolRegistry, box: SandboxCore | None) -> ToolDispatcher:
+    def set_permission_mode(self, ctx: RunContext, mode: PermissionMode) -> None:
+        """The mode of one user's conversation, until the process ends; a turn that is
+        running follows it from its next tool call. Only a host calls this."""
+        key = (ctx.user_id, ctx.session_id or ctx.run_id)
+        self.permission_modes[key] = mode
+        # The turn that is running, if any: what the host sees is what runs.
+        dispatcher = self._dispatchers.get(key)
+        if dispatcher is not None and isinstance(dispatcher.hook, HarnessToolHook):
+            dispatcher.hook.mode = mode
+
+    def permission_mode(self, ctx: RunContext) -> PermissionMode:
+        """The mode of one user's conversation; the one of the settings when none was set."""
+        key = (ctx.user_id, ctx.session_id or ctx.run_id)
+        return self.permission_modes.get(key, setting.harness_permission_mode)
+
+    async def _dispatcher(
+        self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext
+    ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
-        rules = Permissions(rules=await box.permissions()) if box is not None else None
-        hook = HarnessToolHook(agent=self.name, permissions=rules)
-        # Only the skills this agent was given can be read, whatever is in the folder.
+        # Only the skills this agent was given count, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
+        # A script of theirs is trusted only where the model cannot write it:
+        # a sandbox that isolates (Docker, E2B).
+        rules = None
+        if box is not None:
+            skills = [str(box.layout.skills / name) for name in loaded] if box.isolated else []
+            rules = Permissions(rules=await box.permissions(), skills=skills)
+        hook = HarnessToolHook(
+            agent=self.name,
+            permissions=rules,
+            mode=self.permission_mode(ctx),
+            isolated=box is not None and box.isolated,
+        )
         return ToolDispatcher(
             registry, box, hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,

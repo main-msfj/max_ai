@@ -34,6 +34,7 @@ from ..capabilities.mcp.tool import MCPTool
 from ..capabilities.sandbox.local import LocalSandbox
 from ..capabilities.tools.ask_user import AskUserTool
 from ..capabilities.tools.todos import WriteTodosTool
+from ..config import setting
 from ..core.event_type import (
     CompactionEvent,
     CoreEvent,
@@ -55,6 +56,7 @@ from ..core.messages import HARNESS_SOURCE, HARNESS_TAG, AssistantMessage, UserM
 from ..core.model.session import SessionInfo
 from ..core.tokenizer import default_counter
 from ..core.tool import ToolDispatcher
+from ..types.permission import PermissionMode
 from ..types.run_context import RunContext
 from ..types.todos import Todo
 from ..types.tool_call import ToolCallRecord, ToolResult
@@ -109,11 +111,19 @@ COMMANDS = {
     "/new": "start a new conversation (the current one stays saved)",
     "/session": "show this conversation's id and how to resume it",
     "/clear": "start a new conversation (same as /new)",
+    "/mode": "pick the permission mode from a list, or name it: /mode auto",
     "/thinking": "show or hide thinking boxes",
     "/verbose": "show or hide runtime events",
     "/workspace": "show or hide the files of this session",
     "/theme": "show the color themes, or pick one: /theme blue",
     "/exit": "quit",
+}
+
+# What each permission mode does, said when it is picked and in /mode.
+MODES = {
+    PermissionMode.ASK: "a call without a rule is asked",
+    PermissionMode.AUTO: "a judge model takes away the questions it is sure about",
+    PermissionMode.ALWAYS_APPROVE: "nothing is asked; what is denied never runs",
 }
 
 PLACEHOLDER = 'Try "summarize this project"  ·  @file  ·  !cmd  ·  /help'
@@ -180,6 +190,7 @@ class MaxAIApp(App[None]):
         Binding("ctrl+t", "toggle_thinking", "Thinking", priority=True),
         Binding("ctrl+o", "toggle_verbose", "Verbose", priority=True),
         Binding("ctrl+b", "toggle_sidebar", "Workspace"),
+        Binding("shift+tab", "cycle_mode", "Mode", priority=True),
         Binding(ToolBlock.SEND_KEY, "send_to_background", "Background", priority=True),
         Binding("ctrl+l", "clear_chat", "Clear screen"),
         Binding("pageup", "scroll_transcript(-1)", "Scroll up", show=False),
@@ -427,6 +438,10 @@ class MaxAIApp(App[None]):
         line.append(self._agent_name, style=f"bold {PRIMARY}")
         line.append(" · ", style=DIM)
         line.append(self.agent.client.model, style=MODEL)
+        # The permission mode, always in sight: the one that asks nothing as a warning.
+        mode = self._mode()
+        line.append(" · ", style=DIM)
+        line.append(mode.value, style=self._mode_style(mode))
         # Named a total: every call sends the whole conversation again, so it
         # grows far past the window beside it.
         line.append(" · total ", style=DIM)
@@ -466,6 +481,93 @@ class MaxAIApp(App[None]):
             transcript.scroll_page_up()
         else:
             transcript.scroll_page_down()
+
+    # -------- PERMISSION MODE -----------------------------------------------------------
+    def _mode(self) -> PermissionMode:
+        """The permission mode of the conversation on screen."""
+        return self.agent.permission_mode(self.context)
+
+    @staticmethod
+    def _mode_style(mode: PermissionMode) -> str:
+        if mode is PermissionMode.ALWAYS_APPROVE:
+            return f"bold {WARNING}"
+        return PRIMARY if mode is PermissionMode.AUTO else MUTED
+
+    def _mode_note(self, mode: PermissionMode) -> str:
+        """What ``mode`` does here, with what this agent's judge and sandbox change in it."""
+        note = MODES[mode]
+        if mode is PermissionMode.AUTO and not setting.harness_judge_model:
+            note += "; no judge model is set (HARNESS_JUDGE_MODEL), so it asks as ask does"
+        if mode is PermissionMode.ALWAYS_APPROVE:
+            box = self.agent.sandbox
+            isolated = box is not None and box.isolated
+            note += (
+                "; dangerous commands run too, inside the sandbox" if isolated
+                else "; dangerous commands (rm, git push --force…) are still asked: "
+                "this sandbox is your own machine"
+            )
+            note += "; a file of keys is always asked"
+        return note
+
+    async def _set_mode(self, mode: PermissionMode) -> None:
+        """Keep ``mode`` for this conversation and say what it does."""
+        self.agent.set_permission_mode(self.context, mode)
+        self._refresh_usage()
+        line = Text("mode: ", style=DIM)
+        line.append(mode.value, style=self._mode_style(mode))
+        line.append(f" · {self._mode_note(mode)}", style=DIM)
+        await self._mount(NoteLine(line), on_rail=False)
+
+    async def action_cycle_mode(self) -> None:
+        """shift+tab: the next mode, around."""
+        modes = list(PermissionMode)
+        await self._set_mode(modes[(modes.index(self._mode()) + 1) % len(modes)])
+
+    async def _mode_command(self, name: str) -> None:
+        """``/mode``: pick one from the list; ``/mode name``: that one."""
+        # 1. Without a name, the list to pick from; while a turn runs, how to pick.
+        if not name:
+            if self._busy:
+                await self._write_system("A turn is running: change the mode with shift+tab.")
+                return
+            self._mode_picker()
+            return
+        # 2. With one, it is kept for this conversation.
+        try:
+            mode = PermissionMode(name)
+        except ValueError:
+            names = ", ".join(mode.value for mode in PermissionMode)
+            await self._write_system(f"Unknown mode {name} — pick one of: {names}.", style=ERROR)
+            return
+        await self._set_mode(mode)
+
+    @work(exclusive=True, group="agent")
+    async def _mode_picker(self) -> None:
+        """The three modes as a list (same form as /resume); the one in use is said."""
+        modes = list(PermissionMode)
+        question = Question(
+            record_id="mode", text="Permission mode", header="Mode", only_options=True,
+            options=[
+                (mode.value + (" (in use)" if mode is self._mode() else ""), self._mode_note(mode))
+                for mode in modes
+            ],
+            values=[mode.value for mode in modes],
+        )
+        self._stop_watching()  # a task that ends now would close the list
+        self._busy, self._interrupting = True, False
+        try:
+            answers = (await self._ask_form([question])).get("mode", {})
+        except asyncio.CancelledError:
+            # esc cancels the wait; anything else (app exit) must propagate.
+            if not self._interrupting:
+                raise
+            return
+        finally:
+            self._busy, self._interrupting = False, False
+            self._refresh_status()
+        picked = str(answers.get(question.text) or "").strip()
+        if picked:
+            await self._set_mode(PermissionMode(picked))
 
     async def _theme(self, name: str) -> None:
         """``/theme``: the themes there are; ``/theme name``: keep one."""
@@ -778,6 +880,8 @@ class MaxAIApp(App[None]):
             await self._write_system(f"Verbose {'on' if self.verbose else 'off'}.")
         elif command == "/workspace":
             self.action_toggle_sidebar()
+        elif command == "/mode":
+            await self._mode_command(args.strip().lower())
         elif command == "/theme":
             await self._theme(args.strip().lower())
         elif command in ("/exit", "/quit"):
@@ -799,6 +903,7 @@ class MaxAIApp(App[None]):
             ("ctrl+t", "thinking on/off"),
             ("ctrl+o", "verbose runtime events on/off"),
             ("ctrl+b", "workspace"),
+            ("shift+tab", "next permission mode: ask, auto, always-approve"),
             (ToolBlock.SEND_KEY, "send the running command to the background"),
             ("ctrl+l", "clear the screen"),
             ("pgup/pgdn", "scroll the conversation"),

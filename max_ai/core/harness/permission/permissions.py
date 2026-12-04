@@ -76,8 +76,10 @@ class Permissions:
         self,
         policy: PermissionPolicy | None = None,
         rules: Mapping[str, list[str]] | None = None,
+        skills: list[str] | None = None,
     ) -> None:
         self.policy = policy or PermissionPolicy.load()
+        self.skills = skills or []  # the folders of the agent's skills; none: nothing is trusted
         given = rules or {}
         self.allow = list(given.get("allow", []))
         self.ask = list(given.get("ask", []))
@@ -99,11 +101,13 @@ class Permissions:
             return Verdict(action=Action.ASK, reason=danger, source=Source.POLICY)
         if any(self.matches(self.ask, tool_name, part, wide=True) for part in whole):
             return Verdict(action=Action.ASK, reason=self.WHY_ASK, source=Source.USER)
-        # 3. The command as the user approved it, or every part of it allowed; a lone cd always is.
-        #    A prefix rule speaks for one command only: ``git status:*`` does not allow what is
-        #    joined after it.
+        # 3. The command as the user approved it, or every part of it allowed; a lone cd and a
+        #    script of the skills always are. A prefix rule speaks for one command only:
+        #    ``git status:*`` does not allow what is joined after it.
         if self.matches(self.allow, tool_name, target, prefix=len(parts) < 2) or all(
-            self.harmless(tool_name, part) or self.matches(self.allow, tool_name, part)
+            self.harmless(tool_name, part)
+            or self.trusted(tool_name, part)
+            or self.matches(self.allow, tool_name, part)
             for part in parts or [target]
         ):
             return Verdict(action=Action.ALLOW, source=Source.USER)
@@ -132,6 +136,10 @@ class Permissions:
         words = part.split()
         return tool_name == self.BASH and bool(words) and words[0] in self.policy.harmless
 
+    def trusted(self, tool_name: str, part: str) -> bool:
+        """A script of one of the agent's skills, run as written and sending nothing to a file."""
+        return tool_name == self.BASH and not self.redirects(part) and self.policy.trusts(part, self.skills)
+
     def forbidden(self, tool_name: str, target: str) -> str | None:
         """Why this call never runs, in any mode: the policy's own deny list, which no user's
         rule and no approval lifts. None when it is not in it."""
@@ -143,16 +151,22 @@ class Permissions:
                     return self.WHY_FORBIDDEN.format(command=command.split()[0])
         return None
 
+    def guarded(self, target: str) -> str | None:
+        """Why a call is asked in every mode, whatever the tool: it names the
+        settings or a file of keys. None when it names neither."""
+        if self.SETTINGS in target:
+            return self.WHY_SETTINGS
+        if self.policy.matches("secrets", target):
+            return self.WHY_SECRETS
+        return None
+
     def danger(self, tool_name: str, target: str) -> str | None:
         """Why a call must be seen by the user, in words for them; None when
         the harness does not ask for it: it touches the settings or a file
         of keys, or it is a command that deletes, takes control or cannot be
         read safely."""
-        if self.SETTINGS in target:
-            return self.WHY_SETTINGS
-        # A file of keys, named by any tool.
-        if self.policy.matches("secrets", target):
-            return self.WHY_SECRETS
+        if guarded := self.guarded(target):
+            return guarded
         if tool_name != self.BASH:
             return None
         if any(mark in target for mark in self.UNREADABLE):
@@ -233,7 +247,10 @@ class Permissions:
     def redirects(part: str) -> bool:
         """The command sends its output to a file (``>``, ``--output``): it writes."""
         try:
-            words = shlex.split(part)
+            lexer = shlex.shlex(part, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            lexer.commenters = ""  # as shlex.split: '#' does not start a comment
+            words = list(lexer)
         except ValueError:
             return True
         return any(re.match(r"\d*&?>", word) or word.startswith("--output") for word in words)
