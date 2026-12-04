@@ -485,7 +485,7 @@ class MaxAIApp(App[None]):
     # -------- PERMISSION MODE -----------------------------------------------------------
     def _mode(self) -> PermissionMode:
         """The permission mode of the conversation on screen."""
-        return self.agent.permission_mode(self.context.session_id or "")
+        return self.agent.permission_mode(self.context)
 
     @staticmethod
     def _mode_style(mode: PermissionMode) -> str:
@@ -511,7 +511,7 @@ class MaxAIApp(App[None]):
 
     async def _set_mode(self, mode: PermissionMode) -> None:
         """Keep ``mode`` for this conversation and say what it does."""
-        self.agent.set_permission_mode(self.context.session_id or "", mode)
+        self.agent.set_permission_mode(self.context, mode)
         self._refresh_usage()
         line = Text("mode: ", style=DIM)
         line.append(mode.value, style=self._mode_style(mode))

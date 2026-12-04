@@ -122,7 +122,7 @@ class Agent(ComponentBase[AgentSpec]):
         self.output_format = output_format
         self.prompt_layers = list(prompt_layers or ())
         self.sandbox = sandbox
-        self.permission_modes: dict[str, PermissionMode] = {}  # session id -> mode; never saved
+        self.permission_modes: dict[tuple[str, str], PermissionMode] = {}  # (user, session) -> mode; never saved
 
         self._validate()
         self._build()
@@ -408,7 +408,7 @@ class Agent(ComponentBase[AgentSpec]):
             # 1. Where the tools run, which tools there are and who watches them.
             box = await self._sandbox(ctx)
             registry = await self._registry()
-            dispatcher = await self._dispatcher(registry, box, ctx.session_id or "")
+            dispatcher = await self._dispatcher(registry, box, ctx)
             # The model that writes the summaries also keeps the memory at compaction.
             keeper = getattr(self.reasoning.compaction, "client", None)
             loop_hook = HarnessLoopHook(
@@ -527,27 +527,29 @@ class Agent(ComponentBase[AgentSpec]):
         Harness.deferred_rules(registry)
         return registry
 
-    def set_permission_mode(self, session_id: str, mode: PermissionMode) -> None:
-        """The mode of one conversation, until the process ends. Only a host calls this."""
-        self.permission_modes[session_id] = mode
+    def set_permission_mode(self, ctx: RunContext, mode: PermissionMode) -> None:
+        """The mode of one user's conversation, until the process ends. Only a host calls this."""
+        self.permission_modes[ctx.user_id, ctx.session_id or ctx.run_id] = mode
 
-    def permission_mode(self, session_id: str) -> PermissionMode:
-        """The mode of one conversation; the one of the settings when none was set."""
-        return self.permission_modes.get(session_id, setting.harness_permission_mode)
+    def permission_mode(self, ctx: RunContext) -> PermissionMode:
+        """The mode of one user's conversation; the one of the settings when none was set."""
+        key = (ctx.user_id, ctx.session_id or ctx.run_id)
+        return self.permission_modes.get(key, setting.harness_permission_mode)
 
     async def _dispatcher(
-        self, registry: ToolRegistry, box: SandboxCore | None, session_id: str
+        self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
-        rules = (
-            Permissions(rules=await box.permissions(), skills=str(box.layout.skills))
-            if box is not None
-            else None
-        )
+        # A script of the skills is trusted only where the model cannot write it:
+        # a sandbox that isolates (Docker, E2B).
+        rules = None
+        if box is not None:
+            skills = str(box.layout.skills) if box.isolated else ""
+            rules = Permissions(rules=await box.permissions(), skills=skills)
         hook = HarnessToolHook(
             agent=self.name,
             permissions=rules,
-            mode=self.permission_mode(session_id),
+            mode=self.permission_mode(ctx),
             isolated=box is not None and box.isolated,
         )
         # Only the skills this agent was given can be read, whatever is in the folder.

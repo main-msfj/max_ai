@@ -26,7 +26,7 @@ async def test_shift_tab_goes_through_the_modes_and_the_line_below_shows_the_one
         app = MaxAIApp(agent)
         async with app.run_test() as pilot:
             await pilot.pause(0.2)
-            session = app.context.session_id or ""
+            session = app.context
             assert agent.permission_mode(session) is ASK and " · ask · " in usage(app)
             # Each press is the next one, around; the agent is told at once.
             for mode in (AUTO, ALWAYS, ASK):
@@ -42,7 +42,7 @@ async def test_the_mode_can_be_picked_by_name_and_a_wrong_name_changes_nothing(t
         app = MaxAIApp(agent)
         async with app.run_test() as pilot:
             await pilot.pause(0.2)
-            session = app.context.session_id or ""
+            session = app.context
             await say(app, pilot, "/mode always-approve")
             assert agent.permission_mode(session) is ALWAYS
             # On the user's own machine, what is dangerous is still asked: it is said.
@@ -68,11 +68,11 @@ async def test_a_new_conversation_starts_in_the_mode_of_the_settings(tmp_path):
         async with app.run_test() as pilot:
             await pilot.pause(0.2)
             await say(app, pilot, "/mode always-approve")
-            first = app.context.session_id or ""
+            first = app.context
             await say(app, pilot, "/new")
-            second = app.context.session_id or ""
+            second = app.context
             # The mode stays with the conversation it was picked in.
-            assert second != first and agent.permission_mode(second) is ASK
+            assert second.session_id != first.session_id and agent.permission_mode(second) is ASK
             assert " · ask · " in usage(app)
 
 
@@ -81,7 +81,7 @@ async def test_the_mode_is_picked_from_a_list_with_the_arrows(tmp_path):
         app = MaxAIApp(agent)
         async with app.run_test() as pilot:
             await pilot.pause(0.2)
-            session = app.context.session_id or ""
+            session = app.context
             app.query_one("#prompt").text = "/mode"
             await pilot.press("enter")
             await pilot.pause(0.3)

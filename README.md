@@ -320,9 +320,10 @@ tools; for bash the exact command, `bash(pytest -q)`, or a word prefix,
 command needs every part allowed, and a prefix rule speaks for one command
 only: `git status:*` does not allow `git status && npm publish`. A script of
 the agent's own skills runs without asking in every mode (the `trusted` list:
-`python3 <skills folder>/…/script.py`), unless your `deny` or `ask` names it;
-with a wrapper before it, `..` in the path or output sent to a file it is a
-command like any other. Before any rule, the harness has its own deny list, which
+`python3 <skills folder>/…/script.py`), unless your `deny` or `ask` names it,
+and only in a sandbox that isolates (Docker, E2B): there the model cannot write
+that folder. In `LocalSandbox` it is asked like any command, and so is one with
+a wrapper before it, `..` in the path or output sent to a file. Before any rule, the harness has its own deny list, which
 no rule and no approval lifts: becoming root (`sudo`, `su`, `doas`), stopping
 or emptying the machine (`shutdown`, `mkfs`, `dd of=/dev/…`), and deleting or
 opening up everything (`rm` or `chmod -R` on `/`, the home, or one of the
@@ -337,10 +338,11 @@ protection is a sandbox where that file does not exist. Without a matching rule,
 
 **Modes** (`hook/tools.py`): the rules say what a call is; the mode says what
 happens with it. A conversation starts in `HARNESS_PERMISSION_MODE` (`ask`), and
-a host changes it with `agent.set_permission_mode(session_id, mode)`. The mode
-lives in the agent's memory, one per conversation: it is never saved with the
-conversation, so it cannot be changed by editing stored data, and a restart goes
-back to the default. The model has no way to change it.
+a host changes it with `agent.set_permission_mode(ctx, mode)`. The mode
+lives in the agent's memory, one per user and conversation: it is never saved
+with the conversation, so it cannot be changed by editing stored data, and a
+restart goes back to the default. The model has no way to change it. A change
+counts from the next turn: a turn that is running, and a background task, go on.
 
 | Mode | Denied | Dangerous | Your `ask` | Your `allow` | No rule, the tool would ask |
 |---|---|---|---|---|---|

@@ -103,19 +103,47 @@ def test_only_a_sandbox_that_isolates_says_so():
     assert DockerSandbox.isolated and not LocalSandbox.isolated
 
 
-async def test_the_agent_keeps_a_mode_for_each_conversation_and_gives_it_to_the_hook(tmp_path):
+async def test_the_agent_keeps_a_mode_for_each_users_conversation_and_gives_it_to_the_hook(tmp_path):
     from max_ai.agents import Agent
     from tests.middleware.fakes import FakeClient
 
     agent = Agent("a", "d", "i", FakeClient(), sandbox=LocalSandbox(str(tmp_path)))
-    agent.set_permission_mode("ana", ALWAYS)
-    # One conversation's mode is not another's, and it is not part of what is stored.
-    assert agent.permission_mode("ana") is ALWAYS and agent.permission_mode("luis") is ASK
+    ana = RunContext(user_id="ana", session_id="s1")
+    luis = RunContext(user_id="luis", session_id="s1")  # the same session id, another user
+    agent.set_permission_mode(ana, ALWAYS)
+    # One user's mode is not another's, and it is not part of what is stored.
+    assert agent.permission_mode(ana) is ALWAYS and agent.permission_mode(luis) is ASK
     assert "always-approve" not in agent.to_json(full=True)
-    box = await agent._sandbox(RunContext(user_id="u"))
-    for session, mode in (("ana", ALWAYS), ("luis", ASK)):
-        hook = (await agent._dispatcher(await agent._registry(), box, session)).hook
+    for ctx, mode in ((ana, ALWAYS), (luis, ASK)):
+        box = await agent._sandbox(ctx)
+        hook = (await agent._dispatcher(await agent._registry(), box, ctx)).hook
         assert isinstance(hook, HarnessToolHook)
         assert hook.mode is mode and hook.isolated is False  # a local sandbox does not isolate
-        assert hook.permissions.skills == str(box.layout.skills)  # what a trusted script is checked against
+        assert hook.permissions.skills == ""  # so none of its scripts is trusted
+    await agent.close()
+
+
+def test_two_conversations_without_a_session_do_not_share_a_mode():
+    from max_ai.agents import Agent
+    from tests.middleware.fakes import FakeClient
+
+    agent = Agent("a", "d", "i", FakeClient())
+    first, second = RunContext(user_id="ana"), RunContext(user_id="ana")
+    agent.set_permission_mode(first, ALWAYS)
+    assert agent.permission_mode(first) is ALWAYS and agent.permission_mode(second) is ASK
+
+
+async def test_a_sandbox_that_isolates_trusts_the_scripts_of_its_skills(tmp_path):
+    from max_ai.agents import Agent
+    from tests.middleware.fakes import FakeClient
+
+    class Isolated(LocalSandbox):
+        isolated = True  # stands for Docker or E2B: only the flag is looked at
+
+    agent = Agent("a", "d", "i", FakeClient(), sandbox=Isolated(str(tmp_path)))
+    ctx = RunContext(user_id="ana", session_id="s1")
+    box = await agent._sandbox(ctx)
+    hook = (await agent._dispatcher(await agent._registry(), box, ctx)).hook
+    assert isinstance(hook, HarnessToolHook)
+    assert box is not None and hook.permissions.skills == str(box.layout.skills)
     await agent.close()
