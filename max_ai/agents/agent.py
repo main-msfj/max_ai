@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel
 
+from ..background.task import BackgroundTask, BackgroundType
 from ..base.clients import CoreLLMClient
 from ..base.component import ComponentBase
 from ..base.knowledge import CoreKnowledgeRegistry
@@ -248,54 +249,41 @@ class Agent(ComponentBase[AgentSpec]):
         async for event in self._events(task, ctx, state or LoopState(), stream):
             yield event
 
-    async def watch_tasks(
-        self,
-        ctx: RunContext,
-        *,
-        state: LoopState | None = None,
-        stream: bool = False,
-    ) -> AsyncGenerator[CoreEvent]:
-        """Wait until a background task ``ctx`` expects has ended, then run
-        the turn that tells the model and give out what happens, as
-        ``run_stream_events`` does. Nothing comes out when no task is
-        expected any more, or the agent is closed."""
-        while ctx.tasks and not self._closed:
-            # 1. None has ended yet: look again in a while.
-            if not await self._tasks_ended(ctx):
-                await asyncio.sleep(setting.harness_task_watch_seconds)
-                continue
-            # 2. One ended: a turn tells the model, unless another turn did meanwhile.
-            told = False
-            events = self._events(
-                None, ctx, state or LoopState(), stream, only_if=lambda: self._tasks_ended(ctx)
-            )
-            async for event in events:
-                told = True
-                yield event
-            if told:
-                return
+    async def background(self, ctx: RunContext) -> list[BackgroundTask]:
+        """How each background task ``ctx`` expects is now: bash's and the MCP
+        servers'. It only looks: the turn is the one that tells the model."""
+        found: list[BackgroundTask] = []
+        if self._closed:
+            return found
+        # 1. Bash's, in the user's sandbox: one that is not there was lost.
+        box = await self._sandbox(ctx) if ctx.tasks and ctx.session_id else None
+        if box is not None and ctx.session_id:
+            known = {task.id: task.state for task in await box.tasks(ctx.session_id, lines=0)}
+            found += [
+                BackgroundTask(BackgroundType.BASH, task_id, known.get(task_id, TaskStatus.LOST), command)
+                for task_id, command in ctx.tasks.items()
+            ]
+        # 2. The MCP servers': the ones that ended, kept for the turn; the rest still run.
+        if ctx.mcp_tasks:
+            ended = {task.task_id: result for task, result in await self._mcp.collect_tasks(ctx, keep=True)}
+            for task_id, kept in ctx.mcp_tasks.items():
+                state = TaskStatus.RUNNING
+                if task_id in ended:
+                    state = TaskStatus.LOST if ended[task_id] is None else TaskStatus.DONE
+                found.append(BackgroundTask(BackgroundType.MCP, task_id, state, str(kept["tool_name"])))
+        return found
 
-    async def _tasks_ended(self, ctx: RunContext) -> bool:
-        """Whether a background task ``ctx`` still expects has ended. It
-        only looks: the turn is the one that tells the model."""
-        # 1. Nothing to tell, or someone must answer first: not now.
-        waits = any(
-            record.is_pending_approval or record.is_awaiting_input
-            for record in ctx.tool_state.records.values()
-        )
-        if not ctx.tasks or not ctx.session_id or waits:
-            return False
-        # 2. One that no longer runs, or that is gone, has ended.
-        try:
-            box = await self._sandbox(ctx)
-            if box is None:
-                return False
-            found = await box.tasks(ctx.session_id, lines=0)
-        except Exception:  # noqa: BLE001 — a look that fails is tried again
-            logger.warning("The background tasks could not be read", exc_info=True)
-            return False
-        running = {task.id for task in found if task.state is TaskStatus.RUNNING}
-        return any(task_id not in running for task_id in ctx.tasks)
+    async def tell_background(
+        self, ctx: RunContext, *, state: LoopState | None = None, stream: bool = False
+    ) -> AsyncGenerator[CoreEvent]:
+        """The turn that tells the model the background tasks that ended; no
+        turn when another one told them meanwhile."""
+        events = self._events(None, ctx, state or LoopState(), stream, only_if=lambda: self._ended(ctx))
+        async for event in events:
+            yield event
+
+    async def _ended(self, ctx: RunContext) -> bool:
+        return any(task.state is not TaskStatus.RUNNING for task in await self.background(ctx))
 
     async def _events(
         self,

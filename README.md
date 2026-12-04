@@ -548,10 +548,23 @@ depends on the agent's process staying alive. Its record is the folder
   the conversation still expects and adds one `[harness]` message for each
   that ended, with how it ended and its last lines. On the first model call
   of a turn it also says which ones are still running.
-- **While the agent sits idle:** `agent.watch_tasks(ctx)` waits until a task
-  the conversation expects has ended, then runs the turn that tells the
-  model and gives out its events, as `run_stream_events` does. The CLI
-  calls it whenever nothing runs; the web UI does not yet.
+- **While nobody writes:** a host (a CLI, a web page, an API) watches with
+  `BackgroundWatcher`. It looks at bash's tasks and the MCP servers' after
+  5 s, 10 s, 20 s... (`HARNESS_TASK_WATCH_SECONDS`, doubling, never past
+  `HARNESS_TASK_SECONDS`, so a sandbox that sleeps is not woken) and gives
+  out a `BackgroundTask` (`type`, `id`, `state`, `name`) for each one that
+  ended, once. After the last look it gives out the ones still running and
+  stops until the next turn. `agent.tell_background(ctx)` runs the turn that
+  tells the model. The CLI does this; the web UI does not yet.
+
+  ```python
+  from max_ai.background import BackgroundWatcher
+
+  async for task in BackgroundWatcher(agent).watch(ctx):
+      if task.state is not TaskStatus.RUNNING:
+          async for event in agent.tell_background(ctx):
+              ...
+  ```
 - **Limits:** `HARNESS_TASK_MAX` tasks at once per session; the output keeps
   its beginning and its end up to `HARNESS_TASK_OUTPUT_CHARS`; the last ten
   tasks that ended are kept, older ones are removed when a new one starts.
@@ -681,7 +694,7 @@ ones the code uses today:
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
 | `HARNESS_TASK_SECONDS` | 600 | how long a sandbox stays on for a background task: then the task is stopped, or sleeps where the sandbox keeps its processes |
-| `HARNESS_TASK_WATCH_SECONDS` | 3 | how often an idle agent looks whether a background task ended |
+| `HARNESS_TASK_WATCH_SECONDS` | 5 | the first wait before a host looks at the background tasks; each next wait is twice as long, inside `HARNESS_TASK_SECONDS` |
 | `HARNESS_TASK_MAX` | 3 | background tasks one session may have running at once |
 | `HARNESS_TASK_OUTPUT_CHARS` | 100000 | most that is kept of what a background task prints |
 | `HARNESS_RETRY_ATTEMPTS` | 3 | tries per model call |

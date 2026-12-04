@@ -25,6 +25,7 @@ from textual.widget import Widget
 from textual.widgets import Button, OptionList, Static, TextArea
 
 from ..agents.agent import Agent
+from ..background import BackgroundType, BackgroundWatcher
 from ..base.loop import LoopState
 from ..base.sandbox import SandboxCore, TaskStatus
 from ..base.session_store import CoreSessionStore
@@ -161,6 +162,8 @@ class MaxAIApp(App[None]):
     """A coding-agent TUI: block transcript, live status, fold-able details."""
 
     TITLE = "MaxAI"
+    HELD = "Task {id} ({name}) is still running. You will be told how it went when you come back."
+    HELD_ASLEEP = " It sleeps with the sandbox and goes on then."
     RULE_WIDTH = 60  # a rule longer than this is not repeated in the "always" option
     CSS = f"""
     Screen {{ background: {BACKGROUND}; }}
@@ -233,6 +236,7 @@ class MaxAIApp(App[None]):
         self._interrupting = False  # esc asked to stop: a cancel that is ours
         # The wait for a background task to end while nothing runs.
         self._watch: asyncio.Task[None] | None = None
+        self._watched = False  # the last look is done: nobody asks again until a turn
         self._agent_name = agent.name
         self._form: QuestionForm | None = None
         self._todo_call_ids: set[str] = set()
@@ -381,7 +385,8 @@ class MaxAIApp(App[None]):
         if len(self.context.tasks) != self._tasks_shown:
             self._refresh_usage()
         # Idle with background tasks: the one that ends starts its own turn.
-        if not self._busy and self.context.tasks and self._watch is None:
+        waiting = self.context.tasks or self.context.mcp_tasks
+        if not self._busy and waiting and self._watch is None and not self._watched:
             self._watch = asyncio.ensure_future(self._watch_tasks(self.context))
 
     def _static(self, selector: str) -> Static | None:
@@ -709,26 +714,37 @@ class MaxAIApp(App[None]):
             watch.cancel()
 
     async def _watch_tasks(self, ctx: RunContext) -> None:
-        """Nothing runs and ``ctx`` expects background tasks: when one ends,
-        the turn that tells the model starts by itself."""
-        # 1. Wait here, idle, for the first event of that turn.
-        state = LoopState()
-        events = self.agent.watch_tasks(ctx, state=state, stream=True)
+        """Nothing runs and ``ctx`` expects background tasks: one that ends
+        starts the turn that tells the model; the rest are said at the last look."""
         try:
-            first = await anext(events, None)
+            async for task in BackgroundWatcher(self.agent).watch(ctx):
+                # 1. Still running at the last look: said, and nobody asks again.
+                if task.state is TaskStatus.RUNNING:
+                    sandbox = self.agent.sandbox
+                    asleep = task.type is BackgroundType.BASH and sandbox is not None and sandbox.snapshot
+                    text = self.HELD.format(id=task.id, name=task.name)
+                    await self._write_system(text + (self.HELD_ASLEEP if asleep else ""))
+                    continue
+                # 2. One ended: its turn starts, unless another turn told it meanwhile.
+                state = LoopState()
+                events = self.agent.tell_background(ctx, state=state, stream=True)
+                first = await anext(events, None)
+                if first is None:
+                    continue
+                # 3. A turn began: from here it is drawn as any other, and this wait is over.
+                self._watch = None
+                self._begin_busy()
+                self._run_turn(None, begun=(first, events, state))
+                return
         except Exception:  # noqa: BLE001 — a failed watch must not kill the UI
-            first = None
-        # 2. It is over, or it began: either way this wait is done.
-        self._watch = None
-        if first is None:
-            return
-        # 3. A turn began: from here it is drawn as any other.
-        self._begin_busy()
-        self._run_turn(None, begun=(first, events, state))
+            pass
+        # 4. Until the next turn nobody looks again: the sandbox may sleep.
+        self._watch, self._watched = None, True
 
     def _begin_busy(self) -> None:
         # A turn starts: whoever waited for a background task waits no more.
         self._stop_watching()
+        self._watched = False
         self._busy = True
         self._turn_started_at = time.monotonic()
         self._retry = None

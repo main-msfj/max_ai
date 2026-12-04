@@ -1,0 +1,66 @@
+"""The watch a host keeps over the background tasks of a conversation."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import typing as t
+from collections.abc import AsyncGenerator
+
+from ..base.sandbox import TaskStatus
+from ..config import setting
+from ..types.run_context import RunContext
+from .task import BackgroundTask, BackgroundType
+
+if t.TYPE_CHECKING:
+    from ..agents.agent import Agent
+
+logger = logging.getLogger(__name__)
+
+
+class BackgroundWatcher:
+    """While nobody writes, looks at the background tasks a conversation
+    expects and gives out each one that ended, once."""
+
+    def __init__(self, agent: Agent) -> None:
+        self.agent = agent
+
+    async def watch(self, ctx: RunContext) -> AsyncGenerator[BackgroundTask]:
+        told: set[tuple[BackgroundType, str]] = set()
+        tasks: list[BackgroundTask] = []
+        # 1. One look after each wait: 5 s, 10 s, 20 s... inside the task time.
+        for wait in self.waits():
+            if not ctx.tasks and not ctx.mcp_tasks:
+                return
+            await asyncio.sleep(wait)
+            tasks = await self.look(ctx)
+            # 2. Each one that no longer runs is given out once.
+            for task in tasks:
+                if task.state is not TaskStatus.RUNNING and (task.type, task.id) not in told:
+                    told.add((task.type, task.id))
+                    yield task
+        # 3. The last look is done: the ones still running are said, and nobody asks again.
+        for task in tasks:
+            if task.state is TaskStatus.RUNNING:
+                yield task
+
+    @staticmethod
+    def waits() -> list[float]:
+        """Each wait twice the one before, while their sum stays under the task time."""
+        waits: list[float] = []
+        wait, total = setting.harness_task_watch_seconds, 0.0
+        while total + wait < setting.harness_task_seconds:
+            waits.append(wait)
+            total, wait = total + wait, wait * 2
+        return waits
+
+    async def look(self, ctx: RunContext) -> list[BackgroundTask]:
+        """How the tasks are now; nothing when a call waits for the user, or the look fails."""
+        records = ctx.tool_state.records.values()
+        if any(record.is_pending_approval or record.is_awaiting_input for record in records):
+            return []
+        try:
+            return await self.agent.background(ctx)
+        except Exception:  # noqa: BLE001 — a look that fails is tried at the next wait
+            logger.warning("The background tasks could not be read", exc_info=True)
+            return []

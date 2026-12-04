@@ -94,6 +94,8 @@ async def test_collecting_returns_what_ended_and_keeps_what_still_runs(monkeypat
         "expired": kept("expired", expires_at=time.time() - 1),
     }
     try:
+        # A look that keeps them finds the same ones and forgets none.
+        assert len(await made.collect_tasks(ctx, keep=True)) == 4 and len(ctx.mcp_tasks) == 5
         ended = {task.task_id: result for task, result in await made.collect_tasks(ctx)}
     finally:
         await made.disconnect_all()

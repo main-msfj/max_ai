@@ -327,10 +327,11 @@ class MCPClientManager:
             call.cancel()
 
     async def collect_tasks(
-        self, ctx: RunContext
+        self, ctx: RunContext, keep: bool = False
     ) -> list[tuple[MCPTask, CallToolResult | None]]:
         """Ask the servers about the tasks of ``ctx``; return and forget the ones
-        that ended. None as the result: the server no longer has it."""
+        that ended. None as the result: the server no longer has it.
+        ``keep``: only look, the tasks stay in ``ctx``."""
         ended: list[tuple[MCPTask, CallToolResult | None]] = []
         for task_id, kept in list(ctx.mcp_tasks.items()):
             task = MCPTask.model_validate(kept)
@@ -348,7 +349,8 @@ class MCPClientManager:
                 if state is not None and state.status == "working":
                     continue
                 result = TasksExtension.finished(state) if state is not None else None
-            del ctx.mcp_tasks[task_id]
+            if not keep:
+                del ctx.mcp_tasks[task_id]
             ended.append((task, result))
         return ended
 

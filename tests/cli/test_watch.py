@@ -55,3 +55,22 @@ async def test_writing_while_it_waits_runs_one_turn_not_two(tmp_path, monkeypatc
             await pilot.pause(0.4)
             assert app._watch is not None and not app._busy
             assert len(list(app.query(AssistantBlock))) == 1
+
+
+async def test_after_the_last_look_the_task_is_said_and_nobody_asks_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(setting, "harness_task_watch_seconds", 0.05)
+    monkeypatch.setattr(setting, "harness_task_seconds", 0.3)
+    (tmp_path / "work").mkdir()
+    async with make_agent(tmp_path) as agent:
+        app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
+        async with app.run_test() as pilot:
+            await start(app, "sleep 30")
+            for _ in range(100):
+                await pilot.pause(0.05)
+                if app._watched:
+                    break
+            lines = [str(line.render()) for line in app.query(NoteLine)]
+            assert any("Task 1 (sleep 30) is still running." in line for line in lines)
+            # The task is still expected, and no new watch starts.
+            await pilot.pause(0.5)
+            assert app.context.tasks and app._watch is None and not app._busy

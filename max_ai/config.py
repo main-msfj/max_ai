@@ -92,10 +92,13 @@ class Settings(BaseSettings):
         description="Tries in total for one model call: the first one plus its retries.",
     )
     harness_task_watch_seconds: float = Field(
-        default=3,
+        default=5,
         gt=0,
         validation_alias="HARNESS_TASK_WATCH_SECONDS",
-        description="How often an idle agent looks whether a background task ended.",
+        description=(
+            "The first wait before a host looks at the background tasks; each next "
+            "wait is twice as long, inside HARNESS_TASK_SECONDS."
+        ),
     )
     harness_sandbox_seconds: float = Field(
         default=600,
