@@ -25,7 +25,7 @@ from textual.widget import Widget
 from textual.widgets import Button, OptionList, Static, TextArea
 
 from ..agents.agent import Agent
-from ..background import BackgroundType, BackgroundWatcher
+from ..background import BackgroundTask, BackgroundType, BackgroundWatcher
 from ..base.loop import LoopState
 from ..base.sandbox import SandboxCore, TaskStatus
 from ..base.session_store import CoreSessionStore
@@ -107,7 +107,7 @@ COMMANDS = {
     "/skills": "list the agent's skills",
     "/tools": "list the tools the agent can call",
     "/mcp": "list the MCP servers with their tools",
-    "/tasks": "list the commands running in the background",
+    "/tasks": "list the tasks running in the background, and stop one",
     "/resume": "pick a saved conversation and continue it",
     "/new": "start a new conversation (the current one stays saved)",
     "/session": "show this conversation's id and how to resume it",
@@ -164,6 +164,7 @@ class MaxAIApp(App[None]):
     TITLE = "MaxAI"
     HELD = "Task {id} ({name}) is still running. You will be told how it went when you come back."
     HELD_ASLEEP = " It sleeps with the sandbox and goes on then."
+    STOPPED = "Task {id} stopped. The agent reads it with your next message."
     RULE_WIDTH = 60  # a rule longer than this is not repeated in the "always" option
     CSS = f"""
     Screen {{ background: {BACKGROUND}; }}
@@ -237,6 +238,7 @@ class MaxAIApp(App[None]):
         # The wait for a background task to end while nothing runs.
         self._watch: asyncio.Task[None] | None = None
         self._watched = False  # the last look is done: nobody asks again until a turn
+        self._stopped: set[tuple[BackgroundType, str]] = set()  # stopped from /tasks, not told to the model yet
         self._agent_name = agent.name
         self._form: QuestionForm | None = None
         self._todo_call_ids: set[str] = set()
@@ -382,7 +384,7 @@ class MaxAIApp(App[None]):
             block.tick()
         self._refresh_status()
         # A background task started or ended: the count below follows.
-        if len(self.context.tasks) != self._tasks_shown:
+        if self._tasks_running() != self._tasks_shown:
             self._refresh_usage()
         # Idle with background tasks: the one that ends starts its own turn.
         waiting = self.context.tasks or self.context.mcp_tasks
@@ -463,7 +465,7 @@ class MaxAIApp(App[None]):
         line.append(" · ctx ", style=DIM)
         line.append_text(context_bar(used, window))
         # 3. The commands left running in the background, when there are some.
-        self._tasks_shown = len(self.context.tasks)
+        self._tasks_shown = self._tasks_running()
         if self._tasks_shown:
             plural = "s" if self._tasks_shown > 1 else ""
             line.append(" · ", style=DIM)
@@ -471,6 +473,15 @@ class MaxAIApp(App[None]):
         usage = self._static("#usage")
         if usage is not None:
             usage.update(line)
+
+    def _tasks_running(self) -> int:
+        """The background tasks still expected, without the ones stopped from /tasks."""
+        # Told to the model by now: forgotten.
+        expected = {(BackgroundType.BASH, key) for key in self.context.tasks}
+        expected |= {(BackgroundType.MCP, key) for key in self.context.mcp_tasks}
+        self._stopped &= expected
+        stopped = sum(1 for kind, _ in self._stopped if kind is BackgroundType.BASH)
+        return len(self.context.tasks) - stopped
 
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:
@@ -558,21 +569,26 @@ class MaxAIApp(App[None]):
             ],
             values=[mode.value for mode in modes],
         )
+        picked = await self._pick(question)
+        if picked:
+            await self._set_mode(PermissionMode(picked))
+
+    async def _pick(self, question: Question) -> str:
+        """One list to pick from; what was picked, or nothing when esc left it."""
         self._stop_watching()  # a task that ends now would close the list
+        self._info().hide()  # a panel left open would take the first esc
         self._busy, self._interrupting = True, False
         try:
-            answers = (await self._ask_form([question])).get("mode", {})
+            answers = (await self._ask_form([question])).get(question.record_id, {})
         except asyncio.CancelledError:
             # esc cancels the wait; anything else (app exit) must propagate.
             if not self._interrupting:
                 raise
-            return
+            return ""
         finally:
             self._busy, self._interrupting = False, False
             self._refresh_status()
-        picked = str(answers.get(question.text) or "").strip()
-        if picked:
-            await self._set_mode(PermissionMode(picked))
+        return str(answers.get(question.text) or "").strip()
 
     async def _theme(self, name: str) -> None:
         """``/theme``: the themes there are; ``/theme name``: keep one."""
@@ -725,20 +741,23 @@ class MaxAIApp(App[None]):
                     text = self.HELD.format(id=task.id, name=task.name)
                     await self._write_system(text + (self.HELD_ASLEEP if asleep else ""))
                     continue
-                # 2. One ended: its turn starts, unless another turn told it meanwhile.
+                # 2. Stopped from /tasks: no turn for it, the next message tells the model.
+                if (task.type, task.id) in self._stopped:
+                    continue
+                # 3. One ended: its turn starts, unless another turn told it meanwhile.
                 state = LoopState()
                 events = self.agent.tell_background(ctx, state=state, stream=True)
                 first = await anext(events, None)
                 if first is None:
                     continue
-                # 3. A turn began: from here it is drawn as any other, and this wait is over.
+                # 4. A turn began: from here it is drawn as any other, and this wait is over.
                 self._watch = None
                 self._begin_busy()
                 self._run_turn(None, begun=(first, events, state))
                 return
         except Exception:  # noqa: BLE001 — a failed watch must not kill the UI
             pass
-        # 4. Until the next turn nobody looks again: the sandbox may sleep.
+        # 5. Until the next turn nobody looks again: the sandbox may sleep.
         self._watch, self._watched = None, True
 
     def _begin_busy(self) -> None:
@@ -972,8 +991,21 @@ class MaxAIApp(App[None]):
         self._show("MCP servers", body)
 
     async def _show_tasks(self) -> None:
-        """The background tasks of this conversation, as the sandbox has them."""
-        # 1. They live in the sandbox: without one there is none.
+        """The background tasks of this conversation: a list to stop one
+        while some run, else the ones of bash as the sandbox has them."""
+        # 1. Some still run, of bash or on an MCP server: a list to stop one from here.
+        try:
+            found = await self.agent.background(self.context)
+        except Exception:  # noqa: BLE001 — the list must not kill the UI
+            found = []
+        running = [
+            task for task in found
+            if task.state is TaskStatus.RUNNING and (task.type, task.id) not in self._stopped
+        ]
+        if running:
+            self._stop_task(running)
+            return
+        # 2. The rest live in the sandbox: without one there is none.
         box, sid = self._box(), self.context.session_id
         if box is None or not sid:
             self._show("Background tasks", Text("This agent runs no commands.", style=MUTED))
@@ -986,7 +1018,7 @@ class MaxAIApp(App[None]):
         if not tasks:
             self._show("Background tasks", Text("None in this conversation.", style=MUTED))
             return
-        # 2. One line each: its number, how it is, when it started, its command.
+        # 3. One line each: its number, how it is, when it started, its command.
         body = Text()
         for task in tasks:
             running = task.state is TaskStatus.RUNNING
@@ -995,8 +1027,30 @@ class MaxAIApp(App[None]):
             body.append(f"{said:<12}", style=TEXT if running else MUTED)
             body.append(f"{self._ago(time.time() - task.started):<10}", style=DIM)
             body.append(f"{self._first_line(task.command)}\n", style=TEXT if running else MUTED)
-        body.append("\nThe agent is told when one ends. Ask it to show one or to stop it.", style=DIM)
+        body.append("\nThe agent is told when one ends. While one runs, /tasks stops it.", style=DIM)
         self._show("Background tasks", body)
+
+    @work(exclusive=True, group="agent")
+    async def _stop_task(self, running: list[BackgroundTask]) -> None:
+        """The tasks still running as a list (same form as /mode): the one picked is stopped."""
+        question = Question(
+            record_id="tasks", text="Stop a background task (esc leaves them running)",
+            header="Tasks", only_options=True,
+            options=[(f"{task.type.value} {task.id}", self._first_line(task.name)) for task in running],
+            values=[str(index) for index in range(len(running))],
+        )
+        picked = await self._pick(question)
+        if not picked:
+            return
+        # Stopped with no turn: the harness tells the model with the next message.
+        task = running[int(picked)]
+        try:
+            await self.agent.stop_background(self.context, task)
+        except Exception as error:  # noqa: BLE001 — a failed stop must not kill the UI
+            await self._write_system(f"Task {task.id} could not be stopped: {error}", style=ERROR)
+            return
+        self._stopped.add((task.type, task.id))
+        await self._write_system(self.STOPPED.format(id=task.id), style=SUCCESS)
 
     @staticmethod
     def _ago(seconds: float) -> str:
@@ -1456,6 +1510,7 @@ class MaxAIApp(App[None]):
         """Show ``ctx`` as the current conversation: clear and redraw it."""
         self._stop_watching()
         self.context = ctx
+        self._stopped.clear()
         await self._transcript().remove_children()
         self._rail = self._summary = None
         self._tools.clear()

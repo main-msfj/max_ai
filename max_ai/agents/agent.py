@@ -273,6 +273,18 @@ class Agent(ComponentBase[AgentSpec]):
                 found.append(BackgroundTask(BackgroundType.MCP, task_id, state, str(kept["tool_name"])))
         return found
 
+    async def stop_background(self, ctx: RunContext, task: BackgroundTask) -> None:
+        """Stop one background task of ``ctx`` for the host. It stays expected:
+        the next turn tells the model it was stopped."""
+        # 1. On an MCP server: the server is asked to cancel it.
+        if task.type is BackgroundType.MCP:
+            await self._mcp.cancel_task(ctx, task.id)
+            return
+        # 2. In the sandbox: the command and all it started.
+        box = await self._sandbox(ctx)
+        if box is not None and ctx.session_id:
+            await box.stop_task(ctx.session_id, task.id)
+
     async def tell_background(
         self, ctx: RunContext, *, state: LoopState | None = None, stream: bool = False
     ) -> AsyncGenerator[CoreEvent]:

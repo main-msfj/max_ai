@@ -59,12 +59,13 @@ async def test_writing_while_it_waits_runs_one_turn_not_two(tmp_path, monkeypatc
 
 async def test_after_the_last_look_the_task_is_said_and_nobody_asks_again(tmp_path, monkeypatch):
     monkeypatch.setattr(setting, "harness_task_watch_seconds", 0.05)
-    monkeypatch.setattr(setting, "harness_task_seconds", 0.3)
     (tmp_path / "work").mkdir()
     async with make_agent(tmp_path) as agent:
         app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
         async with app.run_test() as pilot:
             await start(app, "sleep 30")
+            # Only the watch is short: the task keeps its own, long, time.
+            monkeypatch.setattr(setting, "harness_task_seconds", 0.3)
             for _ in range(100):
                 await pilot.pause(0.05)
                 if app._watched:
@@ -74,3 +75,34 @@ async def test_after_the_last_look_the_task_is_said_and_nobody_asks_again(tmp_pa
             # The task is still expected, and no new watch starts.
             await pilot.pause(0.5)
             assert app.context.tasks and app._watch is None and not app._busy
+
+
+async def test_tasks_stops_the_one_picked_and_no_turn_starts_for_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(setting, "harness_task_watch_seconds", 0.05)
+    (tmp_path / "work").mkdir()
+    async with make_agent(tmp_path) as agent:
+        app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
+        async with app.run_test() as pilot:
+            await start(app, "sleep 30")
+            await start(app, "sleep 31")
+            # 1. /tasks lists the two that run; the second is picked.
+            app.query_one("#prompt").text = "/tasks"
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            await pilot.press("down")
+            await pilot.press("enter")
+            await pilot.pause(0.5)
+            states = {task.id: task.state.value for task in await app._box().tasks("demo1", lines=0)}
+            assert states == {"1": "running", "2": "stopped"}
+            lines = [str(line.render()) for line in app.query(NoteLine)]
+            assert any("Task 2 stopped." in line for line in lines)
+            # 2. The line below counts one, and the stop starts no turn of its own.
+            await pilot.pause(0.6)
+            assert app._tasks_shown == 1 and not app._busy
+            assert list(app.query(AssistantBlock)) == []
+            # 3. The next message tells the model, and the task is no longer expected.
+            await say(app, pilot, "hola")
+            await idle(app, pilot)
+            assert list(app.context.tasks) == ["1"] and app._stopped == set()
+            assert any("Background task 2: stopped." in line for line in
+                       [str(line.render()) for line in app.query(NoteLine)])

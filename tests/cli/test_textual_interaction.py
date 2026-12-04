@@ -445,7 +445,7 @@ async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tm
         assert "running" not in usage()
         await app._run_command("/tasks")
         assert "None in this conversation." in app.query_one(InfoPanel).body
-        # 2. One runs: the line below counts it and the panel lists it.
+        # 2. One runs: the line below counts it, and /tasks is the list to stop one.
         box = app._box()
         await box.prepare()
         task_id = await box.start_task(app.context.session_id, "sleep 30", str(tmp_path))
@@ -453,8 +453,13 @@ async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tm
         await pilot.pause(0.3)
         assert "1 task running" in usage()
         await app._run_command("/tasks")
-        body = app.query_one(InfoPanel).body
-        assert "running" in body and "sleep 30" in body
+        await pilot.pause(0.3)
+        assert app._form is not None
+        # esc leaves it running.
+        await pilot.press("escape")
+        await pilot.pause(0.3)
+        assert app._form is None and not app._busy
+        assert (await box.tasks(app.context.session_id, lines=0))[0].state.value == "running"
         # A command the model leaves running: its block says so and one line gives its number.
         from max_ai.cli.blocks import ToolBlock
         from max_ai.core.event_type import ToolCallEvent, ToolCallResponseEvent

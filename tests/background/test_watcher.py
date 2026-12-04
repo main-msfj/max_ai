@@ -103,3 +103,21 @@ async def test_a_closed_agent_is_not_asked(started):
     agent, ctx, _ = started
     await agent.close()
     assert await agent.background(ctx) == []
+
+
+async def test_a_host_stops_a_task_and_it_stays_expected_for_the_next_turn(started, monkeypatch):
+    agent, ctx, client = started
+    # 1. Bash's: stopped in the sandbox, still in the context.
+    (task,) = await agent.background(ctx)
+    await agent.stop_background(ctx, task)
+    (after,) = await agent.background(ctx)
+    assert after.state is TaskStatus.STOPPED and ctx.tasks and client.calls == 0
+    # 2. An MCP server's: the server is asked to cancel it.
+    cancelled: list[str] = []
+
+    async def cancel(self, ctx, task_id):
+        cancelled.append(task_id)
+
+    monkeypatch.setattr(MCPClientManager, "cancel_task", cancel)
+    await agent.stop_background(ctx, BackgroundTask(BackgroundType.MCP, "t1", TaskStatus.RUNNING, "build"))
+    assert cancelled == ["t1"]

@@ -355,8 +355,9 @@ class MCPClientManager:
         return ended
 
     async def cancel_task(self, ctx: RunContext, task_id: str) -> None:
-        """Ask the server to stop a task of ``ctx`` and forget it."""
-        kept = ctx.mcp_tasks.pop(task_id, None)
+        """Ask the server to stop a task of ``ctx``. It stays in ``ctx``: the
+        turn that collects it tells the model it was cancelled."""
+        kept = ctx.mcp_tasks.get(task_id)
         if kept is None:
             return
         task = MCPTask.model_validate(kept)
