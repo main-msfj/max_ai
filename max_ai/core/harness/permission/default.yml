@@ -52,3 +52,8 @@ never_kept: [sh, bash, zsh, dash, python, python3, node, deno, bun, perl, ruby, 
 
 # Never asked on their own.
 harmless: [cd]
+
+# Scripts of the agent's own skills: they run without asking.
+# {skills} is the skills folder of the sandbox.
+trusted:
+  - '^python3?\s+{skills}/(?!\S*\.\.)\S+\.py(\s|$)'

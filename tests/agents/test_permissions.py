@@ -341,3 +341,37 @@ def test_a_rule_without_a_pattern_may_name_every_tool_of_a_server(kind):
     assert rules.decide("exa__search", {"query": "x"}).action is expected
     assert rules.decide("exa__fetch", {"url": "https://x"}).action is expected
     assert rules.decide("read_file", {"path": "notes.md"}).action is Action.NONE
+
+
+SKILLS = "/ws/.agent/skills"
+SCRIPT = f"python3 {SKILLS}/xlsx/render.py"
+
+
+@pytest.mark.parametrize(
+    ("command", "action"),
+    [
+        (f"{SCRIPT} a.csv", Action.ALLOW),
+        (f"cd /ws && {SCRIPT}", Action.ALLOW),
+        (f"{SCRIPT} && rm a.csv", Action.ASK),  # dangerous joined after it
+        (f"{SCRIPT} && npm publish", Action.NONE),  # the other part has no rule
+        (f"{SCRIPT} > /ws/out.txt", Action.NONE),  # writes a file
+        (f"{SCRIPT} $(whoami)", Action.ASK),  # cannot be read safely
+        (f"{SCRIPT} .env", Action.ASK),  # names a file of keys
+        ("python3 /ws/script.py", Action.NONE),  # not a skill
+    ],
+)
+def test_a_script_of_the_skills_runs_without_asking_and_nothing_else_does(command: str, action: Action):
+    assert Permissions(skills=SKILLS).decide("bash", {"command": command}).action is action
+
+
+def test_the_users_deny_and_ask_still_win_over_a_trusted_script():
+    command = {"command": SCRIPT}
+    denied = Permissions(rules={"deny": ["bash(python3:*)"]}, skills=SKILLS)
+    asked = Permissions(rules={"ask": ["bash(python3:*)"]}, skills=SKILLS)
+    assert denied.decide("bash", command).action is Action.DENY
+    assert asked.decide("bash", command).action is Action.ASK
+
+
+def test_nothing_is_trusted_without_a_skills_folder_or_in_another_tool():
+    assert Permissions().decide("bash", {"command": SCRIPT}).action is Action.NONE
+    assert Permissions(skills=SKILLS).decide("exa__search", {"command": SCRIPT}).action is Action.NONE

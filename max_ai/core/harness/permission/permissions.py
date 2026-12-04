@@ -76,8 +76,10 @@ class Permissions:
         self,
         policy: PermissionPolicy | None = None,
         rules: Mapping[str, list[str]] | None = None,
+        skills: str = "",
     ) -> None:
         self.policy = policy or PermissionPolicy.load()
+        self.skills = skills  # the skills folder of the sandbox; empty: nothing is trusted
         given = rules or {}
         self.allow = list(given.get("allow", []))
         self.ask = list(given.get("ask", []))
@@ -99,11 +101,13 @@ class Permissions:
             return Verdict(action=Action.ASK, reason=danger, source=Source.POLICY)
         if any(self.matches(self.ask, tool_name, part, wide=True) for part in whole):
             return Verdict(action=Action.ASK, reason=self.WHY_ASK, source=Source.USER)
-        # 3. The command as the user approved it, or every part of it allowed; a lone cd always is.
-        #    A prefix rule speaks for one command only: ``git status:*`` does not allow what is
-        #    joined after it.
+        # 3. The command as the user approved it, or every part of it allowed; a lone cd and a
+        #    script of the skills always are. A prefix rule speaks for one command only:
+        #    ``git status:*`` does not allow what is joined after it.
         if self.matches(self.allow, tool_name, target, prefix=len(parts) < 2) or all(
-            self.harmless(tool_name, part) or self.matches(self.allow, tool_name, part)
+            self.harmless(tool_name, part)
+            or self.trusted(tool_name, part)
+            or self.matches(self.allow, tool_name, part)
             for part in parts or [target]
         ):
             return Verdict(action=Action.ALLOW, source=Source.USER)
@@ -131,6 +135,15 @@ class Permissions:
         """A command that is fine on its own, like changing folder."""
         words = part.split()
         return tool_name == self.BASH and bool(words) and words[0] in self.policy.harmless
+
+    def trusted(self, tool_name: str, part: str) -> bool:
+        """A script of the agent's own skills, run as written and sending nothing to a file."""
+        return (
+            tool_name == self.BASH
+            and bool(self.skills)
+            and not self.redirects(part)
+            and self.policy.trusts(part, self.skills)
+        )
 
     def forbidden(self, tool_name: str, target: str) -> str | None:
         """Why this call never runs, in any mode: the policy's own deny list, which no user's

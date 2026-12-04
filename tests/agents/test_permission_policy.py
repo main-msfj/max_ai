@@ -17,10 +17,10 @@ def written(folder: Path, **changes: object) -> Path:
     return file
 
 
-def test_the_default_policy_loads_with_its_eight_lists():
+def test_the_default_policy_loads_with_its_nine_lists():
     policy = PermissionPolicy.load()
     assert set(PermissionPolicy.model_fields) == {
-        "deny", "dangerous", "piped", "secrets", "readers", "wrappers", "never_kept", "harmless",
+        "deny", "dangerous", "piped", "secrets", "readers", "wrappers", "never_kept", "harmless", "trusted",
     }
     assert "^rm\\b" in policy.dangerous and "timeout" in policy.wrappers and "cd" in policy.harmless
 
@@ -79,3 +79,24 @@ def test_a_list_of_patterns_is_asked_by_its_name():
 def test_the_policy_cannot_be_changed_once_read():
     with pytest.raises(Exception, match="frozen"):
         PermissionPolicy.load().harmless = []
+
+
+@pytest.mark.parametrize(
+    ("command", "trusted"),
+    [
+        ("python3 /ws/.agent/skills/xlsx/render.py a.csv", True),
+        ("python /ws/.agent/skills/xlsx/render.py", True),
+        ("timeout 30 python3 /ws/.agent/skills/xlsx/render.py", False),
+        ("python3 /ws/script.py", False),
+        ("python3 /ws/.agent/skills/../../x.py", False),
+        ('python3 -c "import os"', False),
+        ("python3 /ws/.agent/skills/xlsx/render.sh", False),
+    ],
+)
+def test_only_a_python_script_inside_the_skills_folder_is_trusted(command: str, trusted: bool):
+    assert PermissionPolicy.load().trusts(command, "/ws/.agent/skills") is trusted
+
+
+def test_a_bad_trusted_pattern_does_not_load(tmp_path: Path):
+    with pytest.raises(PermissionPolicyError):
+        PermissionPolicy.load(written(tmp_path, trusted=["("]))

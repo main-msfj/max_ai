@@ -318,7 +318,11 @@ tools; for bash the exact command, `bash(pytest -q)`, or a word prefix,
 `bash(git status:*)`. A rule without a pattern may name several tools:
 `exa__*` is a whole MCP server. Deny wins, then ask, then allow; a compound
 command needs every part allowed, and a prefix rule speaks for one command
-only: `git status:*` does not allow `git status && npm publish`. Before any rule, the harness has its own deny list, which
+only: `git status:*` does not allow `git status && npm publish`. A script of
+the agent's own skills runs without asking in every mode (the `trusted` list:
+`python3 <skills folder>/…/script.py`), unless your `deny` or `ask` names it;
+with a wrapper before it, `..` in the path or output sent to a file it is a
+command like any other. Before any rule, the harness has its own deny list, which
 no rule and no approval lifts: becoming root (`sudo`, `su`, `doas`), stopping
 or emptying the machine (`shutdown`, `mkfs`, `dd of=/dev/…`), and deleting or
 opening up everything (`rm` or `chmod -R` on `/`, the home, or one of the

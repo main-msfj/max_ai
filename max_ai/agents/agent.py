@@ -539,7 +539,11 @@ class Agent(ComponentBase[AgentSpec]):
         self, registry: ToolRegistry, box: SandboxCore | None, session_id: str
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
-        rules = Permissions(rules=await box.permissions()) if box is not None else None
+        rules = (
+            Permissions(rules=await box.permissions(), skills=str(box.layout.skills))
+            if box is not None
+            else None
+        )
         hook = HarnessToolHook(
             agent=self.name,
             permissions=rules,

@@ -117,4 +117,5 @@ async def test_the_agent_keeps_a_mode_for_each_conversation_and_gives_it_to_the_
         hook = (await agent._dispatcher(await agent._registry(), box, session)).hook
         assert isinstance(hook, HarnessToolHook)
         assert hook.mode is mode and hook.isolated is False  # a local sandbox does not isolate
+        assert hook.permissions.skills == str(box.layout.skills)  # what a trusted script is checked against
     await agent.close()
