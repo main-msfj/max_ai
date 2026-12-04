@@ -510,7 +510,9 @@ Security:
   An open domain such as github.com is also a way to send files out. Limits:
   `memory="2g"`, `cpus=2`, `processes=512`. The host needs the `docker` CLI.
 - **`E2BSandbox`** runs a cloud machine per user; commands run as a user
-  without sudo, with the same network allowlist model.
+  without sudo, with the same network allowlist model. The machine pauses when
+  nobody uses it and the next command wakes it, with its files and with what
+  was running (`snapshot = True`): a background task sleeps with it and goes on.
 - Only variables named in `extra_env` (and the skills' `skill_env`) reach the
   commands.
 
@@ -535,13 +537,35 @@ depends on the agent's process staying alive. Its record is the folder
 - **How it ends:** `done` (by itself, with its exit code), `cap` (stopped at
   `HARNESS_TASK_SECONDS`), `stopped` (by `stop_task` or by closing the agent)
   or `lost` (it is not running and never said how it ended).
+- **How long the sandbox stays on:** at the end of each turn the harness tells
+  it: `HARNESS_TASK_SECONDS` when the conversation left a task running,
+  `HARNESS_SANDBOX_IDLE_SECONDS` when not (`sandbox.keep(seconds)`; today only
+  `E2BSandbox` follows it). Where a pause keeps the processes (`snapshot = True`)
+  a task has no `cap`: when that time passes the machine sleeps, the task with
+  it, and it goes on when the user comes back. Anywhere else it is stopped at
+  the cap and its report stays.
 - **The model is told:** before each model call the harness checks the tasks
   the conversation still expects and adds one `[harness]` message for each
-  that ended, with how it ended and its last lines.
-- **While the agent sits idle:** `agent.watch_tasks(ctx)` waits until a task
-  the conversation expects has ended, then runs the turn that tells the
-  model and gives out its events, as `run_stream_events` does. The CLI
-  calls it whenever nothing runs; the web UI does not yet.
+  that ended, with how it ended and its last lines. On the first model call
+  of a turn it also says which ones are still running.
+- **While nobody writes:** a host (a CLI, a web page, an API) watches with
+  `BackgroundWatcher`. It looks at bash's tasks and the MCP servers' after
+  5 s, 10 s, 20 s... (`HARNESS_TASK_WATCH_SECONDS`, doubling, never past
+  `HARNESS_TASK_SECONDS`, so a sandbox that sleeps is not woken) and gives
+  out a `BackgroundTask` (`type`, `id`, `state`, `name`) for each one that
+  ended, once. After the last look it gives out the ones still running and
+  stops until the next turn. `agent.tell_background(ctx)` runs the turn that
+  tells the model. The CLI does this; the web UI does not yet.
+
+  ```python
+  from max_ai.background import BackgroundWatcher
+  from max_ai.base.sandbox import TaskStatus
+
+  async for task in BackgroundWatcher(agent).watch(ctx):
+      if task.state is not TaskStatus.RUNNING:
+          async for event in agent.tell_background(ctx):
+              ...
+  ```
 - **Limits:** `HARNESS_TASK_MAX` tasks at once per session; the output keeps
   its beginning and its end up to `HARNESS_TASK_OUTPUT_CHARS`; the last ten
   tasks that ended are kept, older ones are removed when a new one starts.
@@ -571,7 +595,9 @@ it ended in is not kept, and a file the model had read is noticed at the
 next write.
 
 In the CLI a background command has its own tag, the line at the bottom counts
-the tasks that run, and `/tasks` lists them. While a command is waited for,
+the tasks that run, and `/tasks` lists the ones still running, bash's and
+the MCP servers', to stop one from there (`agent.stop_background(ctx, task)`):
+no turn starts, and the model reads it with the next message. While a command is waited for,
 its card and the status line name the key that sends it to the background.
 `example-deploy/runner/` is an agent to see it working.
 
@@ -669,8 +695,9 @@ ones the code uses today:
 | `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | | client keys |
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
-| `HARNESS_TASK_SECONDS` | 600 | most a background task may run; no longer than a sandbox lives |
-| `HARNESS_TASK_WATCH_SECONDS` | 3 | how often an idle agent looks whether a background task ended |
+| `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
+| `HARNESS_TASK_SECONDS` | 600 | how long a sandbox stays on for a background task: then the task is stopped, or sleeps where the sandbox keeps its processes |
+| `HARNESS_TASK_WATCH_SECONDS` | 5 | the first wait before a host looks at the background tasks; each next wait is twice as long, inside `HARNESS_TASK_SECONDS` |
 | `HARNESS_TASK_MAX` | 3 | background tasks one session may have running at once |
 | `HARNESS_TASK_OUTPUT_CHARS` | 100000 | most that is kept of what a background task prints |
 | `HARNESS_RETRY_ATTEMPTS` | 3 | tries per model call |
@@ -770,6 +797,11 @@ Planned, not started; order inside a group is not a commitment.
   as a client and as a server.
 - **Always-on agent:** an agent that stays up and wakes on a schedule or an
   event, not only on a user message.
+- **Any slow call to the background:** today only a bash command can be let
+  go while the turn waits for it. A call to an MCP server, or any slow tool,
+  should be let go the same way so the work goes on. Where the server runs
+  tasks the client only stops waiting; where it does not, the host keeps the
+  call open and tells the result when it comes (lost if the program closes).
 - **Sandbox on first use:** today a turn starts the user's sandbox before the
   model is called, even for a greeting. Start it at the first tool that needs
   it; the open question is the memory index, which lives inside it. Measure

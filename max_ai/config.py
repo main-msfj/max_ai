@@ -92,16 +92,25 @@ class Settings(BaseSettings):
         description="Tries in total for one model call: the first one plus its retries.",
     )
     harness_task_watch_seconds: float = Field(
-        default=3,
+        default=5,
         gt=0,
         validation_alias="HARNESS_TASK_WATCH_SECONDS",
-        description="How often an idle agent looks whether a background task ended.",
+        description=(
+            "The first wait before a host looks at the background tasks; each next "
+            "wait is twice as long, inside HARNESS_TASK_SECONDS."
+        ),
     )
     harness_sandbox_seconds: float = Field(
         default=600,
         gt=0,
         validation_alias="HARNESS_SANDBOX_SECONDS",
         description="How long a sandbox lives; no tool may run longer.",
+    )
+    harness_sandbox_idle_seconds: float = Field(
+        default=90,
+        gt=0,
+        validation_alias="HARNESS_SANDBOX_IDLE_SECONDS",
+        description="How long a sandbox stays on after a turn that left nothing running.",
     )
     harness_plan_approval: bool = Field(
         default=True,
@@ -154,7 +163,8 @@ class Settings(BaseSettings):
         default=600,
         gt=0,
         validation_alias="HARNESS_TASK_SECONDS",
-        description="Most a background task may run; no longer than a sandbox lives.",
+        description="How long a sandbox stays on for a background task: then the task is stopped, "
+        "or sleeps where the sandbox keeps its processes.",
     )
     harness_task_output_chars: int = Field(
         default=100_000,

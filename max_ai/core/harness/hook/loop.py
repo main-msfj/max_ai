@@ -32,6 +32,15 @@ class HarnessLoopHook(LoopHook):
         "Background task {id} is no longer in the sandbox; how it ended was lost.\n"
         "Command: {command}"
     )
+    BACKGROUND_RUNNING: t.ClassVar[str] = "Background task {id} is still running.\nCommand: {command}"
+    BACKGROUND_SLEPT: t.ClassVar[str] = (
+        "Background task {id} is still running: it sleeps while the sandbox is off and goes on now.\n"
+        "Command: {command}"
+    )
+    BACKGROUND_AGAIN: t.ClassVar[str] = (
+        "\nIt did not finish its work. Tell the user, and ask whether to run it again; "
+        "do not run it again on your own."
+    )
     BACKGROUND_LINES: t.ClassVar[int] = 20  # of the end of its output, told with the task
 
     def __init__(
@@ -91,7 +100,7 @@ class HarnessLoopHook(LoopHook):
         # The usual notes, then the tasks that ended: on the MCP servers and in the sandbox.
         notes = await super().notes(ctx, state)
         notes += await self.ended_mcp_tasks(ctx)
-        notes += await self.ended_tasks(ctx)
+        notes += await self.ended_tasks(ctx, state)
         return notes
 
     async def ended_mcp_tasks(self, ctx: RunContext) -> list[str]:
@@ -108,16 +117,16 @@ class HarnessLoopHook(LoopHook):
         notes: list[str] = []
         for task, result in ended:
             if result is None:
-                notes.append(self.TASK_LOST.format(tool=task.tool_name))
+                notes.append(self.TASK_LOST.format(tool=task.tool_name) + self.BACKGROUND_AGAIN)
                 continue
             texts = [str(getattr(part, "text", "")) for part in result.content]
             text = "\n".join(text for text in texts if text) or "(no text)"
             notes.append(self.TASK_ENDED.format(tool=task.tool_name, result=text))
         return notes
 
-    async def ended_tasks(self, ctx: RunContext) -> list[str]:
+    async def ended_tasks(self, ctx: RunContext, state: LoopState) -> list[str]:
         """The background tasks of ``ctx`` that ended: forget them and
-        return one note for each."""
+        return one note for each. One that still runs is said once a turn."""
         # 1. Nothing pending: the sandbox is not asked.
         if self.sandbox is None or not ctx.tasks or not ctx.session_id:
             return []
@@ -132,13 +141,21 @@ class HarnessLoopHook(LoopHook):
         for task_id, command in list(ctx.tasks.items()):
             task = known.get(task_id)
             if task is not None and task.state is TaskStatus.RUNNING:
+                # Said on the first model call of a turn: the user is back and it is not over.
+                if state.iteration == 0:
+                    text = self.BACKGROUND_SLEPT if self.sandbox.snapshot else self.BACKGROUND_RUNNING
+                    notes.append(text.format(id=task_id, command=command))
                 continue
             del ctx.tasks[task_id]
             if task is None:
-                notes.append(self.BACKGROUND_GONE.format(id=task_id, command=command))
+                notes.append(self.BACKGROUND_GONE.format(id=task_id, command=command) + self.BACKGROUND_AGAIN)
                 continue
-            notes.append(self.BACKGROUND_ENDED.format(
+            note = self.BACKGROUND_ENDED.format(
                 state=TaskOutputTool.state(task), command=command,
                 output=task.output or "(it printed nothing)",
-            ))
+            )
+            # Cut, lost or failed: the user decides whether it runs again.
+            if task.state in (TaskStatus.CAP, TaskStatus.LOST) or task.code:
+                note += self.BACKGROUND_AGAIN
+            notes.append(note)
         return notes

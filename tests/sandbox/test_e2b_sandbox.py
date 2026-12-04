@@ -4,6 +4,7 @@ need ``E2B_API_KEY`` and are ``integration``: they cost money."""
 import asyncio
 import importlib.util
 import os
+import time
 
 import pytest
 from dotenv import load_dotenv
@@ -18,6 +19,16 @@ needs_e2b = pytest.mark.skipif(
     reason="E2B_API_KEY is not set or the e2b extra is not installed",
 )
 FETCH = "python3 -c \"import urllib.request as u; print(u.urlopen('{}', timeout=15).status)\""
+
+
+async def until(check, seconds: float) -> bool:
+    """Ask ``check`` every 3 seconds until it says yes, for ``seconds`` at most."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if await check():
+            return True
+        await asyncio.sleep(3)
+    return await check()
 
 
 @pytest.fixture
@@ -159,7 +170,7 @@ async def test_the_machine_pauses_by_itself_and_the_next_command_wakes_it(e2b, m
 
     from max_ai.config import setting
 
-    monkeypatch.setattr(setting, "harness_sandbox_seconds", 15)
+    monkeypatch.setattr(setting, "harness_sandbox_idle_seconds", 15)
     sandbox = e2b()
     await sandbox.prepare()
     await sandbox.upload_file("s1", "a.txt", b"kept")
@@ -168,13 +179,120 @@ async def test_the_machine_pauses_by_itself_and_the_next_command_wakes_it(e2b, m
         query = SandboxQuery(metadata={"max_ai": sandbox.name}, state=[SandboxState.RUNNING])
         return [box.sandbox_id for box in await AsyncSandbox.list(query=query).next_items()]
 
-    # 1. Nobody uses it: it stops running.
+    # 1. The turn ends and nobody uses it: it stops running. (A command alone keeps it
+    #    on for as long as that command may run; the end of the turn says the idle time.)
     assert await state()
-    await asyncio.sleep(40)
-    assert await state() == []
+    await sandbox.keep(setting.harness_sandbox_idle_seconds)
+    async def off() -> bool:
+        return await state() == []
+
+    assert await until(off, 60)
     # 2. The next command wakes it, with the user's files.
     read = await sandbox.execute_command(f"cat {sandbox.layout.workspace}/s1/a.txt")
     assert read.stdout == "kept"
+
+
+@needs_e2b
+@pytest.mark.integration
+async def test_a_task_sleeps_with_the_machine_and_goes_on_when_it_wakes(e2b, monkeypatch):
+    from e2b import AsyncSandbox, SandboxQuery, SandboxState
+
+    from max_ai.config import setting
+
+    monkeypatch.setattr(setting, "harness_sandbox_idle_seconds", 15)
+    monkeypatch.setattr(setting, "harness_task_seconds", 20)
+    sandbox = e2b()
+    await sandbox.prepare()
+    work = sandbox.session_paths("s1")["workspace"]
+    await sandbox.execute_command(f"mkdir -p {work}")
+    await sandbox.start_task("s1", "for i in $(seq 1 600); do echo $i; sleep 1; done", work)
+
+    async def running() -> bool:
+        query = SandboxQuery(metadata={"max_ai": sandbox.name}, state=[SandboxState.RUNNING])
+        return bool(await AsyncSandbox.list(query=query).next_items())
+
+    async def count() -> int:
+        (task,) = await sandbox.tasks("s1", lines=1)
+        assert task.state == "running"
+        return int(task.output.strip())
+
+    # 1. The harness says how long to stay on: longer, then shorter.
+    await sandbox.keep(200)
+    box = sandbox._box
+    assert box is not None
+    assert (await box.get_info()).end_at.timestamp() - time.time() > 150
+    await sandbox.keep(15)
+    assert (await box.get_info()).end_at.timestamp() - time.time() < 30
+    # 2. Nobody comes: the machine sleeps, the task with it, well past the task time.
+    async def asleep() -> bool:
+        return not await running()
+
+    assert await until(asleep, 90)
+    await asyncio.sleep(20)  # asleep well past the task time
+    # 3. A command wakes it: the task still runs, and counted only while awake.
+    before = await count()
+    assert before < 45
+
+    async def counted() -> bool:
+        return await count() > before
+
+    assert await until(counted, 20)
+
+
+@needs_e2b
+@pytest.mark.integration
+async def test_a_host_that_watches_lets_the_machine_sleep_with_its_task(monkeypatch):
+    from e2b import AsyncSandbox, SandboxQuery, SandboxState
+
+    from max_ai.agents import Agent
+    from max_ai.background import BackgroundWatcher
+    from max_ai.base.sandbox import TaskStatus
+    from max_ai.capabilities.tools.bash import BashTool
+    from max_ai.config import setting
+    from max_ai.types.run_context import RunContext
+    from tests.middleware.fakes import FakeClient, say
+
+    monkeypatch.setattr(setting, "harness_sandbox_idle_seconds", 15)
+    monkeypatch.setattr(setting, "harness_task_seconds", 60)
+    monkeypatch.setattr(setting, "harness_task_watch_seconds", 2)
+    user = f"test-watch-{int(time.time())}"
+    agent = Agent("a", "d", "i", FakeClient(say("ok")), toolset=[BashTool()], sandbox=E2BSandbox())
+    ctx = RunContext(user_id=user, session_id="s1")
+
+    async def running() -> bool:
+        query = SandboxQuery(metadata={"max_ai": user}, state=[SandboxState.RUNNING])
+        return bool(await AsyncSandbox.list(query=query).next_items())
+
+    try:
+        # 1. A turn leaves a task running: its end tells the machine the task time.
+        box = await agent._sandbox(ctx)
+        assert isinstance(box, E2BSandbox)
+        work = box.session_paths("s1")["workspace"]
+        await box.execute_command(f"mkdir -p {work}")
+        command = "for i in $(seq 1 600); do echo $i; sleep 1; done"
+        ctx.tasks[await box.start_task("s1", command, work)] = command
+        assert [event async for event in agent.run_stream_events("hi", ctx)]
+        ended = time.time()
+        # 2. The host watches: looks at 2, 6, 14 and 30 s, then says it still runs and stops.
+        told = [task async for task in BackgroundWatcher(agent).watch(ctx)]
+        assert [task.state for task in told] == [TaskStatus.RUNNING]
+        assert 30 <= time.time() - ended < 55
+        # 3. Its looks did not keep the machine on: it has an end, and sleeps at it.
+        assert box._box is not None
+        left = (await box._box.get_info()).end_at.timestamp() - time.time()
+        assert left < 90
+        async def asleep() -> bool:
+            return not await running()
+
+        assert await until(asleep, max(left, 0) + 40)
+        await asyncio.sleep(30)  # asleep a while: that time must not be counted
+        # 4. The user comes back: the task still runs, and counted only while awake.
+        (task,) = await box.tasks("s1", lines=1)
+        assert task.state is TaskStatus.RUNNING
+        assert int(task.output.strip()) < time.time() - ended - 15
+    finally:
+        await agent.close()
+        await E2BSandbox().bind(user).remove()
 
 
 @needs_e2b

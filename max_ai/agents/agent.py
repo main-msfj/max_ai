@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel
 
+from ..background.task import BackgroundTask, BackgroundType
 from ..base.clients import CoreLLMClient
 from ..base.component import ComponentBase
 from ..base.knowledge import CoreKnowledgeRegistry
@@ -200,6 +201,7 @@ class Agent(ComponentBase[AgentSpec]):
         self._boxes: dict[str, SandboxCore] = {}  # closed when idle, and by close()
         self._dispatchers: dict[tuple[str, str], ToolDispatcher] = {}  # of the turns running now
         self._used: dict[str, float] = {}  # when each user's sandbox was last used
+        self._kept_until: dict[str, float] = {}  # user -> until when a task of theirs keeps the sandbox on
         self._closed = False
 
         # 4. close() waits for the runs that are still going.
@@ -248,54 +250,53 @@ class Agent(ComponentBase[AgentSpec]):
         async for event in self._events(task, ctx, state or LoopState(), stream):
             yield event
 
-    async def watch_tasks(
-        self,
-        ctx: RunContext,
-        *,
-        state: LoopState | None = None,
-        stream: bool = False,
-    ) -> AsyncGenerator[CoreEvent]:
-        """Wait until a background task ``ctx`` expects has ended, then run
-        the turn that tells the model and give out what happens, as
-        ``run_stream_events`` does. Nothing comes out when no task is
-        expected any more, or the agent is closed."""
-        while ctx.tasks and not self._closed:
-            # 1. None has ended yet: look again in a while.
-            if not await self._tasks_ended(ctx):
-                await asyncio.sleep(setting.harness_task_watch_seconds)
-                continue
-            # 2. One ended: a turn tells the model, unless another turn did meanwhile.
-            told = False
-            events = self._events(
-                None, ctx, state or LoopState(), stream, only_if=lambda: self._tasks_ended(ctx)
-            )
-            async for event in events:
-                told = True
-                yield event
-            if told:
-                return
+    async def background(self, ctx: RunContext) -> list[BackgroundTask]:
+        """How each background task ``ctx`` expects is now: bash's and the MCP
+        servers'. It only looks: the turn is the one that tells the model."""
+        found: list[BackgroundTask] = []
+        if self._closed:
+            return found
+        # 1. Bash's, in the user's sandbox: one that is not there was lost.
+        box = await self._sandbox(ctx) if ctx.tasks and ctx.session_id else None
+        if box is not None and ctx.session_id:
+            known = {task.id: task.state for task in await box.tasks(ctx.session_id, lines=0)}
+            found += [
+                BackgroundTask(BackgroundType.BASH, task_id, known.get(task_id, TaskStatus.LOST), command)
+                for task_id, command in ctx.tasks.items()
+            ]
+        # 2. The MCP servers': the ones that ended, kept for the turn; the rest still run.
+        if ctx.mcp_tasks:
+            ended = {task.task_id: result for task, result in await self._mcp.collect_tasks(ctx, keep=True)}
+            for task_id, kept in ctx.mcp_tasks.items():
+                state = TaskStatus.RUNNING
+                if task_id in ended:
+                    state = TaskStatus.LOST if ended[task_id] is None else TaskStatus.DONE
+                found.append(BackgroundTask(BackgroundType.MCP, task_id, state, str(kept["tool_name"])))
+        return found
 
-    async def _tasks_ended(self, ctx: RunContext) -> bool:
-        """Whether a background task ``ctx`` still expects has ended. It
-        only looks: the turn is the one that tells the model."""
-        # 1. Nothing to tell, or someone must answer first: not now.
-        waits = any(
-            record.is_pending_approval or record.is_awaiting_input
-            for record in ctx.tool_state.records.values()
-        )
-        if not ctx.tasks or not ctx.session_id or waits:
-            return False
-        # 2. One that no longer runs, or that is gone, has ended.
-        try:
-            box = await self._sandbox(ctx)
-            if box is None:
-                return False
-            found = await box.tasks(ctx.session_id, lines=0)
-        except Exception:  # noqa: BLE001 — a look that fails is tried again
-            logger.warning("The background tasks could not be read", exc_info=True)
-            return False
-        running = {task.id for task in found if task.state is TaskStatus.RUNNING}
-        return any(task_id not in running for task_id in ctx.tasks)
+    async def stop_background(self, ctx: RunContext, task: BackgroundTask) -> None:
+        """Stop one background task of ``ctx`` for the host. It stays expected:
+        the next turn tells the model it was stopped."""
+        # 1. On an MCP server: the server is asked to cancel it.
+        if task.type is BackgroundType.MCP:
+            await self._mcp.cancel_task(ctx, task.id)
+            return
+        # 2. In the sandbox: the command and all it started.
+        box = await self._sandbox(ctx)
+        if box is not None and ctx.session_id:
+            await box.stop_task(ctx.session_id, task.id)
+
+    async def tell_background(
+        self, ctx: RunContext, *, state: LoopState | None = None, stream: bool = False
+    ) -> AsyncGenerator[CoreEvent]:
+        """The turn that tells the model the background tasks that ended; no
+        turn when another one told them meanwhile."""
+        events = self._events(None, ctx, state or LoopState(), stream, only_if=lambda: self._ended(ctx))
+        async for event in events:
+            yield event
+
+    async def _ended(self, ctx: RunContext) -> bool:
+        return any(task.state is not TaskStatus.RUNNING for task in await self.background(ctx))
 
     async def _events(
         self,
@@ -356,6 +357,7 @@ class Agent(ComponentBase[AgentSpec]):
             await box.close()
         self._boxes.clear()
         self._used.clear()
+        self._kept_until.clear()
         await self.client.aclose()
 
     # -------- ONE TURN, STEP BY STEP -----------------------------------------
@@ -398,8 +400,10 @@ class Agent(ComponentBase[AgentSpec]):
                 raise
             finally:
                 # The sandbox's idle time is counted from the end of the turn.
-                if ctx.user_id in self._boxes:
+                box = self._boxes.get(ctx.user_id)
+                if box is not None:
                     self._used[ctx.user_id] = time.monotonic()
+                    await self._keep(box, ctx)
 
     async def _steps(self, ctx: RunContext, state: LoopState, stream: bool) -> AsyncGenerator[CoreEvent]:
         """What a turn does: get ready, then the loop. A failure while
@@ -491,10 +495,11 @@ class Agent(ComponentBase[AgentSpec]):
             # 1. Under the user's sandbox lock: a turn of theirs that starts
             #    now waits, and then makes a new one.
             async with self._lock(RunContext(user_id=user), self.SANDBOX_LOCK):
-                if self._used.get(user, limit + 1) > limit or self._busy(user):
+                if self._used.get(user, limit + 1) > limit or self._turns(user):
                     continue
                 box = self._boxes.pop(user, None)
                 del self._used[user]
+                self._kept_until.pop(user, None)
                 # 2. One that cannot be closed is only told: the turn goes on.
                 try:
                     if box is not None:
@@ -502,13 +507,32 @@ class Agent(ComponentBase[AgentSpec]):
                 except Exception:  # noqa: BLE001 — never stops another user's turn
                     logger.warning("The idle sandbox of %s could not be closed", user, exc_info=True)
 
-    def _busy(self, user: str) -> bool:
-        """A turn of ``user`` is going: one of their sessions holds its lock."""
-        return any(
+    def _turns(self, user: str) -> int:
+        """How many turns of ``user`` are going: each holds the lock of its session."""
+        return sum(
             lock.locked()
             for (owner, what), lock in list(self._locks.items())
             if owner == user and what != self.SANDBOX_LOCK
         )
+
+    async def _keep(self, box: SandboxCore, ctx: RunContext) -> None:
+        """Tell the sandbox how long to stay on after this turn: the task time when the
+        session left a task running, the idle time when not; never less than what is
+        left of the time another session of the user was given for its task."""
+        # 1. Another session of this user is at work: its commands keep the sandbox on.
+        if self._turns(ctx.user_id) > 1:
+            return
+        now = time.monotonic()
+        if ctx.tasks:
+            self._kept_until[ctx.user_id] = now + setting.harness_task_seconds
+        # A task of another session of this user keeps its time: never less than what is left of it.
+        left = self._kept_until.get(ctx.user_id, 0) - now
+        seconds = max(setting.harness_sandbox_idle_seconds, left)
+        # 2. A sandbox that cannot be told stays on its own time: the turn ended well.
+        try:
+            await box.keep(seconds)
+        except Exception:  # noqa: BLE001 — never breaks a turn that ended
+            logger.warning("The sandbox of %s could not be told how long to stay on", ctx.user_id, exc_info=True)
 
     async def _registry(self) -> ToolRegistry:
         """The tools of a run: the agent's, the MCP servers' and what reaches them."""

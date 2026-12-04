@@ -373,8 +373,8 @@ class Output:
 
 def watch(folder: str, command: str, cwd: str, seconds: float, limit: int) -> None:
     """Stays beside one background task: runs it, keeps what it prints, ends
-    it at the cap and writes how it ended."""
-    deadline = time.monotonic() + seconds
+    it at the cap and writes how it ended. Without a cap (0) only its own end ends it."""
+    deadline = time.monotonic() + seconds if seconds else float("inf")
     # It works from inside the folder: the folder may get another name meanwhile.
     os.chdir(folder)
     folder = "."
@@ -405,7 +405,7 @@ def watch(folder: str, command: str, cwd: str, seconds: float, limit: int) -> No
             elif ready or over:
                 # Nothing more will come: it ended, or it closed its output.
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    code = process.wait(max(0.0, deadline - time.monotonic()))
+                    code = process.wait(max(0.0, deadline - time.monotonic()) if seconds else None)
                     reason = DONE
                 break
         if reason == CAP:
@@ -461,7 +461,12 @@ def launch(request: Json, waited: str | None = None) -> str:
         os.rename(fresh, folder)
 
     # 4. A copy of this process stays to watch; the call itself goes on.
-    watcher = os.fork()
+    try:
+        watcher = os.fork()
+    except OSError:
+        # No watcher: the task never ran, and must not count as running.
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     if watcher == 0:
         try:
             os.setsid()
@@ -565,9 +570,11 @@ def task_state(folder: str, lines: int) -> Json:
     if ended is None:
         # No end written: it runs while its watcher lives (or is about to be
         # written down) and its cap has not passed.
-        limit = (get(folder, "started") or 0) + (get(folder, "seconds") or 0) + GRACE_SECONDS
+        # Without a cap it runs while its watcher lives: the sandbox may have slept meanwhile.
+        seconds = get(folder, "seconds") or 0
+        limit = (get(folder, "started") or 0) + seconds + GRACE_SECONDS
         watcher = get(folder, "watcher")
-        running = time.time() < limit and (watcher is None or alive(watcher))
+        running = (not seconds or time.time() < limit) and (watcher is None or alive(watcher))
         ended: dict[str, t.Any] = {"reason": RUNNING if running else LOST, "code": None}
     return {
         "id": os.path.basename(folder),

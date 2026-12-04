@@ -94,6 +94,8 @@ async def test_collecting_returns_what_ended_and_keeps_what_still_runs(monkeypat
         "expired": kept("expired", expires_at=time.time() - 1),
     }
     try:
+        # A look that keeps them finds the same ones and forgets none.
+        assert len(await made.collect_tasks(ctx, keep=True)) == 4 and len(ctx.mcp_tasks) == 5
         ended = {task.task_id: result for task, result in await made.collect_tasks(ctx)}
     finally:
         await made.disconnect_all()
@@ -103,3 +105,17 @@ async def test_collecting_returns_what_ended_and_keeps_what_still_runs(monkeypat
     assert ended["failed"].is_error and "no data" in ended["failed"].content[0].text
     assert ended["gone"] is None and ended["expired"] is None
     assert "expired" not in asked  # past its time: the server is not even asked
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_task_stays_for_the_turn_that_tells_the_model(monkeypatch):
+    made, asked = manager(monkeypatch, {"t1": {"status": "cancelled"}})
+    ctx = RunContext(user_id="user-1", session_id="s1", mcp_tasks={"t1": kept("t1")})
+    try:
+        await made.cancel_task(ctx, "t1")
+        # The server was asked, and the task is still expected.
+        assert asked == ["t1"] and list(ctx.mcp_tasks) == ["t1"]
+        ((_, result),) = await made.collect_tasks(ctx)
+    finally:
+        await made.disconnect_all()
+    assert result.is_error and "cancelled" in result.content[0].text and ctx.mcp_tasks == {}

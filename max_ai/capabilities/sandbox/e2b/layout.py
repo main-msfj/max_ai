@@ -55,8 +55,9 @@ class E2BSandbox(SandboxCore):
     The model's commands run as a user without sudo: they write the
     workspace, the memory and tmp, never ``setting.json`` or the skills.
 
-    The machine is paused after ``harness_sandbox_seconds`` without a
-    command, and by ``close()``; the next command wakes it with its files.
+    The machine is paused after ``harness_sandbox_idle_seconds`` without a
+    command (or the time ``keep()`` was given), and by ``close()``; the next
+    command wakes it with its files and with what was running.
     E2B keeps a paused machine until ``remove()``.
 
     ``api_key_env`` is the name of the variable with the E2B key: the key
@@ -67,6 +68,7 @@ class E2BSandbox(SandboxCore):
     """
 
     isolated = True
+    snapshot = True
 
     component_schema = E2BSandboxConfig
     component_provider_override = "max_ai.capabilities.sandbox.e2b.E2BSandbox"
@@ -124,7 +126,7 @@ class E2BSandbox(SandboxCore):
         self._ready()
         from e2b import CommandExitException, SandboxException
 
-        box = await self._start()
+        box = await self._start(timeout + SPARE)
         user = ROOT if harness else AGENT
         # Its home is a folder it may write: pip and git keep their files there.
         variables = self.environment()
@@ -184,6 +186,17 @@ class E2BSandbox(SandboxCore):
             pass
         self._box = None
 
+    async def keep(self, seconds: float) -> None:
+        """E2B pauses the machine ``seconds`` from now, unless a command comes first."""
+        self._ready()
+        from e2b import SandboxException
+
+        try:
+            box = await self._start()
+            await box.set_timeout(int(seconds))
+        except SandboxException as error:
+            raise SandboxError(f"E2B could not set the time of the sandbox of {self.name}: {error}") from error
+
     async def remove(self) -> None:
         """Delete the user's machine and everything in it, ``.agent/`` too."""
         self._ready()
@@ -197,12 +210,13 @@ class E2BSandbox(SandboxCore):
             raise SandboxError(f"E2B could not remove the sandbox of {self.name}: {error}") from error
         self._box = None
 
-    async def _start(self) -> AsyncSandbox:
-        """The user's machine, running, with its idle clock started again:
-        E2B pauses it after ``harness_sandbox_seconds`` without a command."""
+    async def _start(self, seconds: float = 0) -> AsyncSandbox:
+        """The user's machine, running, with its idle clock started again: E2B
+        pauses it after ``harness_sandbox_idle_seconds`` without a command, or
+        after ``seconds`` when what is about to run needs longer."""
         from e2b import ALL_TRAFFIC, AsyncSandbox, SandboxException, SandboxState
 
-        name, idle = self.name, int(setting.harness_sandbox_seconds)
+        name, idle = self.name, int(max(setting.harness_sandbox_idle_seconds, seconds))
         async with self._starting:
             try:
                 # 1. Known or found: connecting wakes it and moves its timeout.

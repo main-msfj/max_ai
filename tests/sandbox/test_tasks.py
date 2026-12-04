@@ -276,6 +276,27 @@ async def test_a_command_out_of_time_is_stopped_with_what_it_printed(tmp_path):
     assert not marker.exists()
 
 
+async def test_where_a_pause_keeps_the_processes_a_waited_command_has_no_cap_either(tmp_path):
+    class Sleeping(LocalSandbox):
+        snapshot = True  # stands for E2B: only the flag is looked at
+
+    sandbox = Sleeping(root=str(tmp_path)).bind("user-1")
+    await sandbox.prepare()
+    # 1. While it is waited for, its folder says no cap: sent to the background it would go on.
+    running = asyncio.ensure_future(waited(sandbox, "sleep 1; echo done", tmp_path))
+    root = Path(str(sandbox.layout.tasks)) / "s1"
+    for _ in range(100):
+        found = [path for path in root.glob("*/seconds")] if root.exists() else []
+        if found:
+            break
+        await asyncio.sleep(0.05)
+    assert json.loads(found[0].read_text()) == 0
+    assert (await running).output == "done\n"
+    # 2. One that is not sent there still stops when its wait ends.
+    ran = await waited(sandbox, "sleep 30", tmp_path, wait=0.5)
+    assert (ran.state, ran.timed_out) == ("stopped", True) and folders(sandbox) == []
+
+
 async def test_a_long_output_of_a_waited_command_goes_whole_to_a_file(tmp_path):
     sandbox = await box(tmp_path)
     ran = await waited(sandbox, "seq 1 2000", tmp_path)
@@ -356,3 +377,28 @@ async def test_what_is_asked_for_after_a_waited_command_runs_also_when_it_is_sto
     assert ran.after == "one\n"
     late = await waited(sandbox, "echo two > f.txt; sleep 30", tmp_path, wait=1, after="cat f.txt")
     assert late.timed_out and late.after == "two\n"
+
+
+async def test_where_a_pause_keeps_the_processes_a_task_has_no_cap_and_is_not_lost(tmp_path, monkeypatch):
+    class Sleeping(LocalSandbox):
+        snapshot = True  # stands for E2B: only the flag is looked at
+
+    monkeypatch.setattr(setting, "harness_task_seconds", 0.4)
+    sandbox = Sleeping(root=str(tmp_path)).bind("user-1")
+    await sandbox.prepare()
+    await sandbox.start_task("s1", "sleep 30", str(tmp_path))
+    folder = Path(str(sandbox.layout.tasks)) / "s1" / "1"
+    # 1. Past the time that would have ended it: it still runs.
+    await asyncio.sleep(1.2)
+    (task,) = await sandbox.tasks("s1")
+    assert task.state == "running" and json.loads((folder / "seconds").read_text()) == 0
+    # 2. The sandbox slept an hour, by the clock on the wall: it still runs, it is not lost.
+    (folder / "started").write_text(json.dumps(time.time() - 3600))
+    (task,) = await sandbox.tasks("s1")
+    assert task.state == "running"
+    # 3. Its watcher dies: now it is lost, as anywhere.
+    os.kill(json.loads((folder / "watcher").read_text()), signal.SIGKILL)
+    os.kill(json.loads((folder / "pid").read_text()), signal.SIGKILL)
+    await asyncio.sleep(0.3)
+    (task,) = await sandbox.tasks("s1")
+    assert task.state == "lost"
