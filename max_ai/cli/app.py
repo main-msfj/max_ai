@@ -528,7 +528,7 @@ class MaxAIApp(App[None]):
         # 1. Without a name, the list to pick from; while a turn runs, how to pick.
         if not name:
             if self._busy:
-                await self._write_system("A turn is running: change the mode with shift+tab or /mode name.")
+                await self._write_system("A turn is running: change the mode with shift+tab.")
                 return
             self._mode_picker()
             return
@@ -553,6 +553,7 @@ class MaxAIApp(App[None]):
             ],
             values=[mode.value for mode in modes],
         )
+        self._stop_watching()  # a task that ends now would close the list
         self._busy, self._interrupting = True, False
         try:
             answers = (await self._ask_form([question])).get("mode", {})

@@ -325,6 +325,8 @@ def test_the_verdict_says_what_to_do_why_and_whose_rule_it_was(rules, command, a
         (["bash(git status:*)"], "git status --short", Action.ALLOW),
         (["bash(git status:*)"], "git status && npm publish", Action.NONE),  # what is joined is another command
         (["bash(git status:*)"], "git status | tee out.txt", Action.NONE),
+        (["bash(cat:*)"], "cat a.txt>b.txt", Action.NONE),  # writes, also without spaces
+        (["bash(cat:*)"], "cat a.txt>>b.txt", Action.NONE),
         (["bash(git status:*)"], "git status; npm publish", Action.NONE),
         (["bash(git status:*)", "bash(git log:*)"], "git status && git log", Action.ALLOW),  # each has its rule
         (["bash(git status && npm publish)"], "git status && npm publish", Action.ALLOW),  # kept whole, by hand
@@ -355,6 +357,7 @@ SCRIPT = f"python3 {SKILLS[0]}/render.py"
         (f"{SCRIPT} && rm a.csv", Action.ASK),  # dangerous joined after it
         (f"{SCRIPT} && npm publish", Action.NONE),  # the other part has no rule
         (f"{SCRIPT} > /ws/out.txt", Action.NONE),  # writes a file
+        (f"{SCRIPT} a.csv>/ws/out.txt", Action.NONE),  # also without spaces
         (f"{SCRIPT} $(whoami)", Action.ASK),  # cannot be read safely
         (f"{SCRIPT} .env", Action.ASK),  # names a file of keys
         ("python3 /ws/script.py", Action.NONE),  # not a skill

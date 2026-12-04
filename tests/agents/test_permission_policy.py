@@ -92,6 +92,11 @@ def test_the_policy_cannot_be_changed_once_read():
         ('python3 -c "import os"', False),
         ("python3 /ws/.agent/skills/xlsx/render.sh", False),
         ("python3 /ws/.agent/skills/pdf/old.py", False),
+        # What bash would turn into "..": the path is not read as written.
+        (r"python3 /ws/.agent/skills/xlsx/\.\./pdf/old.py", False),
+        ("python3 /ws/.agent/skills/xlsx/'.''.'/pdf/old.py", False),
+        ("python3 /ws/.agent/skills/xlsx/{.,}.{.,}/pdf/old.py", False),
+        ("python3 /ws/.agent/skills/xlsx/sub/my-script_2.py", True),
     ],
 )
 def test_only_a_python_script_inside_the_folder_of_a_given_skill_is_trusted(command: str, trusted: bool):

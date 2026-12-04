@@ -247,7 +247,10 @@ class Permissions:
     def redirects(part: str) -> bool:
         """The command sends its output to a file (``>``, ``--output``): it writes."""
         try:
-            words = shlex.split(part)
+            lexer = shlex.shlex(part, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            lexer.commenters = ""  # as shlex.split: '#' does not start a comment
+            words = list(lexer)
         except ValueError:
             return True
         return any(re.match(r"\d*&?>", word) or word.startswith("--output") for word in words)

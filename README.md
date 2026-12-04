@@ -322,9 +322,9 @@ only: `git status:*` does not allow `git status && npm publish`. A script of
 a skill this agent was given runs without asking in every mode (the `trusted` list:
 `python3 <skills folder>/…/script.py`), unless your `deny` or `ask` names it,
 and only in a sandbox that isolates (Docker, E2B): there the model cannot write
-that folder. In `LocalSandbox` it is asked like any command, and so is the script
-of a skill left in the folder from before, or one with a wrapper before it, `..`
-in the path or output sent to a file. Before any rule, the harness has its own deny list, which
+that folder. In `LocalSandbox` it follows the mode and the rules, like any
+command, and so does the script of a skill left in the folder from before, or
+one with a wrapper before it, `..` or a quote in the path, or output sent to a file. Before any rule, the harness has its own deny list, which
 no rule and no approval lifts: becoming root (`sudo`, `su`, `doas`), stopping
 or emptying the machine (`shutdown`, `mkfs`, `dd of=/dev/…`), and deleting or
 opening up everything (`rm` or `chmod -R` on `/`, the home, or one of the
@@ -352,7 +352,8 @@ task already started goes on.
 | `auto` | never runs | asked | asked | runs | the judge; asked when it is not sure |
 | `always-approve` | never runs | runs only in a sandbox that isolates (Docker, E2B); asked in `LocalSandbox` | runs | runs | runs |
 
-A call that names `setting.json` or a file of keys is asked in every mode. An MCP
+A call whose `command` or `path` names `setting.json` or a file of keys is asked
+in every mode. An MCP
 tool runs on its server, not in the sandbox, and the harness cannot know what it
 does inside: in `always-approve` it runs without asking. Use `deny` for the ones
 you never want.

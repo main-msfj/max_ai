@@ -54,6 +54,6 @@ never_kept: [sh, bash, zsh, dash, python, python3, node, deno, bun, perl, ruby, 
 harmless: [cd]
 
 # Scripts of the skills the agent was given: they run without asking.
-# {skill} is the folder of one of them.
+# {skill} is the folder of one of them; the path has nothing bash would change.
 trusted:
-  - '^python3?\s+{skill}/(?!\S*\.\.)\S+\.py(\s|$)'
+  - '^python3?\s+{skill}/(?!\S*\.\.)[\w./-]+\.py(\s|$)'

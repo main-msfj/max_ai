@@ -169,3 +169,26 @@ async def test_a_change_of_mode_reaches_the_turn_that_is_running():
     agent._dispatchers[ctx.user_id, "s1"] = dispatcher  # as while its turn runs
     agent.set_permission_mode(ctx, ASK)
     assert isinstance(dispatcher.hook, HarnessToolHook) and dispatcher.hook.mode is ASK
+
+
+async def test_a_change_of_mode_while_the_turn_gets_ready_reaches_it(monkeypatch: pytest.MonkeyPatch):
+    from max_ai.agents import Agent
+    from tests.middleware.fakes import FakeClient, say
+
+    agent = Agent("a", "d", "i", FakeClient(say("done")))
+    ctx = RunContext(user_id="ana", session_id="s1")
+    agent.set_permission_mode(ctx, ALWAYS)
+    built, prompt = [], agent._prompt
+
+    async def dispatcher(*args, **kwargs):
+        built.append(await Agent._dispatcher(agent, *args, **kwargs))
+        return built[-1]
+
+    async def lowered(*args, **kwargs):
+        agent.set_permission_mode(ctx, ASK)  # the host lowers it after the hook was built
+        return await prompt(*args, **kwargs)
+
+    monkeypatch.setattr(agent, "_dispatcher", dispatcher)
+    monkeypatch.setattr(agent, "_prompt", lowered)
+    await agent.run("hola", ctx)
+    assert isinstance(built[0].hook, HarnessToolHook) and built[0].hook.mode is ASK

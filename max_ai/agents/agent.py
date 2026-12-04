@@ -436,6 +436,9 @@ class Agent(ComponentBase[AgentSpec]):
             retry=Harness.retry_rules(self.client.retry),
         )
         turn = (ctx.user_id, ctx.session_id or ctx.run_id)
+        # The mode may have changed while the turn got ready.
+        if isinstance(dispatcher.hook, HarnessToolHook):
+            dispatcher.hook.mode = self.permission_mode(ctx)
         self._dispatchers[turn] = dispatcher
         try:
             async for event in events:
