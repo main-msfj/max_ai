@@ -31,7 +31,7 @@ jobs:
           key: fastembed-paraphrase-multilingual-MiniLM-L12-v2
 
       - name: Test
-        run: uv run pytest -q
+        run: uv run pytest -q --durations=15
         env:
           # The skills tests read GitHub: without a token the runner's shared IP runs out of calls.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
