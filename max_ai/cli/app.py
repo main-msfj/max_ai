@@ -1510,6 +1510,7 @@ class MaxAIApp(App[None]):
         self._stop_watching()
         self.context = ctx
         self._stopped.clear()
+        self._watched = False  # this conversation gets its own watch
         await self._transcript().remove_children()
         self._rail = self._summary = None
         self._tools.clear()
