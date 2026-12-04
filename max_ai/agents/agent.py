@@ -528,8 +528,14 @@ class Agent(ComponentBase[AgentSpec]):
         return registry
 
     def set_permission_mode(self, ctx: RunContext, mode: PermissionMode) -> None:
-        """The mode of one user's conversation, until the process ends. Only a host calls this."""
-        self.permission_modes[ctx.user_id, ctx.session_id or ctx.run_id] = mode
+        """The mode of one user's conversation, until the process ends; a turn that is
+        running follows it from its next tool call. Only a host calls this."""
+        key = (ctx.user_id, ctx.session_id or ctx.run_id)
+        self.permission_modes[key] = mode
+        # The turn that is running, if any: what the host sees is what runs.
+        dispatcher = self._dispatchers.get(key)
+        if dispatcher is not None and isinstance(dispatcher.hook, HarnessToolHook):
+            dispatcher.hook.mode = mode
 
     def permission_mode(self, ctx: RunContext) -> PermissionMode:
         """The mode of one user's conversation; the one of the settings when none was set."""
@@ -540,11 +546,13 @@ class Agent(ComponentBase[AgentSpec]):
         self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
-        # A script of the skills is trusted only where the model cannot write it:
+        # Only the skills this agent was given count, whatever is in the folder.
+        loaded = self.skills.skills if self.skills is not None else []
+        # A script of theirs is trusted only where the model cannot write it:
         # a sandbox that isolates (Docker, E2B).
         rules = None
         if box is not None:
-            skills = str(box.layout.skills) if box.isolated else ""
+            skills = [str(box.layout.skills / name) for name in loaded] if box.isolated else []
             rules = Permissions(rules=await box.permissions(), skills=skills)
         hook = HarnessToolHook(
             agent=self.name,
@@ -552,8 +560,6 @@ class Agent(ComponentBase[AgentSpec]):
             mode=self.permission_mode(ctx),
             isolated=box is not None and box.isolated,
         )
-        # Only the skills this agent was given can be read, whatever is in the folder.
-        loaded = self.skills.skills if self.skills is not None else []
         return ToolDispatcher(
             registry, box, hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,

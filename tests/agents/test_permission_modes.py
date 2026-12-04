@@ -119,7 +119,7 @@ async def test_the_agent_keeps_a_mode_for_each_users_conversation_and_gives_it_t
         hook = (await agent._dispatcher(await agent._registry(), box, ctx)).hook
         assert isinstance(hook, HarnessToolHook)
         assert hook.mode is mode and hook.isolated is False  # a local sandbox does not isolate
-        assert hook.permissions.skills == ""  # so none of its scripts is trusted
+        assert hook.permissions.skills == []  # so no script is trusted
     await agent.close()
 
 
@@ -133,17 +133,39 @@ def test_two_conversations_without_a_session_do_not_share_a_mode():
     assert agent.permission_mode(first) is ALWAYS and agent.permission_mode(second) is ASK
 
 
-async def test_a_sandbox_that_isolates_trusts_the_scripts_of_its_skills(tmp_path):
+async def test_a_sandbox_that_isolates_trusts_the_scripts_of_the_skills_the_agent_was_given(tmp_path):
     from max_ai.agents import Agent
+    from max_ai.capabilities.skills.local import LocalSkills
     from tests.middleware.fakes import FakeClient
 
     class Isolated(LocalSandbox):
         isolated = True  # stands for Docker or E2B: only the flag is looked at
 
-    agent = Agent("a", "d", "i", FakeClient(), sandbox=Isolated(str(tmp_path)))
+    for name in ("pdf", "other"):
+        (tmp_path / "source" / name).mkdir(parents=True)
+        (tmp_path / "source" / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Work with {name}\n---\n")
+    (tmp_path / "work").mkdir()
+    agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
+                  sandbox=Isolated(str(tmp_path / "work")),
+                  skills=LocalSkills(str(tmp_path / "source"), ["pdf"]))
     ctx = RunContext(user_id="ana", session_id="s1")
     box = await agent._sandbox(ctx)
     hook = (await agent._dispatcher(await agent._registry(), box, ctx)).hook
-    assert isinstance(hook, HarnessToolHook)
-    assert box is not None and hook.permissions.skills == str(box.layout.skills)
+    assert isinstance(hook, HarnessToolHook) and box is not None
+    # Only the skill it was given, whatever else is in the folder.
+    assert hook.permissions.skills == [str(box.layout.skills / "pdf")]
     await agent.close()
+
+
+async def test_a_change_of_mode_reaches_the_turn_that_is_running():
+    from max_ai.agents import Agent
+    from tests.middleware.fakes import FakeClient
+
+    agent = Agent("a", "d", "i", FakeClient())
+    ctx = RunContext(user_id="ana", session_id="s1")
+    agent.set_permission_mode(ctx, ALWAYS)
+    dispatcher = await agent._dispatcher(await agent._registry(), None, ctx)
+    agent._dispatchers[ctx.user_id, "s1"] = dispatcher  # as while its turn runs
+    agent.set_permission_mode(ctx, ASK)
+    assert isinstance(dispatcher.hook, HarnessToolHook) and dispatcher.hook.mode is ASK

@@ -76,10 +76,10 @@ class Permissions:
         self,
         policy: PermissionPolicy | None = None,
         rules: Mapping[str, list[str]] | None = None,
-        skills: str = "",
+        skills: list[str] | None = None,
     ) -> None:
         self.policy = policy or PermissionPolicy.load()
-        self.skills = skills  # the skills folder of the sandbox; empty: nothing is trusted
+        self.skills = skills or []  # the folders of the agent's skills; none: nothing is trusted
         given = rules or {}
         self.allow = list(given.get("allow", []))
         self.ask = list(given.get("ask", []))
@@ -137,13 +137,8 @@ class Permissions:
         return tool_name == self.BASH and bool(words) and words[0] in self.policy.harmless
 
     def trusted(self, tool_name: str, part: str) -> bool:
-        """A script of the agent's own skills, run as written and sending nothing to a file."""
-        return (
-            tool_name == self.BASH
-            and bool(self.skills)
-            and not self.redirects(part)
-            and self.policy.trusts(part, self.skills)
-        )
+        """A script of one of the agent's skills, run as written and sending nothing to a file."""
+        return tool_name == self.BASH and not self.redirects(part) and self.policy.trusts(part, self.skills)
 
     def forbidden(self, tool_name: str, target: str) -> str | None:
         """Why this call never runs, in any mode: the policy's own deny list, which no user's

@@ -20,7 +20,7 @@ class PermissionPolicy(BaseModel):
 
     DEFAULT: t.ClassVar[Path] = Path(__file__).with_name("default.yml")
     PATTERNS: t.ClassVar[tuple[str, ...]] = ("deny", "dangerous", "piped", "secrets", "trusted")
-    SKILLS: t.ClassVar[str] = "{skills}"  # stands for the skills folder in a trusted pattern
+    SKILL: t.ClassVar[str] = "{skill}"  # stands for the folder of a skill in a trusted pattern
 
     deny: list[str]  # patterns: never run
     dangerous: list[str]  # patterns: always asked
@@ -63,9 +63,13 @@ class PermissionPolicy(BaseModel):
         """Whether one of the patterns of the list ``name`` is found in ``text``."""
         return any(pattern.search(text) for pattern in self._compiled[name])
 
-    def trusts(self, command: str, skills: str) -> bool:
-        """Whether ``command`` runs a script of the folder ``skills`` as a trusted pattern says."""
-        return any(re.search(pattern.replace(self.SKILLS, re.escape(skills)), command) for pattern in self.trusted)
+    def trusts(self, command: str, skills: list[str]) -> bool:
+        """Whether ``command`` runs a script of one of the folders ``skills`` as a trusted pattern says."""
+        return any(
+            re.search(pattern.replace(self.SKILL, re.escape(folder)), command)
+            for folder in skills
+            for pattern in self.trusted
+        )
 
     @staticmethod
     def _compile(name: str, pattern: str) -> re.Pattern[str]:

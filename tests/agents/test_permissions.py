@@ -343,8 +343,8 @@ def test_a_rule_without_a_pattern_may_name_every_tool_of_a_server(kind):
     assert rules.decide("read_file", {"path": "notes.md"}).action is Action.NONE
 
 
-SKILLS = "/ws/.agent/skills"
-SCRIPT = f"python3 {SKILLS}/xlsx/render.py"
+SKILLS = ["/ws/.agent/skills/xlsx"]  # the one skill the agent was given
+SCRIPT = f"python3 {SKILLS[0]}/render.py"
 
 
 @pytest.mark.parametrize(
@@ -358,6 +358,7 @@ SCRIPT = f"python3 {SKILLS}/xlsx/render.py"
         (f"{SCRIPT} $(whoami)", Action.ASK),  # cannot be read safely
         (f"{SCRIPT} .env", Action.ASK),  # names a file of keys
         ("python3 /ws/script.py", Action.NONE),  # not a skill
+        ("python3 /ws/.agent/skills/pdf/old.py", Action.NONE),  # a skill left from before
     ],
 )
 def test_a_script_of_the_skills_runs_without_asking_and_nothing_else_does(command: str, action: Action):

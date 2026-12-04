@@ -516,9 +516,6 @@ class MaxAIApp(App[None]):
         line = Text("mode: ", style=DIM)
         line.append(mode.value, style=self._mode_style(mode))
         line.append(f" · {self._mode_note(mode)}", style=DIM)
-        # A turn already running keeps the mode it began with.
-        if self._job is not None:
-            line.append(" · from the next turn", style=DIM)
         await self._mount(NoteLine(line), on_rail=False)
 
     async def action_cycle_mode(self) -> None:

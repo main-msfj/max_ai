@@ -319,11 +319,12 @@ tools; for bash the exact command, `bash(pytest -q)`, or a word prefix,
 `exa__*` is a whole MCP server. Deny wins, then ask, then allow; a compound
 command needs every part allowed, and a prefix rule speaks for one command
 only: `git status:*` does not allow `git status && npm publish`. A script of
-the agent's own skills runs without asking in every mode (the `trusted` list:
+a skill this agent was given runs without asking in every mode (the `trusted` list:
 `python3 <skills folder>/…/script.py`), unless your `deny` or `ask` names it,
 and only in a sandbox that isolates (Docker, E2B): there the model cannot write
-that folder. In `LocalSandbox` it is asked like any command, and so is one with
-a wrapper before it, `..` in the path or output sent to a file. Before any rule, the harness has its own deny list, which
+that folder. In `LocalSandbox` it is asked like any command, and so is the script
+of a skill left in the folder from before, or one with a wrapper before it, `..`
+in the path or output sent to a file. Before any rule, the harness has its own deny list, which
 no rule and no approval lifts: becoming root (`sudo`, `su`, `doas`), stopping
 or emptying the machine (`shutdown`, `mkfs`, `dd of=/dev/…`), and deleting or
 opening up everything (`rm` or `chmod -R` on `/`, the home, or one of the
@@ -342,7 +343,8 @@ a host changes it with `agent.set_permission_mode(ctx, mode)`. The mode
 lives in the agent's memory, one per user and conversation: it is never saved
 with the conversation, so it cannot be changed by editing stored data, and a
 restart goes back to the default. The model has no way to change it. A change
-counts from the next turn: a turn that is running, and a background task, go on.
+counts from the next tool call, also in a turn that is running; a background
+task already started goes on.
 
 | Mode | Denied | Dangerous | Your `ask` | Your `allow` | No rule, the tool would ask |
 |---|---|---|---|---|---|
@@ -350,7 +352,10 @@ counts from the next turn: a turn that is running, and a background task, go on.
 | `auto` | never runs | asked | asked | runs | the judge; asked when it is not sure |
 | `always-approve` | never runs | runs only in a sandbox that isolates (Docker, E2B); asked in `LocalSandbox` | runs | runs | runs |
 
-A call that names `setting.json` or a file of keys is asked in every mode.
+A call that names `setting.json` or a file of keys is asked in every mode. An MCP
+tool runs on its server, not in the sandbox, and the harness cannot know what it
+does inside: in `always-approve` it runs without asking. Use `deny` for the ones
+you never want.
 
 **Judge (the mode `auto`)** (`permission/judge.py`): set
 `HARNESS_JUDGE_MODEL` (and `OPENROUTER_API_KEY`) and, in the mode `auto`, a call
