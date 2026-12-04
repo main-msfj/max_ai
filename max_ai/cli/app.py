@@ -84,6 +84,7 @@ from .blocks import (
     tool_summary,
 )
 from .events import event_line
+from .settings import SettingsScreen
 from .theme import (
     BACKGROUND,
     BORDER,
@@ -115,6 +116,7 @@ COMMANDS = {
     "/session": "show this conversation's id and how to resume it",
     "/clear": "start a new conversation (same as /new)",
     "/mode": "pick the permission mode from a list, or name it: /mode auto",
+    "/settings": "see and edit your permission rules (setting.json) as JSON",
     "/thinking": "show or hide thinking boxes",
     "/verbose": "show or hide what each tool got and gave, and runtime events",
     "/workspace": "show or hide the files of this session",
@@ -574,6 +576,53 @@ class MaxAIApp(App[None]):
         if picked:
             await self._set_mode(PermissionMode(picked))
 
+    async def _settings_command(self) -> None:
+        """``/settings``: the user's rules of setting.json in an editor, changed whole."""
+        box = self._box()
+        if box is None:
+            await self._write_system("This agent has no sandbox: there are no rules to keep.")
+        elif self._busy:
+            await self._write_system("A turn is running: open /settings when it ends.")
+        else:
+            self._edit_rules(box)
+
+    @work(exclusive=True, group="agent")
+    async def _edit_rules(self, box: SandboxCore) -> None:
+        """The editor, then what changed in it goes to setting.json; it counts from the next turn."""
+        # 1. The rules as they are; a sandbox never used yet is made first.
+        try:
+            try:
+                before = await box.permissions()
+            except Exception:  # noqa: BLE001 — no .agent/ yet: made, then read again
+                await box.prepare()
+                before = await box.permissions()
+        except Exception as error:  # noqa: BLE001 — the editor must not kill the UI
+            await self._write_system(f"The rules could not be read: {error}", style=ERROR)
+            return
+        # 2. The editor; esc leaves them as they were.
+        self._stop_watching()  # a task that ends now would start a turn under the editor
+        self._busy = True
+        try:
+            after = await self.push_screen_wait(SettingsScreen(before))
+        finally:
+            self._busy = False
+            self._refresh_status()
+        if after is None:
+            return
+        # 3. Only what changed is written: the rules taken out, then the new ones.
+        gone = [(kind, rule) for kind in after for rule in before.get(kind, []) if rule not in after[kind]]
+        new = [(kind, rule) for kind in after for rule in after[kind] if rule not in before.get(kind, [])]
+        try:
+            for kind, rule in gone:
+                await box.remove_permission(kind, rule)
+            for kind, rule in new:
+                await box.add_permission(kind, rule)
+        except Exception as error:  # noqa: BLE001 — a failed write must not kill the UI
+            await self._write_system(f"The rules were not all kept: {error}", style=ERROR)
+            return
+        said = f"{len(new)} added, {len(gone)} taken out" if new or gone else "nothing changed"
+        await self._write_system(f"setting.json: {said}", style=SUCCESS)
+
     async def _pick(self, question: Question) -> str:
         """One list to pick from; what was picked, or nothing when esc left it."""
         self._stop_watching()  # a task that ends now would close the list
@@ -663,7 +712,10 @@ class MaxAIApp(App[None]):
         self._refresh_usage()
 
     def action_interrupt(self) -> None:
-        # 1. Esc first closes what is open on top: panel, typing, menu.
+        # 1. Esc first closes what is open on top: the editor, panel, typing, menu.
+        if isinstance(self.screen, SettingsScreen):
+            self.screen.action_leave()
+            return
         if self._info().display:
             self._info().hide()
             return
@@ -727,6 +779,10 @@ class MaxAIApp(App[None]):
             self._run_shell(value[1:].strip())
         else:
             self._start_turn(self._expand_file_mentions(value))
+
+    def on_unmount(self) -> None:
+        # The CLI closes: no watch outlives it, or closing would wait for its next look.
+        self._stop_watching()
 
     def _stop_watching(self) -> None:
         watch, self._watch = self._watch, None
@@ -921,6 +977,8 @@ class MaxAIApp(App[None]):
             self.action_toggle_sidebar()
         elif command == "/mode":
             await self._mode_command(args.strip().lower())
+        elif command == "/settings":
+            await self._settings_command()
         elif command == "/theme":
             await self._theme(args.strip().lower())
         elif command in ("/exit", "/quit"):
@@ -1480,7 +1538,7 @@ class MaxAIApp(App[None]):
             return
         kept.extend(Permissions().rules_for(name, record.parameters))
         # The rule itself is not shown: it is as long as the command.
-        where = "change it in setting.json" if saved else "for this call only"
+        where = "change it in /settings" if saved else "for this call only"
         line = self._system_line(f"{name}: always allowed · {where}", SUCCESS)
         note = NoteLine(line)
         self._approved[record.id] = (note, line)

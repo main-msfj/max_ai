@@ -248,7 +248,7 @@ async def test_a_tool_is_its_title_alone_until_verbose_and_the_lines_of_a_turn_a
         kept: list[str] = []
         await app._apply_approval(again, 1, kept)
         await pilot.pause(0.1)
-        assert "○ bash: always allowed · change it in setting.json" in lines()
+        assert "○ bash: always allowed · change it in /settings" in lines()
         assert kept == ["bash(ls:*)"] and not any("bash(ls" in line for line in lines())
         await app.action_toggle_verbose()
         await pilot.pause(0.1)
