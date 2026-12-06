@@ -35,6 +35,7 @@ from ..base.session_store import CoreSessionStore
 from ..base.tools import CoreTool
 from ..capabilities.loop import ReactLoop
 from ..capabilities.sandbox.local import LocalSandbox
+from ..capabilities.session_store.sqlite import SQLiteSessionStore
 from ..capabilities.tools.ask_user import AskUserTool
 from ..capabilities.tools.todos import WriteTodosTool
 from ..config import setting
@@ -216,6 +217,13 @@ class MaxAIApp(App[None]):
         Binding("pagedown", "scroll_transcript(1)", "Scroll down", show=False),
         Binding("ctrl+c", "quit", "Quit"),
     ]
+
+    @staticmethod
+    def sessions_file(agent_name: str) -> Path:
+        """Where the conversations of an agent are kept when the host gives
+        no store: ``~/.max_ai/sessions/<agent>.db``."""
+        name = re.sub(r"[^\w.-]+", "_", agent_name).strip("._") or "agent"
+        return setting.max_ai_home.expanduser() / "sessions" / f"{name}.db"
 
     def __init__(
         self,
@@ -2084,17 +2092,24 @@ async def run_cli(
 ) -> None:
     """Run the Textual interface for an already configured agent.
 
-    With a ``store`` the CLI acts as a host: it saves the conversation after
-    every batch of tools and every turn, and ``/resume`` (or ``session_id``)
-    continues a saved one. ``show_thinking`` sets the initial state; ctrl+t
-    or /thinking toggles it. ``initial_context`` pins ``user_id`` and
-    ``session_id`` up front. The agent is closed when the CLI ends.
+    The CLI acts as a host: it saves the conversation after every batch of
+    tools and every turn, and ``/resume`` (or ``session_id``) continues a
+    saved one. Without a ``store`` they are kept in a SQLite file of the
+    agent in the user's folder (``MaxAIApp.sessions_file``). ``show_thinking``
+    sets the initial state; ctrl+t or /thinking toggles it.
+    ``initial_context`` pins ``user_id`` and ``session_id`` up front. The
+    agent is closed when the CLI ends.
     """
+    # 1. No store given: one of the CLI's own, closed with it.
+    own = SQLiteSessionStore(MaxAIApp.sessions_file(agent.name)) if store is None else None
     app = MaxAIApp(
         agent, show_thinking=show_thinking, initial_context=initial_context,
-        store=store, user_id=user_id, session_id=session_id,
+        store=store or own, user_id=user_id, session_id=session_id,
     )
+    # 2. The interface, until the user leaves it.
     try:
         await app.run_async()
     finally:
         await agent.close()
+        if own is not None:
+            await own.disconnect()

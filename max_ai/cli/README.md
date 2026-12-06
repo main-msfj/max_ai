@@ -49,16 +49,21 @@ The CLI is a host like any other: it receives an already built `Agent`
 and only adds where conversations are saved and whose they are.
 
 ```python
-from max_ai.capabilities.session_store import LocalSessionStore
+from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.cli import run_cli          # pip install "maxai[cli]"
 
 await run_cli(                              # closes the agent at the end
     agent,
-    store=LocalSessionStore("./sessions"),  # saves after each batch of tools and turn
+    store=SQLiteSessionStore("./sessions.db"),  # optional: where conversations are saved
     user_id="user_001",
     session_id=None,                        # an id resumes that conversation
 )
 ```
+
+Without a `store` the conversations are kept in a SQLite file of the
+agent, `~/.max_ai/sessions/<agent name>.db`, saved after each batch of
+tools and each turn. `/activity` reads the spans of the turns from the
+same file, so it needs a SQLite store.
 
 `/resume` picks a saved conversation, `/new` (or `/clear`) starts a new
 session and `/session` shows the current one. A resumed conversation that
