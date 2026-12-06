@@ -4,6 +4,7 @@ import typing as t
 
 from pydantic import BaseModel, Field
 
+from ...capabilities.a2a._model import A2AAgentConfig
 from ...capabilities.mcp._model import HTTPServerConfig, StdioMCPServerConfig
 
 
@@ -27,6 +28,7 @@ class AgentSpec(BaseModel):
     knowledge: list[dict[str, t.Any]] = Field(default_factory=list)
     toolset: list[dict[str, t.Any]] = Field(default_factory=list)
     mcp: list[StdioMCPServerConfig | HTTPServerConfig] = Field(default_factory=list)
+    a2a: list[A2AAgentConfig] = Field(default_factory=list)
     output_format: dict[str, t.Any] | None = Field(
         default=None, description="JSON Schema of the final answer.",
     )

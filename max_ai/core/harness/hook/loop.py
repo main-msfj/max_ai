@@ -5,6 +5,7 @@ import typing as t
 
 from ....base.loop import AnyClient, LoopHook, LoopState
 from ....base.sandbox import SandboxCore, TaskStatus
+from ....capabilities.a2a import A2AClientManager, A2AState, A2ATool
 from ....capabilities.mcp import MCPClientManager
 from ....capabilities.memory import Memory
 from ....capabilities.tools.tasks import TaskOutputTool
@@ -19,12 +20,18 @@ logger = logging.getLogger(__name__)
 
 class HarnessLoopHook(LoopHook):
     """Around the model: the memory index stays fresh, and the tasks that
-    ended are told: the ones on the MCP servers and bash's background ones."""
+    ended are told: the ones on the MCP servers, the ones other agents ran
+    and bash's background ones."""
 
     TASK_ENDED: t.ClassVar[str] = "The task you left running with {tool} ended. Its result:\n{result}"
     TASK_LOST: t.ClassVar[str] = (
         "The task you left running with {tool} is no longer on its server; its result was lost."
     )
+    TASK_STOPPED: t.ClassVar[str] = (
+        "The task you left running with {tool} was stopped by the user.\n"
+        "Do not start it again on your own. What it said last:\n{result}"
+    )
+    AGENT_ASKS: t.ClassVar[str] = "The task you left running with {tool} stopped to ask something.\n{asks}"
     BACKGROUND_ENDED: t.ClassVar[str] = (
         "Background {state}.\nCommand: {command}\nIts last lines:\n{output}"
     )
@@ -49,6 +56,7 @@ class HarnessLoopHook(LoopHook):
         memory: Memory | None = None,
         sandbox: SandboxCore | None = None,  # already bound to the user
         mcp: MCPClientManager | None = None,
+        a2a: A2AClientManager | None = None,
         keeper: AnyClient | None = None,  # the model that keeps the memory; None = the agent's
         warn_before: int = 3,
         max_repeats: int = 3,
@@ -57,6 +65,7 @@ class HarnessLoopHook(LoopHook):
         self.memory = memory
         self.sandbox = sandbox
         self.mcp = mcp
+        self.a2a = a2a
         self.keeper = keeper
 
     async def refresh_memory(self, ctx: RunContext) -> None:
@@ -97,9 +106,11 @@ class HarnessLoopHook(LoopHook):
         await self.refresh_memory(ctx)
 
     async def notes(self, ctx: RunContext, state: LoopState) -> list[str]:
-        # The usual notes, then the tasks that ended: on the MCP servers and in the sandbox.
+        # The usual notes, then the tasks that ended: on the MCP servers, on
+        # other agents and in the sandbox.
         notes = await super().notes(ctx, state)
         notes += await self.ended_mcp_tasks(ctx)
+        notes += await self.ended_a2a_tasks(ctx)
         notes += await self.ended_tasks(ctx, state)
         return notes
 
@@ -122,6 +133,33 @@ class HarnessLoopHook(LoopHook):
             texts = [str(getattr(part, "text", "")) for part in result.content]
             text = "\n".join(text for text in texts if text) or "(no text)"
             notes.append(self.TASK_ENDED.format(tool=task.tool_name, result=text))
+        return notes
+
+    async def ended_a2a_tasks(self, ctx: RunContext) -> list[str]:
+        """The tasks of ``ctx`` on other agents that ended or ask something, one note for each."""
+        # 1. Nothing pending: the agents are not asked.
+        if self.a2a is None or not ctx.a2a_tasks:
+            return []
+        try:
+            ended = await self.a2a.collect_tasks(ctx)
+        except Exception:
+            logger.exception("The tasks of the remote agents could not be read")
+            return []
+        # 2. One note per task: lost, stopped by the user, a question, or what it said.
+        notes: list[str] = []
+        for task, answer in ended:
+            if answer is None:
+                notes.append(self.TASK_LOST.format(tool=task.tool_name))
+                continue
+            said = A2ATool.FROM.format(id=task.agent_id, text=answer.text.strip() or A2ATool.SILENT)
+            if task.stopped:
+                notes.append(self.TASK_STOPPED.format(tool=task.tool_name, result=said))
+            elif answer.state is A2AState.INPUT_REQUIRED:
+                asks = A2ATool.ASKS.format(id=task.task_id, question=said)
+                notes.append(self.AGENT_ASKS.format(tool=task.tool_name, asks=asks))
+            else:
+                result = f"({answer.state.value}) {said}"
+                notes.append(self.TASK_ENDED.format(tool=task.tool_name, result=result))
         return notes
 
     async def ended_tasks(self, ctx: RunContext, state: LoopState) -> list[str]:

@@ -23,6 +23,7 @@ from ..base.middleware import CoreMiddleware
 from ..base.sandbox import SandboxCore, TaskStatus
 from ..base.skills import SkillsCore
 from ..base.tools import CoreTool
+from ..capabilities.a2a import A2AAgentConfig, A2AClientManager, A2ATool
 from ..capabilities.mcp import MCPClientManager
 from ..capabilities.mcp._model import (
     HTTPServerConfig,
@@ -84,6 +85,7 @@ class Agent(ComponentBase[AgentSpec]):
     LISTS: t.ClassVar[tuple[tuple[str, type], ...]] = (
         ("toolset", CoreTool),
         ("mcp", MCPServerConfig),
+        ("a2a", A2AAgentConfig),
         ("knowledge", CoreKnowledgeRegistry),
         ("prompt_layers", CoreLayer),
         ("middlewares", CoreMiddleware),
@@ -98,6 +100,7 @@ class Agent(ComponentBase[AgentSpec]):
         *,
         toolset: Sequence[CoreTool] | None = None,
         mcp: Sequence[ServerConfig] | None = None,
+        a2a: Sequence[A2AAgentConfig] | None = None,
         memory: Memory | None = None,
         knowledge: Sequence[CoreKnowledgeRegistry] | None = None,
         skills: SkillsCore | None = None,
@@ -114,6 +117,7 @@ class Agent(ComponentBase[AgentSpec]):
         self.client = client
         self.toolset = list(toolset or ())
         self.mcp = list(mcp or ())
+        self.a2a = list(a2a or ())
         self.memory = memory
         self.knowledge = list(knowledge or ())
         self.skills = skills
@@ -194,7 +198,12 @@ class Agent(ComponentBase[AgentSpec]):
             self._mcp.add_server(server)
         self._mcp_lock = asyncio.Lock()
 
-        # 3. What the runs share: one lock per session, one sandbox per user.
+        # 3. The remote agents, reached when a run first needs them.
+        self._a2a = A2AClientManager()
+        for remote in self.a2a:
+            self._a2a.add_agent(remote)
+
+        # 4. What the runs share: one lock per session, one sandbox per user.
         self._locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -251,8 +260,9 @@ class Agent(ComponentBase[AgentSpec]):
             yield event
 
     async def background(self, ctx: RunContext) -> list[BackgroundTask]:
-        """How each background task ``ctx`` expects is now: bash's and the MCP
-        servers'. It only looks: the turn is the one that tells the model."""
+        """How each background task ``ctx`` expects is now: bash's, the MCP
+        servers' and the remote agents'. It only looks: the turn is the one
+        that tells the model."""
         found: list[BackgroundTask] = []
         if self._closed:
             return found
@@ -272,6 +282,15 @@ class Agent(ComponentBase[AgentSpec]):
                 if task_id in ended:
                     state = TaskStatus.LOST if ended[task_id] is None else TaskStatus.DONE
                 found.append(BackgroundTask(BackgroundType.MCP, task_id, state, str(kept["tool_name"])))
+        # 3. The remote agents': the same way.
+        if ctx.a2a_tasks:
+            said = {task.task_id: answer for task, answer in await self._a2a.collect_tasks(ctx, keep=True)}
+            for task_id, kept in ctx.a2a_tasks.items():
+                state = TaskStatus.RUNNING
+                if task_id in said:
+                    state = TaskStatus.LOST if said[task_id] is None else TaskStatus.DONE
+                name = f"{kept['tool_name']}: {kept['name']}"
+                found.append(BackgroundTask(BackgroundType.A2A, task_id, state, name))
         return found
 
     async def stop_background(self, ctx: RunContext, task: BackgroundTask) -> None:
@@ -281,7 +300,11 @@ class Agent(ComponentBase[AgentSpec]):
         if task.type is BackgroundType.MCP:
             await self._mcp.cancel_task(ctx, task.id)
             return
-        # 2. In the sandbox: the command and all it started.
+        # 2. On another agent: it is asked to cancel it.
+        if task.type is BackgroundType.A2A:
+            await self._a2a.cancel_task(ctx, task.id)
+            return
+        # 3. In the sandbox: the command and all it started.
         box = await self._sandbox(ctx)
         if box is not None and ctx.session_id:
             await box.stop_task(ctx.session_id, task.id)
@@ -347,6 +370,7 @@ class Agent(ComponentBase[AgentSpec]):
         if not first:
             return
         await self._mcp.disconnect_all()
+        await self._a2a.disconnect_all()
         # The users' sandboxes, not self.sandbox: that one has no user.
         for box in self._boxes.values():
             # Its background tasks first: one that cannot be stopped is only told.
@@ -416,7 +440,7 @@ class Agent(ComponentBase[AgentSpec]):
             # The model that writes the summaries also keeps the memory at compaction.
             keeper = getattr(self.reasoning.compaction, "client", None)
             loop_hook = HarnessLoopHook(
-                memory=self.memory, sandbox=box, mcp=self._mcp, keeper=keeper
+                memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper
             )
             # 2. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
@@ -543,6 +567,9 @@ class Agent(ComponentBase[AgentSpec]):
             async with self._mcp_lock:
                 await self._mcp.connect_all()
             tools += self._mcp.get_tools()
+        # The remote agents: one tool each; one that cannot be reached is skipped.
+        if self.a2a:
+            tools += await self._a2a.get_tools()
 
         # 2. A tool with a name already taken is left out: the first one wins.
         registry = ToolRegistry()
@@ -605,7 +632,9 @@ class Agent(ComponentBase[AgentSpec]):
             session=ctx.session_id or ctx.run_id,
             sandbox=box, skills=self.skills, memory=self.memory,
             memory_index=ctx.memory_index or "",
-            knowledge=bool(self.knowledge), extra=self.prompt_layers,
+            knowledge=bool(self.knowledge),
+            remote_agents=[tool.name for tool in registry.all_tools() if isinstance(tool, A2ATool)],
+            extra=self.prompt_layers,
         )
 
     # -------- STORED AND BUILT AGAIN -----------------------------------------
@@ -621,6 +650,7 @@ class Agent(ComponentBase[AgentSpec]):
             reasoning=dump(self.reasoning, "reasoning"),
             toolset=[dump(tool, "tool") for tool in self.toolset],
             mcp=json.loads(serialize_mcp_servers(self.mcp)),
+            a2a=list(self.a2a),
             memory=dump(self.memory, "memory") if self.memory is not None else None,
             knowledge=[dump(source, "knowledge") for source in self.knowledge],
             skills=dump(self.skills, "skills") if self.skills is not None else None,
@@ -643,6 +673,7 @@ class Agent(ComponentBase[AgentSpec]):
             reasoning=load(config.reasoning),
             toolset=[load(tool) for tool in config.toolset],
             mcp=list(config.mcp),
+            a2a=list(config.a2a),
             memory=load(config.memory),
             knowledge=[load(source) for source in config.knowledge],
             skills=load(config.skills),

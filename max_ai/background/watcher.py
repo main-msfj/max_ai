@@ -30,7 +30,7 @@ class BackgroundWatcher:
         tasks: list[BackgroundTask] = []
         # 1. One look after each wait: 5 s, 10 s, 20 s... inside the task time.
         for wait in self.waits():
-            if not ctx.tasks and not ctx.mcp_tasks:
+            if not self.expected(ctx):
                 return
             await asyncio.sleep(wait)
             tasks = await self.look(ctx)
@@ -43,6 +43,14 @@ class BackgroundWatcher:
         for task in tasks:
             if task.state is TaskStatus.RUNNING:
                 yield task
+
+    @staticmethod
+    def expected(ctx: RunContext) -> set[tuple[BackgroundType, str]]:
+        """Every background task ``ctx`` waits for, of any kind."""
+        expected = {(BackgroundType.BASH, key) for key in ctx.tasks}
+        expected |= {(BackgroundType.MCP, key) for key in ctx.mcp_tasks}
+        expected |= {(BackgroundType.A2A, key) for key in ctx.a2a_tasks}
+        return expected
 
     @staticmethod
     def waits() -> list[float]:
