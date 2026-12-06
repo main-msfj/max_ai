@@ -38,7 +38,10 @@ stack of widgets, not a text log, so every piece of a turn stays live:
 | `@relative/path` | attach a workspace file |
 | `!command` | run a shell command in the workspace |
 | `/` then `↑↓`, `tab`, `enter` | command menu: move, complete, run |
-| `/help` `/skills` `/tools` `/mcp` `/tasks` `/settings` `/resume` `/new` `/session` `/clear` `/thinking` `/verbose` `/workspace` `/theme` `/exit` | commands |
+| `/help` `/tasks` `/mode` `/settings` `/resume` `/new` `/session` `/clear` `/thinking` `/verbose` `/workspace` `/theme` `/exit` | commands |
+| `/tools` `/mcp` `/skills` | one window over the chat with three tabs (`←→` change the tab): the list at the left, the row under the cursor whole at the right; `enter` on a skill writes it in the message |
+| `/config` | a window with four tabs: mode, thinking, verbose and your rules; `enter` picks the row under the cursor (the rules open their editor) |
+| `/activity` | a window with every turn of the conversation and all it did (needs a SQLite session store) |
 | `/<skill-name> [args]` | run a skill (every loaded skill is listed in the menu) |
 | `esc` · `ctrl+t` · `ctrl+o` · `ctrl+b` · `ctrl+l` · `pgup/pgdn` | interrupt · thinking · verbose (IN and OUT of each tool, runtime events) · workspace panel · clear screen · scroll |
 

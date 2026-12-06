@@ -10,6 +10,7 @@ from max_ai.base.loop import LoopState
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.ask_user import AskUserTool
 from max_ai.cli.app import MaxAIApp
+from max_ai.cli.panel import PanelScreen
 from max_ai.cli.widgets import InfoPanel
 from max_ai.core.event_type import (
     ModelResponseEvent,
@@ -206,13 +207,17 @@ async def test_mcp_servers_are_listed_at_start_and_with_slash_mcp(tmp_path, monk
         assert any("acme_hr" in note for note in _notes(app))
         await app._run_command("/mcp")
         await pilot.pause()
-        # The listing opens in a panel above the composer, not in the transcript.
-        panel = app.query_one(InfoPanel)
-        assert panel.display
-        listing = panel.body
-        assert "send_email" in listing and "asks approval" in listing and "calculate" in listing
+        await pilot.pause(0.5)
+        # The window of the agent opens at its MCP tab: the server, then its tools.
+        screen = app.screen
+        assert isinstance(screen, PanelScreen) and screen.at == "MCP"
+        listing = [entry.line.plain for entry in screen.tabs["MCP"]]
+        assert "acme_hr" in listing[0] and "2 tools" in listing[0]
+        assert any("send_email" in line and "asks" in line for line in listing)
+        assert any("calculate" in line and "auto" in line for line in listing)
         await pilot.press("escape")
-        assert not panel.display
+        await pilot.pause(0.3)
+        assert not isinstance(app.screen, PanelScreen)
     await agent.close()
 
 

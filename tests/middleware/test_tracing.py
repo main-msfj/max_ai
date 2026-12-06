@@ -320,3 +320,30 @@ async def test_what_the_person_decided_is_on_the_tool_span_and_a_no_is_not_an_er
     await run(traced_agent(FakeClient(call("Lima"), say("24 grados")), exporter))
     auto = by_name(exporter)["execute_tool get_weather"][0].attributes
     assert "max_ai.approval.waited_ms" not in auto and "max_ai.approval.reason" not in auto
+
+
+async def test_the_spans_of_a_turn_are_kept_in_a_file_and_read_back_by_conversation(tmp_path):
+    from max_ai.capabilities.middleware.span_store import SQLiteSpanExporter
+
+    # 1. Nobody set a provider up: the middleware makes its own for the file.
+    kept = SQLiteSpanExporter(tmp_path / "deep" / "sessions.db")
+    tracing = TracingMiddleware()
+    writer = tracing.export_to(kept)
+    agent = weather_agent(FakeClient(call("Lima"), say("24 grados"), say("otra vez")), tracing)
+    await agent.run("clima en Lima", RunContext(user_id="ana", session_id="chat-1"))
+    await agent.run("y ahora", RunContext(user_id="ana", session_id="chat-2"))
+    writer.force_flush()
+
+    # 2. The turns of one conversation only, and every span of a turn in order.
+    (turn,) = kept.turns("ana", "chat-1")
+    assert turn.name == "invoke_agent weather" and turn.parent_id is None
+    assert turn.attributes["langfuse.trace.input"] == "clima en Lima"
+    spans = kept.spans(turn.trace_id)
+    names = [span.name for span in spans]
+    assert names[0] == "invoke_agent weather" and names.count("chat fake-model") == 2
+    assert "execute_tool get_weather" in names and "tool_auto_approval" in names
+    assert all(span.parent_id == turn.span_id for span in spans[1:])
+    tool = next(span for span in spans if span.name.startswith("execute_tool"))
+    assert tool.attributes["max_ai.step"] == 1 and tool.ended_ns >= tool.started_ns
+    assert kept.turns("ana", "nobody") == [] and kept.turns("luis", "chat-1") == []
+    writer.shutdown()

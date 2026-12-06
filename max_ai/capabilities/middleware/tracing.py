@@ -56,7 +56,8 @@ from ...types.completions import LLMChunk, LLMResponse, Usage
 from ...types.tool_call import ToolCallStatus
 
 if t.TYPE_CHECKING:
-    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
+    from opentelemetry.sdk.trace.export import SpanExporter
 
     from ...core.event_type import CoreEvent
     from ...core.messages import AssistantMessage
@@ -95,6 +96,21 @@ class TracingMiddleware(CoreMiddleware):
         # process, keyed by run, and end with the turn.
         self._turns: dict[str, Span] = {}
         self._steps: dict[str, int] = {}  # run → the step of the loop it is in
+
+    def export_to(self, exporter: SpanExporter) -> SpanProcessor:
+        """Send the spans to ``exporter`` too, besides wherever they already
+        go. What writes them is given back, to flush it or to shut it down."""
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        # 1. The provider in use; when nobody set one up, one of ours.
+        provider = self._provider or trace.get_tracer_provider()
+        if not isinstance(provider, TracerProvider):
+            provider = self._provider = TracerProvider()
+        # 2. Written in the background: a turn never waits for the disk.
+        processor = BatchSpanProcessor(exporter)
+        provider.add_span_processor(processor)
+        return processor
 
     # -------- TURN ---------------------------------------------------------------------
     async def turn(self, ctx: RunContext, call_next: NextTurn) -> AsyncGenerator[CoreEvent]:

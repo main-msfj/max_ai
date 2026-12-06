@@ -83,6 +83,7 @@ dev = [
 # The terminal UI (max_ai.cli).
 cli = [
     "textual>=8.2.8",
+    "opentelemetry-sdk>=1.41.0",  # /activity keeps the spans of each turn
 ]
 # Local embeddings for knowledge/memory search (downloads a small model once).
 embeddings = [
