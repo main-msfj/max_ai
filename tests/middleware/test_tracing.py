@@ -283,3 +283,40 @@ async def test_what_happens_at_one_moment_of_a_turn_is_a_span_with_no_length_sho
     assert (asked["gen_ai.tool.name"], asked["gen_ai.tool.call.id"]) == ("bash", "c1")
     # What the call was given is on the tool's own span, not repeated here.
     assert not any("command" in str(value) for value in asked.values())
+
+
+async def test_what_the_person_decided_is_on_the_tool_span_and_a_no_is_not_an_error(exporter):
+    # 1. Approved after a while: the span of the call that ran says how long the person took.
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = TracingMiddleware(tracer_provider=provider)
+    asking = weather_agent(FakeClient(call("Lima"), say("24 grados")), tracing, ask=True)
+    ctx = RunContext(user_id="ana", session_id="chat-1")
+    await asking.run("clima en Lima", ctx)
+    await asyncio.sleep(0.2)
+    await asking.approve(ctx, "c-Lima")
+    await asking.run(None, ctx)
+    waiting, ran = by_name(exporter)["execute_tool get_weather"]
+    assert "max_ai.approval.waited_ms" not in waiting.attributes  # nobody had decided yet
+    assert ran.attributes["max_ai.tool.status"] == "approved"
+    assert 200 <= ran.attributes["max_ai.approval.waited_ms"] < 5000
+
+    # 2. Rejected: said with the person's reason, as a warning and not as a failed tool.
+    exporter.clear()
+    asking = weather_agent(FakeClient(call("Lima"), say("entendido")), tracing, ask=True)
+    ctx = RunContext(user_id="ana", session_id="chat-2")
+    await asking.run("clima en Lima", ctx)
+    ctx.tool_state.records["c-Lima"].reject("not now")
+    await asking.run(None, ctx)
+    _, refused = by_name(exporter)["execute_tool get_weather"]
+    assert refused.attributes["max_ai.tool.status"] == "rejected"
+    assert refused.attributes["max_ai.approval.reason"] == "not now"
+    assert refused.status.status_code != StatusCode.ERROR
+    assert refused.attributes["langfuse.observation.level"] == "WARNING"
+    assert refused.attributes["gen_ai.tool.call.result"]
+
+    # 3. A call approved by itself says nothing of a person.
+    exporter.clear()
+    await run(traced_agent(FakeClient(call("Lima"), say("24 grados")), exporter))
+    auto = by_name(exporter)["execute_tool get_weather"][0].attributes
+    assert "max_ai.approval.waited_ms" not in auto and "max_ai.approval.reason" not in auto

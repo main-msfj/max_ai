@@ -53,6 +53,7 @@ from ...core.event_type import (
 )
 from ...errors.middleware import StopRun
 from ...types.completions import LLMChunk, LLMResponse, Usage
+from ...types.tool_call import ToolCallStatus
 
 if t.TYPE_CHECKING:
     from opentelemetry.sdk.trace import TracerProvider
@@ -215,12 +216,20 @@ class TracingMiddleware(CoreMiddleware):
 
     # -------- TOOLS --------------------------------------------------------------------
     async def tool(self, ctx: RunContext, record: ToolCallRecord, call_next: NextTool) -> ToolResult | None:
+        # 1. What the person decided, when one did: how long it took and what they said.
+        decided = record.approval_decided_at
+        asked_person = decided is not None and not record.was_auto_approved
+        rejected = record.status is ToolCallStatus.REJECTED
         span = self._child(ctx, f"execute_tool {record.tool_name}", {
             "gen_ai.operation.name": "execute_tool",
             "gen_ai.tool.name": record.tool_name,
             "gen_ai.tool.call.id": record.id,
             "gen_ai.tool.call.arguments": self._content(record.parameters),
             "max_ai.tool.status": record.status.value,
+            "max_ai.approval.waited_ms": (
+                int((decided - record.requested_at).total_seconds() * 1000) if asked_person and decided else None
+            ),
+            "max_ai.approval.reason": record.approval_reason if asked_person else None,
             "langfuse.observation.type": "tool",
         })
         try:
@@ -229,11 +238,17 @@ class TracingMiddleware(CoreMiddleware):
             self._failed(span, error)
             span.end()
             raise
-        # 1. None: it waits for a person; the next turn traces it again.
+        # 2. None: it waits for a person; the next turn traces it again.
         if result is None:
             span.set_attributes({"gen_ai.tool.call.result": "waiting for the user"})
         elif result.success:
             span.set_attributes(_clean({"gen_ai.tool.call.result": self._content(result.result)}))
+        elif rejected:
+            # The person said no: not a failure of the tool.
+            span.set_attributes(_clean({
+                "gen_ai.tool.call.result": self._content(result.error),
+                "langfuse.observation.level": "WARNING",
+            }))
         else:
             span.set_status(Status(StatusCode.ERROR, result.error or "tool failed"))
             span.set_attributes({"langfuse.observation.level": "ERROR"})
