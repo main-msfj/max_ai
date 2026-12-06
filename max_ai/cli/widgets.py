@@ -219,6 +219,9 @@ class InfoPanel(VerticalScroll):
         display: none; height: auto; max-height: 45vh; margin: 1 0 0 0; padding: 0 1;
         background: {PANEL}; border: round {PRIMARY}; scrollbar-size: 1 1;
         border-title-color: {TEXT}; border-title-style: bold; border-subtitle-color: {DIM};
+        scrollbar-background: {PANEL}; scrollbar-background-hover: {PANEL};
+        scrollbar-background-active: {PANEL}; scrollbar-color: {ELEMENT};
+        scrollbar-color-hover: {PRIMARY}; scrollbar-color-active: {PRIMARY};
     }}
     """
 

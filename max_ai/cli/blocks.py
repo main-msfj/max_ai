@@ -380,7 +380,7 @@ class CompactionBlock(FoldBlock):
         event = self.event
         kept = _plural(event.kept_message_count, "message")
         if event.pruned_only:
-            header.append("Trimmed old tool output", style=f"bold {TEXT}")
+            header.append("Compacted · old tool output trimmed, no message removed", style=f"bold {TEXT}")
         elif event.summary:
             header.append(f"Compacted · {kept} kept, the rest → summary", style=f"bold {TEXT}")
         else:

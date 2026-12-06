@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import typing as t
 from abc import ABC, abstractmethod
 
@@ -607,6 +608,7 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
         count = self.compaction.counter
         tools = dispatcher.registry.tokens(count)
         # 2. Compact; what it kept and what it cost stay in ctx and in the run.
+        started = time.monotonic()
         result = await self.compaction.compact(
             ctx.messages, client, summary=ctx.summary,
             prompt_tokens=count.count_text(self.system(ctx, prompt)), tool_tokens=tools,
@@ -638,6 +640,7 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
             tokens_after=result.tokens_after, kept_message_count=len(result.messages),
             summary=result.summary.text() if result.summary else None, usage=result.usage,
             removed=result.removed, summary_failed=result.summary_failed,
+            duration_ms=int((time.monotonic() - started) * 1000),
         )
 
     def measure(

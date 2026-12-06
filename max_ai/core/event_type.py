@@ -218,6 +218,7 @@ class CompactionEvent(AgentEvent):
     summary_failed: bool = Field(
         default=False, description="They left with no summary: it could not be written"
     )
+    duration_ms: int = Field(default=0, description="How long the whole compaction took")
 
 
 # -------- -----------------------------------------------------------

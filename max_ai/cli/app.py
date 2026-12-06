@@ -8,11 +8,13 @@ place from running to done, and any block can be expanded with a click.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import shlex
 import time
 import typing as t
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from rich.text import Text
@@ -21,6 +23,7 @@ from textual.app import App, ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, OptionList, Static, TextArea
 
@@ -31,8 +34,8 @@ from ..base.sandbox import SandboxCore, TaskStatus
 from ..base.session_store import CoreSessionStore
 from ..base.tools import CoreTool
 from ..capabilities.loop import ReactLoop
-from ..capabilities.mcp.tool import MCPTool
 from ..capabilities.sandbox.local import LocalSandbox
+from ..capabilities.session_store.sqlite import SQLiteSessionStore
 from ..capabilities.tools.ask_user import AskUserTool
 from ..capabilities.tools.todos import WriteTodosTool
 from ..config import setting
@@ -63,6 +66,7 @@ from ..types.permission import PermissionMode
 from ..types.run_context import RunContext
 from ..types.todos import Todo
 from ..types.tool_call import ToolCallRecord, ToolResult
+from .activity import Activity
 from .blocks import (
     BASH,
     SPINNER,
@@ -84,7 +88,8 @@ from .blocks import (
     tool_summary,
 )
 from .events import event_line
-from .settings import SettingsScreen
+from .panel import Catalog, Entry, PanelScreen, Tabs
+from .settings import Rules, SettingsScreen
 from .theme import (
     BACKGROUND,
     BORDER,
@@ -105,12 +110,17 @@ from .theme import (
 )
 from .widgets import CommandMenu, InfoPanel, PromptEditor, WorkspaceTree
 
+if t.TYPE_CHECKING:
+    from ..capabilities.middleware.span_store import SavedSpan
+
 COMMANDS = {
     "/help": "show commands and shortcuts",
-    "/skills": "list the agent's skills",
-    "/tools": "list the tools the agent can call",
-    "/mcp": "list the MCP servers with their tools",
+    "/tools": "a window with the agent's tools, MCP servers and skills, open at its tools",
+    "/mcp": "the same window, open at the MCP servers",
+    "/skills": "the same window, open at the skills",
+    "/config": "a window to see and change the mode, thinking, verbose and your rules",
     "/tasks": "list the tasks running in the background, and stop one",
+    "/activity": "a window with the latest 50 turns: what each did and how long each part took",
     "/resume": "pick a saved conversation and continue it",
     "/new": "start a new conversation (the current one stays saved)",
     "/session": "show this conversation's id and how to resume it",
@@ -170,6 +180,7 @@ class MaxAIApp(App[None]):
     HELD = "Task {id} ({name}) is still running. You will be told how it went when you come back."
     HELD_ASLEEP = " It sleeps with the sandbox and goes on then."
     STOPPED = "Task {id} stopped. The agent reads it with your next message."
+    NO_ACTIVITY = "Activity is kept with the conversations: start the CLI with a SQLite session store."
     RULE_WIDTH = 60  # a rule longer than this is not repeated in the "always" option
     CSS = f"""
     Screen {{ background: {BACKGROUND}; }}
@@ -206,6 +217,13 @@ class MaxAIApp(App[None]):
         Binding("pagedown", "scroll_transcript(1)", "Scroll down", show=False),
         Binding("ctrl+c", "quit", "Quit"),
     ]
+
+    @staticmethod
+    def sessions_file(agent_name: str) -> Path:
+        """Where the conversations of an agent are kept when the host gives
+        no store: ``~/.max_ai/sessions/<agent>.db``."""
+        name = re.sub(r"[^\w.-]+", "_", agent_name).strip("._") or "agent"
+        return setting.max_ai_home.expanduser() / "sessions" / f"{name}.db"
 
     def __init__(
         self,
@@ -244,6 +262,7 @@ class MaxAIApp(App[None]):
         self._watch: asyncio.Task[None] | None = None
         self._watched = False  # the last look is done: nobody asks again until a turn
         self._stopped: set[tuple[BackgroundType, str]] = set()  # stopped from /tasks, not told to the model yet
+        self._activity = Activity.open(agent, store)  # None: the spans of the turns are not kept
         self._agent_name = agent.name
         self._form: QuestionForm | None = None
         self._todo_call_ids: set[str] = set()
@@ -588,16 +607,26 @@ class MaxAIApp(App[None]):
 
     @work(exclusive=True, group="agent")
     async def _edit_rules(self, box: SandboxCore) -> None:
-        """The editor, then what changed in it goes to setting.json; it counts from the next turn."""
-        # 1. The rules as they are; a sandbox never used yet is made first.
+        """``/settings``: the editor of the rules, on its own."""
+        await self._change_rules(box)
+
+    async def _rules(self, box: SandboxCore) -> Rules | None:
+        """The user's rules as they are; a sandbox never used yet is made first. None: it said why."""
         try:
             try:
-                before = await box.permissions()
+                return await box.permissions()
             except Exception:  # noqa: BLE001 — no .agent/ yet: made, then read again
                 await box.prepare()
-                before = await box.permissions()
-        except Exception as error:  # noqa: BLE001 — the editor must not kill the UI
+                return await box.permissions()
+        except Exception as error:  # noqa: BLE001 — the window must not kill the UI
             await self._write_system(f"The rules could not be read: {error}", style=ERROR)
+            return None
+
+    async def _change_rules(self, box: SandboxCore) -> None:
+        """The editor, then what changed in it goes to setting.json; it counts from the next turn."""
+        # 1. The rules as they are.
+        before = await self._rules(box)
+        if before is None:
             return
         # 2. The editor; esc leaves them as they were.
         self._stop_watching()  # a task that ends now would start a turn under the editor
@@ -698,6 +727,12 @@ class MaxAIApp(App[None]):
         printed, _ = await process.communicate()
         return printed.decode("utf-8", errors="replace")
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Under a window only esc and quit are the app's: its other keys
+        would change what the window shows."""
+        stack = self.screen_stack  # empty while the app starts or closes
+        return action in ("interrupt", "quit") or not (stack and isinstance(stack[-1], ModalScreen))
+
     def action_toggle_thinking(self) -> None:
         self.show_thinking = not self.show_thinking
         for block in self.query(ThinkingBlock):
@@ -713,7 +748,7 @@ class MaxAIApp(App[None]):
 
     def action_interrupt(self) -> None:
         # 1. Esc first closes what is open on top: the editor, panel, typing, menu.
-        if isinstance(self.screen, SettingsScreen):
+        if isinstance(self.screen, (SettingsScreen, PanelScreen)):
             self.screen.action_leave()
             return
         if self._info().display:
@@ -783,6 +818,8 @@ class MaxAIApp(App[None]):
     def on_unmount(self) -> None:
         # The CLI closes: no watch outlives it, or closing would wait for its next look.
         self._stop_watching()
+        if self._activity is not None:
+            self._activity.close()
 
     def _stop_watching(self) -> None:
         watch, self._watch = self._watch, None
@@ -921,6 +958,128 @@ class MaxAIApp(App[None]):
         prompt.move_cursor(prompt.document.end)
         self._close_menu()
 
+    # The commands that open a window, and the tab of the agent's window each opens at.
+    WINDOWS: t.ClassVar[dict[str, str]] = {
+        "/tools": Catalog.TOOLS, "/mcp": Catalog.MCP, "/skills": Catalog.SKILLS, "/config": "", "/activity": "",
+    }
+
+    async def _open(self, command: str) -> None:
+        """A command that opens a window: not while a turn runs, it would cover its questions."""
+        if self._busy:
+            await self._write_system(f"A turn is running: open {command} when it ends.")
+        elif command == "/config":
+            self._show_config()
+        elif command != "/activity":
+            self._show_catalog(self.WINDOWS[command])
+        elif self._activity is None:
+            await self._write_system(self.NO_ACTIVITY)
+        else:
+            self._show_activity(self._activity)
+
+    async def _window(self, screen: PanelScreen) -> str | None:
+        """A window over the chat until it is closed: what was picked in it, if anything."""
+        self._stop_watching()  # a task that ends now would start a turn under the window
+        self._info().hide()  # a panel left open would take the first esc
+        self._busy = True
+        try:
+            return await self.push_screen_wait(screen)
+        finally:
+            self._busy = False
+            self._refresh_status()
+
+    @work(exclusive=True, group="agent")
+    async def _show_catalog(self, tab: str) -> None:
+        """The agent's tools, MCP servers and skills in one window, open at ``tab``."""
+        servers = [server.server_id for server in self.agent.mcp]
+        tabs = Catalog.tabs(await self._all_tools(), servers, self._skills)
+        picked = await self._window(PanelScreen("Agent", tabs, tab, hint="enter on a skill writes it"))
+        # A skill picked is left written in the message, ready for its task.
+        if picked:
+            prompt = self.query_one("#prompt", TextArea)
+            prompt.text = picked
+            prompt.move_cursor(prompt.document.end)
+            prompt.focus()
+
+    @work(exclusive=True, group="agent")
+    async def _show_config(self) -> None:
+        """``/config``: a tab each for the mode, thinking, verbose and the rules; enter picks the row."""
+        box, first = self._box(), ""
+        while True:
+            # 1. The window, with the rules as they are now.
+            rules = await self._rules(box) if box is not None else None
+            picked = await self._window(PanelScreen(
+                "Config", self._config(rules), first, hint="enter pick", on_pick=partial(self._config_change, rules),
+            ))
+            # 2. The rules have their own editor; when it closes, back to the window on their tab.
+            if picked != self.RULES or box is None:
+                return
+            await self._change_rules(box)
+            first = self.RULES
+
+    RULES: t.ClassVar[str] = "Settings"  # the tab of the rules, and the key of its row that opens the editor
+
+    async def _config_change(self, rules: Rules | None, key: str) -> Tabs | None:
+        """Enter on a row of /config: what it names is set, and the tabs again. None: the rules, edited apart."""
+        name, _, value = key.partition(":")
+        if name == "mode":
+            self.agent.set_permission_mode(self.context, PermissionMode(value))
+            self._refresh_usage()
+        elif name == "thinking" and (value == "shown") != self.show_thinking:
+            self.action_toggle_thinking()
+        elif name == "verbose" and (value == "on") != self.verbose:
+            await self.action_toggle_verbose()
+        elif name == self.RULES:
+            return None
+        return self._config(rules)
+
+    def _config(self, rules: Rules | None) -> Tabs:
+        """The tabs of /config: under each, what it can be set to, the one in use marked."""
+        # 1. The mode, thinking and verbose: a row for each value they take.
+        thinking = "shown" if self.show_thinking else "hidden"
+        verbose = "on" if self.verbose else "off"
+        tabs: Tabs = {
+            "Mode": [
+                self._choice("mode", mode.value, mode is self._mode(), self._mode_note(mode), "shift+tab in the chat")
+                for mode in PermissionMode
+            ],
+            "Thinking": [
+                self._choice("thinking", "shown", thinking == "shown", "What the model thinks before it answers, "
+                             "folded into a one-line box above its answer.", "ctrl+t in the chat"),
+                self._choice("thinking", "hidden", thinking == "hidden", "Only the answer is seen. What it thought "
+                             "is kept: showing it again brings it back.", "ctrl+t in the chat"),
+            ],
+            "Verbose": [
+                self._choice("verbose", "off", verbose == "off", "A tool is one line: what it did.",
+                             "ctrl+o in the chat"),
+                self._choice("verbose", "on", verbose == "on", "What each tool got and gave, and the runtime "
+                             "events of the turn.", "ctrl+o in the chat"),
+            ],
+        }
+        # 2. The rules: a row to edit them, then each one as it is kept.
+        if rules is None:
+            tabs[self.RULES] = Catalog.nothing("No rules: this agent has no sandbox, or they could not be read.")
+            return tabs
+        kept = {kind: rules.get(kind, []) for kind in Permissions.KINDS}
+        whole = Text("setting.json · permissions\n", style=f"bold {PRIMARY}")
+        whole.append(f"{SettingsScreen.counts(kept)} · they count from the next turn\n\n", style=MUTED)
+        whole.append(json.dumps(kept, indent=2), style=TEXT)
+        tabs[self.RULES] = [Entry(Text("edit the rules as JSON", style=f"bold {TEXT}"), whole, key=self.RULES)]
+        for kind, rule in ((kind, rule) for kind in kept for rule in kept[kind]):
+            line = Text(f"{kind:<7}", style=MUTED).append(rule, style=TEXT)
+            tabs[self.RULES].append(Entry(line, Text(f"{kind}\n", style=f"bold {PRIMARY}").append(rule, style=TEXT)))
+        return tabs
+
+    @staticmethod
+    def _choice(name: str, value: str, used: bool, about: str, also: str) -> Entry:
+        """One value a thing of /config can take: its row, and at the right what it does."""
+        line = Text("● " if used else "○ ", style=PRIMARY if used else MUTED)
+        line.append(value, style=f"bold {TEXT}" if used else MUTED)
+        line.append("   in use" if used else "", style=MUTED)
+        detail = Text(f"{value}\n", style=f"bold {PRIMARY}")
+        detail.append(f"enter picks it · {also}\n\n", style=MUTED)
+        detail.append(about, style=TEXT)
+        return Entry(line, detail, key=f"{name}:{value}")
+
     async def _run_command(self, value: str) -> None:
         self._close_menu()
         command, _, args = value.partition(" ")
@@ -935,25 +1094,8 @@ class MaxAIApp(App[None]):
         # 2. The CLI's own commands.
         if command == "/help":
             self._show("Help", self._help())
-        elif command == "/skills":
-            if not self._skills:
-                self._show("Skills", Text("This agent has no skills.", style=MUTED))
-            else:
-                body = Text(f"Run one with /name, e.g. /{self._skills[0][0]}\n\n", style=DIM)
-                for name, description in self._skills:
-                    body.append(f"  /{name:<18}", style=f"bold {PRIMARY}")
-                    body.append(f"{description}\n", style=MUTED)
-                self._show("Skills", body)
-        elif command == "/tools":
-            body = Text()
-            for tool in await self._all_tools():
-                body.append(f"  {tool.name:<22}", style=f"bold {PRIMARY}")
-                if self._asks(tool):
-                    body.append("asks approval · ", style=WARNING)
-                body.append(f"{self._first_line(tool.description)}\n", style=MUTED)
-            self._show("Tools", body)
-        elif command == "/mcp":
-            await self._show_mcp()
+        elif command in self.WINDOWS:
+            await self._open(command)
         elif command == "/tasks":
             await self._show_tasks()
         elif command in ("/new", "/clear"):
@@ -1024,33 +1166,9 @@ class MaxAIApp(App[None]):
         return registry.all_tools()
 
     @staticmethod
-    def _asks(tool: CoreTool) -> bool:
-        """The tool asks before it runs, unless setting.json allows it."""
-        return "ask" in str(getattr(tool.approval_mode, "value", tool.approval_mode)).lower()
-
-    @staticmethod
     def _first_line(text: str | None) -> str:
         lines = (text or "").strip().splitlines()
         return lines[0][:80] if lines else ""
-
-    async def _show_mcp(self) -> None:
-        """/mcp: each server with its tools, connecting them if needed."""
-        servers = [server.server_id for server in self.agent.mcp]
-        if not servers:
-            self._show("MCP servers", Text("This agent has no MCP servers.", style=MUTED))
-            return
-        tools = [tool for tool in await self._all_tools() if isinstance(tool, MCPTool)]
-        body = Text()
-        for sid in servers:
-            body.append(f"  {sid}\n", style=f"bold {PRIMARY}")
-            mine = [tool for tool in tools if tool.server_id == sid]
-            if not mine:
-                body.append("    not connected\n", style=WARNING)
-            for tool in mine:
-                ask = self._asks(tool)
-                body.append(f"    {tool.name.removeprefix(sid + '_'):<26}", style="bold")
-                body.append("asks approval\n" if ask else "auto\n", style=WARNING if ask else DIM)
-        self._show("MCP servers", body)
 
     async def _show_tasks(self) -> None:
         """The background tasks of this conversation: a list to stop one
@@ -1091,6 +1209,31 @@ class MaxAIApp(App[None]):
             body.append(f"{self._first_line(task.command)}\n", style=TEXT if running else MUTED)
         body.append("\nThe agent is told when one ends. While one runs, /tasks stops it.", style=DIM)
         self._show("Background tasks", body)
+
+    @work(exclusive=True, group="agent")
+    async def _show_activity(self, activity: Activity) -> None:
+        """The latest turns of this conversation with all each did, in a window of its own."""
+        # 1. The turns kept, the newest first, each with its spans.
+        sid = self.context.session_id or ""
+
+        def read() -> list[tuple[SavedSpan, list[SavedSpan]]]:
+            return [(turn, activity.spans(turn.trace_id)) for turn in activity.turns(self.user_id, sid)]
+
+        try:
+            turns = await asyncio.to_thread(read)
+            rows = Activity.entries(turns)
+        except Exception as error:  # noqa: BLE001 — the window must not kill the UI
+            await self._write_system(f"The activity could not be read: {error}", style=ERROR)
+            return
+        # /new or /resume while it was read: those turns are of another conversation.
+        if (self.context.session_id or "") != sid:
+            return
+        if not turns:
+            await self._write_system("No turn of this conversation is kept yet.")
+            return
+        # 2. The window; the chat below stays as it is.
+        heading = f"Activity · {len(turns)} turn{'s' if len(turns) != 1 else ''}"
+        await self._window(PanelScreen(heading, {"Activity": rows}))
 
     @work(exclusive=True, group="agent")
     async def _stop_task(self, running: list[BackgroundTask]) -> None:
@@ -1952,17 +2095,32 @@ async def run_cli(
 ) -> None:
     """Run the Textual interface for an already configured agent.
 
-    With a ``store`` the CLI acts as a host: it saves the conversation after
-    every batch of tools and every turn, and ``/resume`` (or ``session_id``)
-    continues a saved one. ``show_thinking`` sets the initial state; ctrl+t
-    or /thinking toggles it. ``initial_context`` pins ``user_id`` and
-    ``session_id`` up front. The agent is closed when the CLI ends.
+    The CLI acts as a host: it saves the conversation after every batch of
+    tools and every turn, and ``/resume`` (or ``session_id``) continues a
+    saved one. Without a ``store`` they are kept in a SQLite file of the
+    agent in the user's folder (``MaxAIApp.sessions_file``). ``show_thinking``
+    sets the initial state; ctrl+t or /thinking toggles it.
+    ``initial_context`` pins ``user_id`` and ``session_id`` up front. The
+    agent is closed when the CLI ends.
     """
+    # 1. No store given: one of the CLI's own, closed with it.
+    own = None
+    if store is None:
+        # Conversations are private: only the user opens their folder and their file.
+        file = MaxAIApp.sessions_file(agent.name)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.parent.chmod(0o700)
+        file.touch(mode=0o600)
+        file.chmod(0o600)
+        store = own = SQLiteSessionStore(file)
     app = MaxAIApp(
         agent, show_thinking=show_thinking, initial_context=initial_context,
         store=store, user_id=user_id, session_id=session_id,
     )
+    # 2. The interface, until the user leaves it.
     try:
         await app.run_async()
     finally:
         await agent.close()
+        if own is not None:
+            await own.disconnect()

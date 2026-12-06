@@ -38,7 +38,10 @@ stack of widgets, not a text log, so every piece of a turn stays live:
 | `@relative/path` | attach a workspace file |
 | `!command` | run a shell command in the workspace |
 | `/` then `↑↓`, `tab`, `enter` | command menu: move, complete, run |
-| `/help` `/skills` `/tools` `/mcp` `/tasks` `/settings` `/resume` `/new` `/session` `/clear` `/thinking` `/verbose` `/workspace` `/theme` `/exit` | commands |
+| `/help` `/tasks` `/mode` `/settings` `/resume` `/new` `/session` `/clear` `/thinking` `/verbose` `/workspace` `/theme` `/exit` | commands |
+| `/tools` `/mcp` `/skills` | one window over the chat with three tabs (`←→` change the tab, `shift+↑↓` scroll the right side): the list at the left, the row under the cursor whole at the right; `enter` on a skill writes it in the message |
+| `/config` | a window with four tabs: mode, thinking, verbose and your rules; `enter` picks the row under the cursor (the rules open their editor) |
+| `/activity` | a window with the latest 50 turns of the conversation and all each did (needs a SQLite session store) |
 | `/<skill-name> [args]` | run a skill (every loaded skill is listed in the menu) |
 | `esc` · `ctrl+t` · `ctrl+o` · `ctrl+b` · `ctrl+l` · `pgup/pgdn` | interrupt · thinking · verbose (IN and OUT of each tool, runtime events) · workspace panel · clear screen · scroll |
 
@@ -46,16 +49,21 @@ The CLI is a host like any other: it receives an already built `Agent`
 and only adds where conversations are saved and whose they are.
 
 ```python
-from max_ai.capabilities.session_store import LocalSessionStore
+from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.cli import run_cli          # pip install "maxai[cli]"
 
 await run_cli(                              # closes the agent at the end
     agent,
-    store=LocalSessionStore("./sessions"),  # saves after each batch of tools and turn
+    store=SQLiteSessionStore("./sessions.db"),  # optional: where conversations are saved
     user_id="user_001",
     session_id=None,                        # an id resumes that conversation
 )
 ```
+
+Without a `store` the conversations are kept in a SQLite file of the
+agent, `~/.max_ai/sessions/<agent name>.db` (only you can read it), saved after each batch of
+tools and each turn. `/activity` reads the spans of the turns from the
+same file, so it needs a SQLite store.
 
 `/resume` picks a saved conversation, `/new` (or `/clear`) starts a new
 session and `/session` shows the current one. A resumed conversation that
