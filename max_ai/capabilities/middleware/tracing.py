@@ -245,7 +245,7 @@ class TracingMiddleware(CoreMiddleware):
             "max_ai.approval.waited_ms": (
                 int((decided - record.requested_at).total_seconds() * 1000) if asked_person and decided else None
             ),
-            "max_ai.approval.reason": record.approval_reason if asked_person else None,
+            "max_ai.approval.reason": self._content(record.approval_reason) if asked_person else None,
             "langfuse.observation.type": "tool",
         })
         try:
@@ -301,9 +301,9 @@ class TracingMiddleware(CoreMiddleware):
             "max_ai.step": step, "langfuse.observation.metadata.step": step,
         }
 
-    @staticmethod
-    def _mark(event: CoreEvent) -> tuple[str, dict[str, t.Any]] | None:
-        """What happened at one moment of the turn, with its name; None for the rest."""
+    def _mark(self, event: CoreEvent) -> tuple[str, dict[str, t.Any]] | None:
+        """What happened at one moment of the turn, with its name; None for
+        the rest. Its text is content: left out when content is."""
         if isinstance(event, ModelRetryEvent):
             return "model_retry", {
                 "max_ai.retry.attempt": event.attempt, "max_ai.retry.max_attempts": event.max_attempts,
@@ -312,12 +312,13 @@ class TracingMiddleware(CoreMiddleware):
             }
         if isinstance(event, LoopNoticeEvent):
             return "loop_notice", {
-                "max_ai.notice.kind": event.kind, "langfuse.observation.output": event.message or None,
+                "max_ai.notice.kind": event.kind,
+                "langfuse.observation.output": self._content(event.message or None),
             }
         if isinstance(event, ToolApprovalEvent):
             return "tool_approval", {
                 "gen_ai.tool.name": event.tool_name, "gen_ai.tool.call.id": event.tool_call_id,
-                "max_ai.approval.reason": event.reason_for_approval,
+                "max_ai.approval.reason": self._content(event.reason_for_approval),
             }
         if isinstance(event, ToolAutoApprovalEvent):
             return "tool_auto_approval", {

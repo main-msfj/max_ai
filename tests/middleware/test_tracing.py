@@ -285,6 +285,29 @@ async def test_what_happens_at_one_moment_of_a_turn_is_a_span_with_no_length_sho
     assert not any("command" in str(value) for value in asked.values())
 
 
+async def test_the_text_of_a_moment_is_left_out_when_content_is(exporter):
+    from max_ai.core.event_type import LoopNoticeEvent, ToolApprovalEvent
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = TracingMiddleware(tracer_provider=provider, capture_content=False)
+
+    async def turn():
+        yield LoopNoticeEvent(source="loop", kind="task_ended", message="Task 1 ended: cat secrets.txt …")
+        yield ToolApprovalEvent(
+            source="t", tool_call_id="c1", tool_name="bash", parameters={"command": "ls"},
+            reason_for_approval="rm -rf build is dangerous",
+        )
+
+    async for _ in tracing.turn(RunContext(user_id="ana", session_id="chat-1"), turn):
+        pass
+    spans = by_name(exporter)
+    # What kind of moment it was stays; what it said does not.
+    assert spans["loop_notice"][0].attributes["max_ai.notice.kind"] == "task_ended"
+    assert "langfuse.observation.output" not in spans["loop_notice"][0].attributes
+    assert "max_ai.approval.reason" not in spans["tool_approval"][0].attributes
+
+
 async def test_what_the_person_decided_is_on_the_tool_span_and_a_no_is_not_an_error(exporter):
     # 1. Approved after a while: the span of the call that ran says how long the person took.
     provider = TracerProvider()

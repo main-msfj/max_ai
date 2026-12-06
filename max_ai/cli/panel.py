@@ -45,6 +45,8 @@ class PanelScreen(ModalScreen[str | None]):
     BINDINGS = [
         Binding("left", "tab(-1)", show=False),
         Binding("right,tab", "tab(1)", show=False),
+        Binding("shift+up", "detail(-1)", show=False),
+        Binding("shift+down", "detail(1)", show=False),
     ]
     SCROLLBAR = f"""scrollbar-size: 1 1; scrollbar-background: {PANEL}; scrollbar-background-hover: {PANEL};
         scrollbar-background-active: {PANEL}; scrollbar-color: {ELEMENT};
@@ -84,7 +86,7 @@ class PanelScreen(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical() as box:
             box.border_title = self.heading
-            moves = "←→ tab · ↑↓ move" if len(self.tabs) > 1 else "↑↓ move"
+            moves = ("←→ tab · " if len(self.tabs) > 1 else "") + "↑↓ move · shift+↑↓ read the right side"
             box.border_subtitle = " · ".join(part for part in (moves, self.hint, "esc close") if part)
             yield Static(id="panel-tabs")
             with Horizontal():
@@ -111,28 +113,35 @@ class PanelScreen(ModalScreen[str | None]):
         entries = self.tabs[name]
         rows = self.query_one(OptionList)
         rows.clear_options()
-        rows.add_options([Option(entry.line, disabled=entry.disabled) for entry in entries])
+        # Each row says its tab: a key that arrives late is not taken for a row of another tab.
+        rows.add_options([
+            Option(entry.line, id=f"{name}:{index}", disabled=entry.disabled) for index, entry in enumerate(entries)
+        ])
         self.query_one("#panel-detail", Static).update("")
         free = [index for index, entry in enumerate(entries) if not entry.disabled]
         if free:
             rows.highlighted = row if row in free else free[0]
 
-    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
-        # A row of the tab just left may still arrive: it names no row of this one.
+    def entry(self, option: Option) -> Entry | None:
+        """The row ``option`` stands for; None when it is of a tab already left."""
+        tab, _, index = (option.id or "").rpartition(":")
         entries = self.tabs[self.at]
-        if event.option_index >= len(entries):
-            return
-        self.query_one("#panel-detail", Static).update(entries[event.option_index].detail)
-        self.query_one(VerticalScroll).scroll_home(animate=False)
+        return entries[int(index)] if tab == self.at and int(index) < len(entries) else None
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        entry = self.entry(event.option)
+        if entry is not None:
+            self.query_one("#panel-detail", Static).update(entry.detail)
+            self.query_one(VerticalScroll).scroll_home(animate=False)
 
     async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         """Enter on a row: what its key does, when it has one."""
         event.stop()
         # A second enter after the window closed, or on a row of the tab just left, does nothing.
-        entries = self.tabs[self.at]
-        if not self.is_current or event.option_index >= len(entries) or not entries[event.option_index].key:
+        entry = self.entry(event.option)
+        if not self.is_current or entry is None or not entry.key:
             return
-        key = entries[event.option_index].key
+        key = entry.key
         tabs = await self.on_pick(key) if self.on_pick is not None else None
         if not self.is_current:
             return
@@ -145,6 +154,11 @@ class PanelScreen(ModalScreen[str | None]):
     def action_tab(self, step: int) -> None:
         names = list(self.tabs)
         self.show(names[(names.index(self.at) + step) % len(names)])
+
+    def action_detail(self, step: int) -> None:
+        """shift+↑↓: the right side moves a page, to read what does not fit."""
+        side = self.query_one(VerticalScroll)
+        side.scroll_to(y=side.scroll_y + step * max(side.size.height - 2, 1), animate=False)
 
     def action_leave(self) -> None:
         if self.is_current:

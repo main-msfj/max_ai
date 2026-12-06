@@ -120,7 +120,7 @@ COMMANDS = {
     "/skills": "the same window, open at the skills",
     "/config": "a window to see and change the mode, thinking, verbose and your rules",
     "/tasks": "list the tasks running in the background, and stop one",
-    "/activity": "a window with every turn: what it did and how long each part took",
+    "/activity": "a window with the latest 50 turns: what each did and how long each part took",
     "/resume": "pick a saved conversation and continue it",
     "/new": "start a new conversation (the current one stays saved)",
     "/session": "show this conversation's id and how to resume it",
@@ -1212,7 +1212,7 @@ class MaxAIApp(App[None]):
 
     @work(exclusive=True, group="agent")
     async def _show_activity(self, activity: Activity) -> None:
-        """Every turn of this conversation with all it did, in a window of its own."""
+        """The latest turns of this conversation with all each did, in a window of its own."""
         # 1. The turns kept, the newest first, each with its spans.
         sid = self.context.session_id or ""
 
@@ -1224,6 +1224,9 @@ class MaxAIApp(App[None]):
             rows = Activity.entries(turns)
         except Exception as error:  # noqa: BLE001 — the window must not kill the UI
             await self._write_system(f"The activity could not be read: {error}", style=ERROR)
+            return
+        # /new or /resume while it was read: those turns are of another conversation.
+        if (self.context.session_id or "") != sid:
             return
         if not turns:
             await self._write_system("No turn of this conversation is kept yet.")
@@ -2101,10 +2104,18 @@ async def run_cli(
     agent is closed when the CLI ends.
     """
     # 1. No store given: one of the CLI's own, closed with it.
-    own = SQLiteSessionStore(MaxAIApp.sessions_file(agent.name)) if store is None else None
+    own = None
+    if store is None:
+        # Conversations are private: only the user opens their folder and their file.
+        file = MaxAIApp.sessions_file(agent.name)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.parent.chmod(0o700)
+        file.touch(mode=0o600)
+        file.chmod(0o600)
+        store = own = SQLiteSessionStore(file)
     app = MaxAIApp(
         agent, show_thinking=show_thinking, initial_context=initial_context,
-        store=store or own, user_id=user_id, session_id=session_id,
+        store=store, user_id=user_id, session_id=session_id,
     )
     # 2. The interface, until the user leaves it.
     try:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from textual.widgets import Static
+from textual.widgets import OptionList, Static
 
 from max_ai.cli.app import MaxAIApp
 from max_ai.cli.blocks import NoteLine
@@ -36,6 +36,9 @@ async def test_tools_mcp_and_skills_are_tabs_of_one_window(tmp_path):
             assert list(screen.tabs) == ["Tools", "MCP", "Skills"]
             first = screen.tabs["Tools"][0].line.plain.split()[0]
             assert first in detail(app) and "parameters" in detail(app)
+            # shift+↓ moves the right side, for what does not fit; the cursor stays on its row.
+            await pilot.press("shift+down", "shift+up")
+            assert screen.query_one(OptionList).highlighted == 0
             # 2. → goes to the next tab and around; the chat got nothing.
             await pilot.press("tab")
             assert screen.at == "MCP" and "no MCP servers" in screen.tabs["MCP"][0].line.plain
