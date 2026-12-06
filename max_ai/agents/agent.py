@@ -24,6 +24,7 @@ from ..base.sandbox import SandboxCore, TaskStatus
 from ..base.skills import SkillsCore
 from ..base.tools import CoreTool
 from ..capabilities.a2a import A2AAgentConfig, A2AClientManager, A2ATool
+from ..capabilities.a2a._model import A2ATask
 from ..capabilities.mcp import MCPClientManager
 from ..capabilities.mcp._model import (
     HTTPServerConfig,
@@ -289,8 +290,8 @@ class Agent(ComponentBase[AgentSpec]):
                 state = TaskStatus.RUNNING
                 if key in said:
                     state = TaskStatus.LOST if said[key] is None else TaskStatus.DONE
-                name = f"{kept['tool_name']}: {kept['name']}"
-                found.append(BackgroundTask(BackgroundType.A2A, key, state, name))
+                task = A2ATask.model_validate(kept)
+                found.append(BackgroundTask(BackgroundType.A2A, key, state, f"{task.tool_name}: {task.name}"))
         return found
 
     async def stop_background(self, ctx: RunContext, task: BackgroundTask) -> None:

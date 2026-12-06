@@ -101,7 +101,7 @@ async def test_an_mcp_task_whose_result_was_lost_asks_before_it_runs_again():
     task = MCPTask(task_id="t1", server_id="srv", tool_name="build")
 
     class Lost(MCPClientManager):
-        async def collect_tasks(self, ctx):
+        async def collect_tasks(self, ctx, keep=False):
             return [(task, None)]
 
     ctx = RunContext(user_id="u", session_id="s", mcp_tasks={"t1": task.model_dump()})
@@ -109,3 +109,5 @@ async def test_an_mcp_task_whose_result_was_lost_asks_before_it_runs_again():
     assert await hook.notes(ctx, LoopState()) == [
         HarnessLoopHook.TASK_LOST.format(tool="build") + HarnessLoopHook.BACKGROUND_AGAIN,
     ]
+    # Told once: the hook forgets it when its note is written.
+    assert ctx.mcp_tasks == {}

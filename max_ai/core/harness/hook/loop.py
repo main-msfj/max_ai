@@ -3,10 +3,14 @@
 import logging
 import typing as t
 
+from mcp.types import CallToolResult
+
 from ....base.loop import AnyClient, LoopHook, LoopState
-from ....base.sandbox import SandboxCore, TaskStatus
+from ....base.sandbox import SandboxCore, TaskState, TaskStatus
 from ....capabilities.a2a import A2AClientManager, A2AState, A2ATool
+from ....capabilities.a2a._model import A2AAnswer, A2ATask
 from ....capabilities.mcp import MCPClientManager
+from ....capabilities.mcp.task import MCPTask
 from ....capabilities.memory import Memory
 from ....capabilities.tools.tasks import TaskOutputTool
 from ....config import setting
@@ -106,27 +110,33 @@ class HarnessLoopHook(LoopHook):
         await self.refresh_memory(ctx)
 
     async def notes(self, ctx: RunContext, state: LoopState) -> list[str]:
-        # The usual notes, then the tasks that ended: on the MCP servers, on
-        # other agents and in the sandbox.
         notes = await super().notes(ctx, state)
-        notes += await self.ended_mcp_tasks(ctx)
-        notes += await self.ended_a2a_tasks(ctx)
-        notes += await self.ended_tasks(ctx, state)
+        # 1. Every kind of task is looked at. None is forgotten yet: a turn
+        #    cancelled while someone is asked loses nothing.
+        mcp = await self.look_mcp(ctx)
+        a2a = await self.look_a2a(ctx)
+        bash = await self.look_bash(ctx)
+        # 2. No wait from here on: each one that ended is forgotten and its note written.
+        notes += self.mcp_notes(ctx, mcp)
+        notes += self.a2a_notes(ctx, a2a)
+        notes += self.bash_notes(ctx, state, bash)
         return notes
 
-    async def ended_mcp_tasks(self, ctx: RunContext) -> list[str]:
-        """The MCP tasks of ``ctx`` that ended, one note for each."""
-        # 1. Nothing pending: the servers are not asked.
+    async def look_mcp(self, ctx: RunContext) -> list[tuple[MCPTask, CallToolResult | None]]:
+        """The MCP tasks of ``ctx`` that ended; they stay in ``ctx``."""
         if self.mcp is None or not ctx.mcp_tasks:
             return []
         try:
-            ended = await self.mcp.collect_tasks(ctx)
+            return await self.mcp.collect_tasks(ctx, keep=True)
         except Exception:
             logger.exception("The MCP tasks could not be read")
             return []
-        # 2. One note per task, with its result or saying it was lost.
+
+    def mcp_notes(self, ctx: RunContext, ended: list[tuple[MCPTask, CallToolResult | None]]) -> list[str]:
+        """Forget each MCP task that ended and return its note: its result, or that it was lost."""
         notes: list[str] = []
         for task, result in ended:
+            ctx.mcp_tasks.pop(task.task_id, None)
             if result is None:
                 notes.append(self.TASK_LOST.format(tool=task.tool_name) + self.BACKGROUND_AGAIN)
                 continue
@@ -135,19 +145,22 @@ class HarnessLoopHook(LoopHook):
             notes.append(self.TASK_ENDED.format(tool=task.tool_name, result=text))
         return notes
 
-    async def ended_a2a_tasks(self, ctx: RunContext) -> list[str]:
-        """The tasks of ``ctx`` on other agents that ended or ask something, one note for each."""
-        # 1. Nothing pending: the agents are not asked.
+    async def look_a2a(self, ctx: RunContext) -> list[tuple[A2ATask, A2AAnswer | None]]:
+        """The tasks of ``ctx`` on other agents that ended or ask something; they stay in ``ctx``."""
         if self.a2a is None or not ctx.a2a_tasks:
             return []
         try:
-            ended = await self.a2a.collect_tasks(ctx)
+            return await self.a2a.collect_tasks(ctx, keep=True)
         except Exception:
             logger.exception("The tasks of the remote agents could not be read")
             return []
-        # 2. One note per task: stopped by the user, lost, a question, or what it said.
+
+    def a2a_notes(self, ctx: RunContext, ended: list[tuple[A2ATask, A2AAnswer | None]]) -> list[str]:
+        """Forget each of those tasks and return its note: stopped by the user,
+        lost, a question, or what it said."""
         notes: list[str] = []
         for task, answer in ended:
+            ctx.a2a_tasks.pop(task.key, None)
             text = answer.text.strip() if answer is not None else ""
             said = A2ATool.FROM.format(id=task.agent_id, text=text or A2ATool.SILENT)
             # Stopped: the user asked, and the agent cancelled it or no longer has it.
@@ -163,19 +176,23 @@ class HarnessLoopHook(LoopHook):
                 notes.append(self.TASK_ENDED.format(tool=task.tool_name, result=result))
         return notes
 
-    async def ended_tasks(self, ctx: RunContext, state: LoopState) -> list[str]:
-        """The background tasks of ``ctx`` that ended: forget them and
-        return one note for each. One that still runs is said once a turn."""
-        # 1. Nothing pending: the sandbox is not asked.
+    async def look_bash(self, ctx: RunContext) -> dict[str, TaskState] | None:
+        """How the sandbox has the background tasks of ``ctx``, by id; None
+        when there is nothing to ask or it could not be read."""
         if self.sandbox is None or not ctx.tasks or not ctx.session_id:
-            return []
+            return None
         try:
             found = await self.sandbox.tasks(ctx.session_id, lines=self.BACKGROUND_LINES)
         except Exception:
             logger.exception("The background tasks could not be read")
+            return None
+        return {task.id: task for task in found}
+
+    def bash_notes(self, ctx: RunContext, state: LoopState, known: dict[str, TaskState] | None) -> list[str]:
+        """Forget each background task that ended and return its note. One
+        that still runs is said once a turn."""
+        if known is None or self.sandbox is None:
             return []
-        # 2. One note per task that no longer runs, told once.
-        known = {task.id: task for task in found}
         notes: list[str] = []
         for task_id, command in list(ctx.tasks.items()):
             task = known.get(task_id)
