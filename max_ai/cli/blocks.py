@@ -425,6 +425,29 @@ class PastSummaryBlock(FoldBlock):
         return Text(self.summary)
 
 
+class TaskNoteBlock(FoldBlock):
+    """The harness's note of a task that ended on a server or another agent:
+    what happened as its header, what the task said below."""
+
+    DEFAULT_CSS = f"""
+    TaskNoteBlock, TaskNoteBlock:hover {{ border: none; padding: 0 0 0 2; margin: 0; }}
+    TaskNoteBlock > .body {{ color: {MUTED}; max-height: 8; padding: 0 0 0 2; }}
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        note, _, result = message.partition("\n")
+        self.note, self.result = note.removesuffix(" Its result:"), result.strip()
+
+    def _header(self) -> Text:
+        header = Text("○ ", style=SYSTEM)
+        header.append(self.note, style=f"italic {SYSTEM}")
+        return self._fold_hint(header)
+
+    def _body(self) -> Text:
+        return Text(self.result)
+
+
 def time_ago(moment: t.Any) -> str:
     """``just now`` / ``5 min ago`` / ``3 h ago`` / ``yesterday`` / ``22 Sep``."""
     from datetime import datetime, timezone
@@ -1008,14 +1031,16 @@ class ToolBlock(Vertical):
     def approval(cls, tool_name: str, parameters: dict[str, t.Any], why: str | None) -> Text:
         """What the user sees when a call asks to run: what it is, what
         goes in, and why it is asked."""
-        # 1. The same title as the tool's block: its name and what it does.
+        # 1. The same title as the tool's block: its name and, for a command or
+        #    a file, what it does. Plain arguments are said once, under IN.
         card = Text("● ", style=f"bold {PRIMARY}")
         card.append(tool_label(tool_name), style=f"bold {TEXT}")
-        if summary := tool_summary(tool_name, parameters):
+        changed = changes(tool_name, parameters)
+        summary = tool_summary(tool_name, parameters)
+        if summary and (changed or tool_name == BASH):
             card.append(f"  {summary}", style=TEXT if tool_name != BASH else MUTED)
 
         # 2. What goes in: the lines of a file tool, the whole command, or the arguments.
-        changed = changes(tool_name, parameters)
         if changed:
             given = cls.diff(changed, first_line(tool_name, None), cls.CARD_LINES)
         elif tool_name == BASH:

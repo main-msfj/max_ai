@@ -76,6 +76,7 @@ from .blocks import (
     PastSummaryBlock,
     Question,
     QuestionForm,
+    TaskNoteBlock,
     ThinkingBlock,
     TodoBlock,
     ToolBlock,
@@ -115,9 +116,10 @@ if t.TYPE_CHECKING:
 
 COMMANDS = {
     "/help": "show commands and shortcuts",
-    "/tools": "a window with the agent's tools, MCP servers and skills, open at its tools",
+    "/tools": "a window with the agent's tools, MCP servers, skills and other agents, open at its tools",
     "/mcp": "the same window, open at the MCP servers",
     "/skills": "the same window, open at the skills",
+    "/agents": "the same window, open at the other agents it can talk to",
     "/config": "a window to see and change the mode, thinking, verbose and your rules",
     "/tasks": "list the tasks running in the background, and stop one",
     "/activity": "a window with the latest 50 turns: what each did and how long each part took",
@@ -179,7 +181,7 @@ class MaxAIApp(App[None]):
     TITLE = "MaxAI"
     HELD = "Task {id} ({name}) is still running. You will be told how it went when you come back."
     HELD_ASLEEP = " It sleeps with the sandbox and goes on then."
-    STOPPED = "Task {id} stopped. The agent reads it with your next message."
+    STOPPED = "Stopped. The agent reads it with your next message."
     NO_ACTIVITY = "Activity is kept with the conversations: start the CLI with a SQLite session store."
     RULE_WIDTH = 60  # a rule longer than this is not repeated in the "always" option
     CSS = f"""
@@ -413,7 +415,7 @@ class MaxAIApp(App[None]):
         if self._tasks_running() != self._tasks_shown:
             self._refresh_usage()
         # Idle with background tasks: the one that ends starts its own turn.
-        waiting = self.context.tasks or self.context.mcp_tasks
+        waiting = BackgroundWatcher.expected(self.context)
         if not self._busy and waiting and self._watch is None and not self._watched:
             self._watch = asyncio.ensure_future(self._watch_tasks(self.context))
 
@@ -500,8 +502,7 @@ class MaxAIApp(App[None]):
     def _tasks_running(self) -> int:
         """The background tasks still expected, without the ones stopped from /tasks."""
         # Told to the model by now: forgotten.
-        expected = {(BackgroundType.BASH, key) for key in self.context.tasks}
-        expected |= {(BackgroundType.MCP, key) for key in self.context.mcp_tasks}
+        expected = BackgroundWatcher.expected(self.context)
         self._stopped &= expected
         return len(expected - self._stopped)
 
@@ -960,7 +961,8 @@ class MaxAIApp(App[None]):
 
     # The commands that open a window, and the tab of the agent's window each opens at.
     WINDOWS: t.ClassVar[dict[str, str]] = {
-        "/tools": Catalog.TOOLS, "/mcp": Catalog.MCP, "/skills": Catalog.SKILLS, "/config": "", "/activity": "",
+        "/tools": Catalog.TOOLS, "/mcp": Catalog.MCP, "/skills": Catalog.SKILLS, "/agents": Catalog.AGENTS,
+        "/config": "", "/activity": "",
     }
 
     async def _open(self, command: str) -> None:
@@ -989,9 +991,9 @@ class MaxAIApp(App[None]):
 
     @work(exclusive=True, group="agent")
     async def _show_catalog(self, tab: str) -> None:
-        """The agent's tools, MCP servers and skills in one window, open at ``tab``."""
+        """The agent's tools, MCP servers, skills and remote agents in one window, open at ``tab``."""
         servers = [server.server_id for server in self.agent.mcp]
-        tabs = Catalog.tabs(await self._all_tools(), servers, self._skills)
+        tabs = Catalog.tabs(await self._all_tools(), servers, self._skills, self.agent.a2a)
         picked = await self._window(PanelScreen("Agent", tabs, tab, hint="enter on a skill writes it"))
         # A skill picked is left written in the message, ready for its task.
         if picked:
@@ -1171,9 +1173,9 @@ class MaxAIApp(App[None]):
         return lines[0][:80] if lines else ""
 
     async def _show_tasks(self) -> None:
-        """The background tasks of this conversation: a list to stop one
-        while some run, else the ones of bash as the sandbox has them."""
-        # 1. Some still run, of bash or on an MCP server: a list to stop one from here.
+        """The background tasks of this conversation, of bash, the MCP servers
+        and other agents: a list to stop one while some run, else how each ended."""
+        # 1. Some still run: a list to stop one from here.
         try:
             found = await self.agent.background(self.context)
         except Exception:  # noqa: BLE001 — the list must not kill the UI
@@ -1185,30 +1187,38 @@ class MaxAIApp(App[None]):
         if running:
             self._stop_task(running)
             return
-        # 2. The rest live in the sandbox: without one there is none.
+        # 2. None runs: bash's as the sandbox keeps them, the others until the model is told.
         box, sid = self._box(), self.context.session_id
-        if box is None or not sid:
-            self._show("Background tasks", Text("This agent runs no commands.", style=MUTED))
-            return
         try:
-            tasks = await box.tasks(sid, lines=0)
+            kept = await box.tasks(sid, lines=0) if box is not None and sid else []
         except Exception as error:  # noqa: BLE001 — the panel must not kill the UI
             self._show("Background tasks", Text(f"They could not be read: {error}", style=WARNING))
             return
-        if not tasks:
+        others = [task for task in found if task.type is not BackgroundType.BASH]
+        if not kept and not others:
             self._show("Background tasks", Text("None in this conversation.", style=MUTED))
             return
-        # 3. One line each: its number, how it is, when it started, its command.
+        # 3. One line each: its kind and id, how it is, when it started, what it runs.
         body = Text()
-        for task in tasks:
-            running = task.state is TaskStatus.RUNNING
+        for task in kept:
             said = task.state.value + (f" ({task.code})" if task.code is not None else "")
-            body.append(f"  {task.id:<4}", style=f"bold {PRIMARY}")
-            body.append(f"{said:<12}", style=TEXT if running else MUTED)
-            body.append(f"{self._ago(time.time() - task.started):<10}", style=DIM)
-            body.append(f"{self._first_line(task.command)}\n", style=TEXT if running else MUTED)
+            ago = self._ago(time.time() - task.started)
+            live = task.state is TaskStatus.RUNNING
+            body.append_text(self._task_line(BackgroundType.BASH, task.id, said, ago, task.command, live))
+        for task in others:
+            said = "stopped" if (task.type, task.id) in self._stopped else task.state.value
+            body.append_text(self._task_line(task.type, task.id, said, "", task.name, False))
         body.append("\nThe agent is told when one ends. While one runs, /tasks stops it.", style=DIM)
         self._show("Background tasks", body)
+
+    @classmethod
+    def _task_line(cls, kind: BackgroundType, task_id: str, said: str, ago: str, name: str, live: bool) -> Text:
+        """One background task as a line; a long id is cut to its first characters."""
+        line = Text(f"  {kind.value:<6}{task_id[:8]:<10}", style=f"bold {PRIMARY}")
+        line.append(f"{said:<12}", style=TEXT if live else MUTED)
+        line.append(f"{ago:<10}", style=DIM)
+        line.append(f"{cls._first_line(name)}\n", style=TEXT if live else MUTED)
+        return line
 
     @work(exclusive=True, group="agent")
     async def _show_activity(self, activity: Activity) -> None:
@@ -1255,7 +1265,7 @@ class MaxAIApp(App[None]):
             await self._write_system(f"Task {task.id} could not be stopped: {error}", style=ERROR)
             return
         self._stopped.add((task.type, task.id))
-        await self._write_system(self.STOPPED.format(id=task.id), style=SUCCESS)
+        await self._write_system(self.STOPPED, style=SUCCESS)
 
     @staticmethod
     def _ago(seconds: float) -> str:
@@ -1400,7 +1410,11 @@ class MaxAIApp(App[None]):
             await self._mount(NoteLine(self._task_result(event.message)))
             return
         if isinstance(event, LoopNoticeEvent) and event.message.startswith(_MCP_NOTE):
-            await self._mount(NoteLine(f"○ {event.message.splitlines()[0]}", style=SYSTEM))
+            # With what the task said below it; a note that is one line stays a line.
+            if "\n" in event.message.strip():
+                await self._mount(TaskNoteBlock(event.message))
+            else:
+                await self._mount(NoteLine(f"○ {event.message.strip()}", style=SYSTEM))
             return
         # The iteration is not a line: Done counts the model calls, with their limit in verbose.
         if isinstance(event, ReasoningIterationEvent):
