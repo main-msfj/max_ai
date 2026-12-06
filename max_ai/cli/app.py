@@ -1189,17 +1189,17 @@ class MaxAIApp(App[None]):
             return
         # 2. None runs: bash's as the sandbox keeps them, the others until the model is told.
         box, sid = self._box(), self.context.session_id
+        body = Text()
         try:
             kept = await box.tasks(sid, lines=0) if box is not None and sid else []
         except Exception as error:  # noqa: BLE001 — the panel must not kill the UI
-            self._show("Background tasks", Text(f"They could not be read: {error}", style=WARNING))
-            return
+            kept = []
+            body.append(f"  Bash's could not be read: {error}\n", style=WARNING)
         others = [task for task in found if task.type is not BackgroundType.BASH]
-        if not kept and not others:
+        if not kept and not others and not body:
             self._show("Background tasks", Text("None in this conversation.", style=MUTED))
             return
         # 3. One line each: its kind and id, how it is, when it started, what it runs.
-        body = Text()
         for task in kept:
             said = task.state.value + (f" ({task.code})" if task.code is not None else "")
             ago = self._ago(time.time() - task.started)
@@ -1214,7 +1214,7 @@ class MaxAIApp(App[None]):
     @classmethod
     def _task_line(cls, kind: BackgroundType, task_id: str, said: str, ago: str, name: str, live: bool) -> Text:
         """One background task as a line; a long id is cut to its first characters."""
-        line = Text(f"  {kind.value:<6}{task_id[:8]:<10}", style=f"bold {PRIMARY}")
+        line = Text(f"  {kind.value:<6}{task_id.rpartition('/')[2][:8]:<10}", style=f"bold {PRIMARY}")
         line.append(f"{said:<12}", style=TEXT if live else MUTED)
         line.append(f"{ago:<10}", style=DIM)
         line.append(f"{cls._first_line(name)}\n", style=TEXT if live else MUTED)

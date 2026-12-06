@@ -284,13 +284,13 @@ class Agent(ComponentBase[AgentSpec]):
                 found.append(BackgroundTask(BackgroundType.MCP, task_id, state, str(kept["tool_name"])))
         # 3. The remote agents': the same way.
         if ctx.a2a_tasks:
-            said = {task.task_id: answer for task, answer in await self._a2a.collect_tasks(ctx, keep=True)}
-            for task_id, kept in ctx.a2a_tasks.items():
+            said = {task.key: answer for task, answer in await self._a2a.collect_tasks(ctx, keep=True)}
+            for key, kept in ctx.a2a_tasks.items():
                 state = TaskStatus.RUNNING
-                if task_id in said:
-                    state = TaskStatus.LOST if said[task_id] is None else TaskStatus.DONE
+                if key in said:
+                    state = TaskStatus.LOST if said[key] is None else TaskStatus.DONE
                 name = f"{kept['tool_name']}: {kept['name']}"
-                found.append(BackgroundTask(BackgroundType.A2A, task_id, state, name))
+                found.append(BackgroundTask(BackgroundType.A2A, key, state, name))
         return found
 
     async def stop_background(self, ctx: RunContext, task: BackgroundTask) -> None:

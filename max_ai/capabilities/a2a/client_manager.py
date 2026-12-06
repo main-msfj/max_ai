@@ -11,6 +11,7 @@ import logging
 import time
 import typing as t
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -124,8 +125,8 @@ class A2AClientManager:
         self, agent_id: str, text: str, context_id: str | None = None, task_id: str | None = None,
     ) -> A2AAnswer:
         """Say ``text`` to the agent, in the conversation ``context_id`` and to
-        the task ``task_id`` when it waits for an answer. A task is waited for
-        ``wait_seconds``; one that still runs then comes back as WORKING."""
+        the task ``task_id`` when it waits for an answer. A task just made
+        comes back as WORKING: ``wait`` looks at it for a while."""
         from a2a.helpers.proto_helpers import new_text_message
         from a2a.types.a2a_pb2 import Role, SendMessageRequest
         from a2a.utils.errors import A2AError as SDKError
@@ -136,10 +137,33 @@ class A2AClientManager:
         ))
         try:
             async for said in self._client(remote).send_message(request, context=self._context(remote)):
-                return await self._wait(remote.config, self.answer(said))
+                return self.answer(said)
         except (SDKError, httpx.HTTPError, ValueError) as error:
             raise self.failed(agent_id, error) from error
         raise A2AAgentError(f"Agent {agent_id!r} answered nothing.")
+
+    async def wait(self, agent_id: str, answer: A2AAnswer) -> A2AAnswer:
+        """A task just made says nothing yet: look at it for up to
+        ``wait_seconds``, so one that ends or asks soon is the answer of the same call."""
+        config = (await self.connect(agent_id)).config
+        deadline, delay = time.monotonic() + config.wait_seconds, 0.1
+        while answer.state is A2AState.WORKING and answer.task_id:
+            # 1. A pause, inside the time left.
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            await asyncio.sleep(min(delay, left))
+            delay = min(delay * 2, 2.0)
+            # 2. One look, which may not take longer than what is left either.
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                async with asyncio.timeout(left):
+                    answer = await self._look(agent_id, answer.task_id) or answer
+            except (A2AError, TimeoutError):
+                break  # it cannot be asked now: it is left running and looked at later
+        return answer
 
     async def collect_tasks(
         self, ctx: RunContext, keep: bool = False,
@@ -148,53 +172,47 @@ class A2AClientManager:
         that ended or ask something. None as the answer: the agent no longer
         has it. ``keep``: only look, the tasks stay in ``ctx``."""
         ended: list[tuple[A2ATask, A2AAnswer | None]] = []
-        for task_id, kept in list(ctx.a2a_tasks.items()):
+        # 1. Every task is looked at. None is forgotten yet: a look that is cancelled loses nothing.
+        for kept in list(ctx.a2a_tasks.values()):
             task = A2ATask.model_validate(kept)
             try:
-                answer = await self._look(task.agent_id, task_id)
+                answer = await self._look(task.agent_id, task.task_id)
             except A2AError:
                 continue  # the agent can't be asked now: try on the next round
             if answer is not None and answer.state is A2AState.WORKING:
                 continue
-            if not keep:
-                del ctx.a2a_tasks[task_id]
-            ended.append((task, answer))
+            # Read again: the user may have stopped it while the agent was asked.
+            ended.append((A2ATask.model_validate(kept), answer))
+        # 2. The ones that ended are forgotten together.
+        if not keep:
+            for task, _ in ended:
+                ctx.a2a_tasks.pop(task.key, None)
         return ended
 
-    async def cancel_task(self, ctx: RunContext, task_id: str) -> None:
-        """Ask the agent to stop a task of ``ctx``. It stays in ``ctx``, marked
-        as stopped: the turn that collects it tells the model who stopped it."""
+    async def cancel_task(self, ctx: RunContext, key: str) -> None:
+        """Ask the agent to stop the task kept as ``key`` and mark it as stopped
+        by the user. It stays in ``ctx``: the turn that collects it tells the
+        model. An agent that cannot be asked is an ``A2AError``, and nothing is marked."""
         from a2a.types.a2a_pb2 import CancelTaskRequest
         from a2a.utils.errors import A2AError as SDKError
+        from a2a.utils.errors import TaskNotCancelableError, TaskNotFoundError
 
-        kept = ctx.a2a_tasks.get(task_id)
+        kept = ctx.a2a_tasks.get(key)
         if kept is None:
             return
-        # 1. Marked first: it was the user, whatever the agent answers to the stop.
-        kept["stopped"] = True
         task = A2ATask.model_validate(kept)
-        # 2. The agent is asked to stop it.
+        # 1. The agent is asked; one that already ended it has nothing left to stop.
+        remote = await self.connect(task.agent_id)
         try:
-            remote = await self.connect(task.agent_id)
-            await self._client(remote).cancel_task(CancelTaskRequest(id=task_id), context=self._context(remote))
-        except (A2AError, SDKError, httpx.HTTPError, ValueError):
-            pass  # already ended, or unreachable: nothing left to stop
-
-    async def _wait(self, config: A2AAgentConfig, answer: A2AAnswer) -> A2AAnswer:
-        """A task just made says nothing yet: look at it for a while, so one
-        that ends or asks soon is the answer of this same call."""
-        deadline, delay = time.monotonic() + config.wait_seconds, 0.1
-        while answer.state is A2AState.WORKING and answer.task_id:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                break
-            await asyncio.sleep(min(delay, left))
-            delay = min(delay * 2, 2.0)
-            try:
-                answer = await self._look(config.agent_id, answer.task_id) or answer
-            except A2AError:
-                break  # it cannot be asked now: it is left running and looked at later
-        return answer
+            await self._client(remote).cancel_task(
+                CancelTaskRequest(id=task.task_id), context=self._context(remote),
+            )
+        except (TaskNotCancelableError, TaskNotFoundError):
+            pass
+        except (SDKError, httpx.HTTPError, ValueError) as error:
+            raise self.failed(task.agent_id, error) from error
+        # 2. The agent heard it: it was the user who stopped it.
+        kept["stopped"] = True
 
     async def _look(self, agent_id: str, task_id: str) -> A2AAnswer | None:
         """How a task stands now; None when the agent no longer has it."""
@@ -217,8 +235,10 @@ class A2AClientManager:
     # -------- WHAT THE SDK GIVES, AS OURS ---------------------------------------------
     @staticmethod
     def http(config: A2AAgentConfig) -> httpx.AsyncClient:
-        """What carries the requests to one agent; a redirect is never followed."""
-        return httpx.AsyncClient(timeout=config.timeout_seconds, follow_redirects=False)
+        """What carries the requests to one agent. A redirect is never followed,
+        and this same machine is reached without the proxies of the environment."""
+        local = urlsplit(config.url).hostname in config.LOCAL
+        return httpx.AsyncClient(timeout=config.timeout_seconds, follow_redirects=False, trust_env=not local)
 
     @staticmethod
     def _client(remote: Remote) -> Client:

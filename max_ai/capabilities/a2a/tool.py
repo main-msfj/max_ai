@@ -61,9 +61,9 @@ class A2ATool(CoreTool):
         if tool_ctx.cancelled:
             return ToolResult.cancelled_before_start(tool_request.id)
         params = self.validate_parameters(tool_request)
-        if not params.is_tool_valid:
+        message: str = tool_request.parameters.get("message") or ""
+        if not params.is_tool_valid or not message.strip():
             return ToolResult.invalid_parameters(tool_request.id, params.msg_error or "message is required.")
-        message: str = tool_request.parameters["message"]
         # 2. The message goes in the conversation already open with this agent, and to
         #    the task the model names when it answers a question.
         agent_id, ctx = self.config.agent_id, tool_ctx.run_context
@@ -82,14 +82,27 @@ class A2ATool(CoreTool):
             return ToolResult.execution_error(tool_request.id, f"Agent {agent_id!r} failed: {error!r}")
         if answer.context_id:
             ctx.a2a_talks[agent_id] = answer.context_id
-        # 3. What it did with it.
-        return self.result(tool_request, tool_ctx, message, answer)
+        # 3. A task is kept as soon as it has an id, then waited for a while: a wait
+        #    the user cancels leaves it watched, and it can be stopped from the host.
+        if answer.state is A2AState.WORKING and answer.task_id:
+            lines = message.strip().splitlines()
+            task = A2ATask(
+                task_id=answer.task_id, agent_id=agent_id, tool_name=self.name,
+                name=lines[0][: self.NAME_CHARS],
+            )
+            ctx.a2a_tasks[task.key] = task.model_dump()
+            try:
+                answer = await self.client_manager.wait(agent_id, answer)
+            except asyncio.CancelledError:
+                return ToolResult.cancelled_during_execution(tool_request.id)
+            if answer.state is not A2AState.WORKING:
+                ctx.a2a_tasks.pop(task.key, None)
+        # 4. What it did with it.
+        return self.result(tool_request, answer)
 
-    def result(
-        self, tool_request: ToolCallRecord, tool_ctx: ToolContext, message: str, answer: A2AAnswer,
-    ) -> ToolResult:
+    def result(self, tool_request: ToolCallRecord, answer: A2AAnswer) -> ToolResult:
         """What the model is told, by how the agent answered."""
-        agent_id, ctx = self.config.agent_id, tool_ctx.run_context
+        agent_id = self.config.agent_id
         said = self.FROM.format(id=agent_id, text=answer.text.strip() or self.SILENT)
         metadata = {"agent_id": agent_id, "tool_type": "a2a", "state": answer.state.value}
         # 1. It answered.
@@ -99,13 +112,8 @@ class A2ATool(CoreTool):
         if answer.state is A2AState.INPUT_REQUIRED and answer.task_id:
             asks = self.ASKS.format(id=answer.task_id, question=said)
             return ToolResult.success_result(tool_request.id, asks, metadata=metadata)
-        # 3. It still works: kept, so the turn that finds it ended tells the model.
+        # 3. It still works: the turn that finds it ended tells the model.
         if answer.state is A2AState.WORKING and answer.task_id:
-            lines = message.strip().splitlines()
-            ctx.a2a_tasks[answer.task_id] = A2ATask(
-                task_id=answer.task_id, agent_id=agent_id, tool_name=self.name,
-                name=lines[0][: self.NAME_CHARS] if lines else "",
-            ).model_dump()
             return ToolResult.success_result(
                 tool_request.id, self.STARTED.format(id=answer.task_id), metadata=metadata,
             )

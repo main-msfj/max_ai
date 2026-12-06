@@ -145,15 +145,16 @@ class HarnessLoopHook(LoopHook):
         except Exception:
             logger.exception("The tasks of the remote agents could not be read")
             return []
-        # 2. One note per task: lost, stopped by the user, a question, or what it said.
+        # 2. One note per task: stopped by the user, lost, a question, or what it said.
         notes: list[str] = []
         for task, answer in ended:
-            if answer is None:
-                notes.append(self.TASK_LOST.format(tool=task.tool_name))
-                continue
-            said = A2ATool.FROM.format(id=task.agent_id, text=answer.text.strip() or A2ATool.SILENT)
-            if task.stopped:
+            text = answer.text.strip() if answer is not None else ""
+            said = A2ATool.FROM.format(id=task.agent_id, text=text or A2ATool.SILENT)
+            # Stopped: the user asked, and the agent cancelled it or no longer has it.
+            if task.stopped and (answer is None or answer.state is A2AState.CANCELLED):
                 notes.append(self.TASK_STOPPED.format(tool=task.tool_name, result=said))
+            elif answer is None:
+                notes.append(self.TASK_LOST.format(tool=task.tool_name))
             elif answer.state is A2AState.INPUT_REQUIRED:
                 asks = A2ATool.ASKS.format(id=task.task_id, question=said)
                 notes.append(self.AGENT_ASKS.format(tool=task.tool_name, asks=asks))

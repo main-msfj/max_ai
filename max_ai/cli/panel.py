@@ -254,12 +254,12 @@ class Catalog:
             if tool is not None:
                 entries.append(Entry(cls.tool_line(tool, tool.name), cls.tool_detail(tool)))
                 continue
-            # 2. Not reached: named, with where it was looked for.
+            # 2. Not reached: named, with where it was looked for (the row can be read, it does nothing).
             line = Text(f"{config.tool_name:<28.28} ", style=f"bold {MUTED}")
             line.append("not available", style=WARNING)
             detail = Text(f"{config.tool_name}\n", style=f"bold {PRIMARY}")
             detail.append(f"not available · remote agent at {config.url}\n", style=WARNING)
-            entries.append(Entry(line, detail, disabled=True))
+            entries.append(Entry(line, detail))
         return entries
 
     @classmethod

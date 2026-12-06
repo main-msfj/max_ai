@@ -136,9 +136,10 @@ async def test_a_real_task_is_left_running_looked_at_collected_and_cancelled(age
     ctx = RunContext(session_id="s1")
     # 1. The agent keeps working: the call comes back at once with the task kept.
     result = await asyncio.wait_for(say(tool, ctx, "slow: rebuild the ledger"), 5)
-    (task_id,) = ctx.a2a_tasks
+    (key,) = ctx.a2a_tasks
+    task_id = key.removeprefix("billing/")
     assert result.success and result.result == A2ATool.STARTED.format(id=task_id)
-    assert await manager.collect_tasks(ctx) == [] and task_id in ctx.a2a_tasks
+    assert await manager.collect_tasks(ctx) == [] and key in ctx.a2a_tasks
     # 2. When it ends, collecting gives its result and forgets it.
     executor.go.set()
     for _ in range(50):
@@ -162,7 +163,7 @@ async def test_a_real_task_is_left_running_looked_at_collected_and_cancelled(age
         await asyncio.sleep(0.05)
     assert ended[0][1] is not None and ended[0][1].state is A2AState.CANCELLED
     # 4. A task the agent never had is reported as lost.
-    ctx.a2a_tasks["nope"] = {"task_id": "nope", "agent_id": "billing", "tool_name": tool.name}
+    ctx.a2a_tasks["billing/nope"] = {"task_id": "nope", "agent_id": "billing", "tool_name": tool.name}
     assert [(item.task_id, found) for item, found in await manager.collect_tasks(ctx)] == [("nope", None)]
 
 
@@ -268,3 +269,21 @@ async def test_a_task_that_ended_on_a_remote_agent_is_told_to_the_model_in_its_o
     assert "Done: slow: rebuild the ledger" in notes[0] and ctx.a2a_tasks == {}
     assert ctx.messages[-1].text() == "the ledger is rebuilt"
     await host.close()
+
+
+async def test_stopping_a_task_a_real_agent_already_ended_is_no_error_and_its_result_is_kept(agent):
+    manager, executor, _ = agent
+    (tool,) = await manager.get_tools()
+    ctx = RunContext(session_id="s1")
+    await say(tool, ctx, "slow: rebuild the ledger")
+    (key,) = ctx.a2a_tasks
+    # It ends by itself; the stop arrives late.
+    executor.go.set()
+    for _ in range(50):
+        if await manager.collect_tasks(ctx, keep=True):
+            break
+        await asyncio.sleep(0.05)
+    await manager.cancel_task(ctx, key)
+    ((kept, answer),) = await manager.collect_tasks(ctx)
+    assert kept.stopped and answer is not None
+    assert answer.state is A2AState.DONE and answer.text == "Done: slow: rebuild the ledger"

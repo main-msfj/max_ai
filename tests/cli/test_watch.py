@@ -121,10 +121,10 @@ async def test_a_task_on_a_remote_agent_is_counted_and_seen_by_the_host(tmp_path
         app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
         async with app.run_test() as pilot:
             # 1. Expected like any other: the line below counts it.
-            app.context.a2a_tasks["t1"] = {
+            app.context.a2a_tasks["billing/t1"] = {
                 "task_id": "t1", "agent_id": "billing", "tool_name": "agent_billing", "name": "the slow report",
             }
-            assert BackgroundWatcher.expected(app.context) == {(BackgroundType.A2A, "t1")}
+            assert BackgroundWatcher.expected(app.context) == {(BackgroundType.A2A, "billing/t1")}
             assert app._tasks_running() == 1
             # 2. The host sees it by what was asked; its agent is not configured here, so it was lost.
             (task,) = await agent.background(app.context)

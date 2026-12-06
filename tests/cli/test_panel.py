@@ -136,8 +136,9 @@ def test_remote_agents_have_their_own_tab_and_never_show_their_secret(monkeypatc
     said = reached.detail.plain
     assert "remote agent at https://billing.example.com" in said and "refund: Starts a refund." in said
     assert "SECRET" not in said and "BILLING_TOKEN" not in said
-    # 2. The one that cannot be reached is named, and the cursor skips it.
-    assert down.disabled and "agent_legal" in down.line.plain and "not available" in down.line.plain
+    # 2. The one that cannot be reached is named; its row can be read and does nothing.
+    assert not down.disabled and not down.key
+    assert "agent_legal" in down.line.plain and "not available" in down.line.plain
     assert "https://legal.example.com" in down.detail.plain
     # 3. An agent given none says so.
     (none,) = Catalog.tabs([AskUserTool()], [], [])["Agents"]

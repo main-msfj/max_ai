@@ -23,8 +23,9 @@ class A2AAgentConfig(BaseModel):
     own server, in a header.
     """
 
-    # An unknown name is an error, never ignored.
-    model_config = ConfigDict(extra="forbid")
+    # An unknown name is an error, never ignored. An error does not repeat
+    # what was given: a wrong url may hold a password.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     ID_PATTERN: t.ClassVar[str] = r"[a-z][a-z0-9_]{0,57}"  # agent_<id> is the tool's name: 64 at most
     LOCAL: t.ClassVar[tuple[str, ...]] = ("localhost", "127.0.0.1")  # the only hosts reached without https
@@ -47,8 +48,11 @@ class A2AAgentConfig(BaseModel):
     @field_validator("url")
     @classmethod
     def _safe_url(cls, value: str) -> str:
-        """https, or plain http only to this same machine."""
+        """https, or plain http only to this same machine; never with a user or password in it."""
         parts = urlsplit(value)
+        # Said without the address: it holds a password.
+        if parts.username or parts.password:
+            raise A2AConfigError("url must not carry a user or a password: what the agent asks of us goes in secret.")
         if not parts.hostname or parts.scheme not in cls.PORTS:
             raise A2AConfigError(f"url {value!r} is not an http(s) address.")
         if parts.scheme == "http" and parts.hostname not in cls.LOCAL:
@@ -108,3 +112,8 @@ class A2ATask(BaseModel):
     tool_name: str
     name: str = ""  # the first line of what it was asked
     stopped: bool = False  # the user stopped it from the host
+
+    @property
+    def key(self) -> str:
+        """Where it is kept in ``RunContext.a2a_tasks``: two agents may give the same task id."""
+        return f"{self.agent_id}/{self.task_id}"
