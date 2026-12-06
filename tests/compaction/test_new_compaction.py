@@ -1,5 +1,7 @@
 """The new compaction: cut long results, drop old exchanges, keep a summary, and the loop's part."""
 
+import asyncio
+
 from max_ai.base.component import ComponentBase
 from max_ai.base.loop import LoopHook, LoopState
 from max_ai.capabilities.compaction import SlidingWindowCompaction, SummaryCompaction
@@ -129,6 +131,7 @@ async def test_the_loop_compacts_before_the_model_and_leaves_ctx_in_order():
     class Watches(LoopHook):
         async def after_compact(self, ctx, state):
             seen.append(len(ctx.messages))
+            await asyncio.sleep(0.05)
 
     ctx = RunContext(user_id="u", session_id="s", messages=conversation(8), cwd="/w/repo")
     ctx.todos = [Todo(content="run tests", status="in_progress"), Todo(content="write code", status="done")]
@@ -138,6 +141,7 @@ async def test_the_loop_compacts_before_the_model_and_leaves_ctx_in_order():
     events = [e async for e in loop.run(ctx, "p", model, ToolDispatcher(ToolRegistry([])), hook=Watches(), state=state)]
     told = [e for e in events if e.event_type == "compaction"]
     assert len(told) == 1 and told[0].tokens_after < told[0].tokens_before and "build fizz" in told[0].summary
+    assert 50 <= told[0].duration_ms < 5000  # all of it is timed, also what the hook does after
     system = loop.system(ctx, "p")
     assert system.startswith("p\n\nEarlier messages") and "Goal:\nbuild fizz" in system
     assert "Current folder: /w/repo" in system and "- [in_progress] run tests" in system

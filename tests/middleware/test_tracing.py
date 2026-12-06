@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -125,3 +126,160 @@ async def test_a_turn_a_middleware_stopped_is_a_warning_not_an_error(exporter):
     assert turn.status.status_code is not StatusCode.ERROR and not turn.events
     assert turn.attributes["langfuse.observation.level"] == "WARNING"
     assert turn.attributes["max_ai.finish_reason"] == "budget_exceeded"
+
+
+async def test_every_model_and_tool_span_says_the_step_of_the_loop_it_belongs_to(exporter):
+    agent = traced_agent(FakeClient(call("Lima"), call("Cusco"), say("24 y 15 grados")), exporter)
+    await run(agent)
+    spans = sorted(exporter.get_finished_spans(), key=lambda span: span.start_time)
+    steps = [(span.name.split()[0], span.attributes.get("max_ai.step")) for span in spans]
+    # A tool is of the step of the model call that asked for it; the turn has none.
+    assert [step for step in steps if step[0] != "tool_auto_approval"] == [
+        ("invoke_agent", None), ("chat", 1), ("execute_tool", 1), ("chat", 2), ("execute_tool", 2), ("chat", 3),
+    ]
+    # So is the moment each tool was approved by itself.
+    assert [step for step in steps if step[0] == "tool_auto_approval"] == [
+        ("tool_auto_approval", 1), ("tool_auto_approval", 2),
+    ]
+
+
+async def test_a_streamed_model_call_says_how_long_the_first_piece_took(exporter):
+    agent = traced_agent(FakeClient(say("24 grados")), exporter)
+    async for _ in agent.run_stream("clima en Lima", RunContext(user_id="ana", session_id="chat-1")):
+        pass
+    streamed = by_name(exporter)["chat fake-model"][0].attributes
+    assert streamed["max_ai.time_to_first_token_ms"] >= 0
+    assert streamed["langfuse.observation.completion_start_time"].endswith("+00:00")  # what Langfuse reads
+    # Without a stream there is no first piece: the span says nothing of it.
+    exporter.clear()
+    await run(traced_agent(FakeClient(say("24 grados")), exporter))
+    assert "max_ai.time_to_first_token_ms" not in by_name(exporter)["chat fake-model"][0].attributes
+
+
+async def test_a_turn_stopped_from_outside_is_cancelled_not_an_error(exporter):
+    class Slow(FakeClient):
+        async def complete(self, messages, tools, output_format):  # type: ignore[override]
+            await asyncio.sleep(30)
+
+    # The model is waited for; whoever runs the turn stops it.
+    turn = asyncio.create_task(run(traced_agent(Slow(), exporter)))
+    await asyncio.sleep(0.2)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    spans = by_name(exporter)
+    for span in (spans["chat fake-model"][0], spans["invoke_agent weather"][0]):
+        assert span.attributes["max_ai.cancelled"] is True
+        assert span.status.status_code != StatusCode.ERROR and not span.events
+
+
+async def test_a_model_span_says_the_tools_it_was_given_the_format_asked_and_what_the_cache_read(exporter):
+    from pydantic import BaseModel
+
+    from max_ai.types.completions import LLMResponse, Usage
+
+    class Weather(BaseModel):
+        temp_c: int
+
+    class Cached(FakeClient):
+        async def complete(self, messages, tools, output_format):  # type: ignore[override]
+            answer = await super().complete(messages, tools, output_format)
+            usage = Usage(tokens_input=1000, tokens_output=100, tokens_cached=800)
+            return LLMResponse(message=answer.message, usage=usage, model=answer.model, finish_reason="stop")
+
+    agent = traced_agent(Cached(say("24 grados"), say('{"temp_c": 24}')), exporter)
+    agent.output_format = Weather
+    await run(agent)
+    # The answer is asked with the tools; then the same answer in the format, with none.
+    chat, formatted = (span.attributes for span in by_name(exporter)["chat fake-model"])
+    assert "get_weather" in chat["max_ai.request.tool_names"]
+    assert "max_ai.request.output_format" not in chat
+    assert formatted["max_ai.request.output_format"] == "Weather"
+    assert "max_ai.request.tool_names" not in formatted
+    # The cached ones are part of the input, not added to it.
+    assert (chat["gen_ai.usage.input_tokens"], chat["gen_ai.usage.cache_read.input_tokens"]) == (1000, 800)
+    # A call with nothing read from the cache does not say zero.
+    exporter.clear()
+    await run(traced_agent(FakeClient(say("24 grados")), exporter))
+    plain = by_name(exporter)["chat fake-model"][0].attributes
+    assert "gen_ai.usage.cache_read.input_tokens" not in plain and "max_ai.request.output_format" not in plain
+
+
+async def test_a_compaction_is_a_span_of_the_turn_that_lasts_what_it_took(exporter):
+    from max_ai.core.event_type import CompactionEvent
+    from max_ai.types.completions import Usage
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = TracingMiddleware(tracer_provider=provider)
+
+    async def turn():
+        yield CompactionEvent(
+            source="loop", strategy="SummaryCompaction", changed=True, tokens_before=9000,
+            tokens_after=1200, kept_message_count=4, removed=12, summary="Goal:\nbuild fizz",
+            usage=Usage(tokens_input=700, tokens_output=90), duration_ms=1500,
+        )
+        yield CompactionEvent(
+            source="loop", strategy="SummaryCompaction", changed=True, removed=3, summary_failed=True,
+        )
+
+    async for _ in tracing.turn(RunContext(user_id="ana", session_id="chat-1"), turn):
+        pass
+    spans = by_name(exporter)
+    root, (done, lost) = spans["invoke_agent agent"][0], spans["compaction SummaryCompaction"]
+    assert done.parent.span_id == root.context.span_id
+    assert (done.end_time - done.start_time) == 1_500_000_000
+    assert done.attributes["max_ai.compaction.tokens_before"] == 9000
+    assert done.attributes["max_ai.compaction.removed"] == 12
+    assert done.attributes["gen_ai.usage.input_tokens"] == 700
+    assert done.attributes["langfuse.observation.output"] == "Goal:\nbuild fizz"
+    # Messages that left with no summary are an error to look at.
+    assert lost.status.status_code == StatusCode.ERROR and done.status.status_code != StatusCode.ERROR
+
+
+async def test_what_happens_at_one_moment_of_a_turn_is_a_span_with_no_length_shown_as_an_event(exporter):
+    from max_ai.core.event_type import (
+        LoopNoticeEvent,
+        ModelRetryEvent,
+        ModelStreamChunkEvent,
+        ReasoningIterationEvent,
+        ToolApprovalEvent,
+        ToolAutoApprovalEvent,
+        UserInputRequestEvent,
+    )
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = TracingMiddleware(tracer_provider=provider)
+
+    async def turn():
+        yield ReasoningIterationEvent(source="loop", iteration=2, max_iterations=9)
+        yield ModelRetryEvent(source="loop", attempt=1, max_attempts=3, delay=2.5, reason="rate_limit")
+        yield LoopNoticeEvent(source="loop", kind="near_limit", message="Two calls are left.")
+        yield ToolApprovalEvent(
+            source="t", tool_call_id="c1", tool_name="bash", parameters={"command": "ls"},
+            reason_for_approval="asks",
+        )
+        yield ToolAutoApprovalEvent(source="t", tool_call_id="c2", tool_name="read_file")
+        yield UserInputRequestEvent(source="t", tool_name="ask_user", tool_call_id="c3")
+        yield ModelStreamChunkEvent(source="loop", chunk="hola")  # not a moment to keep
+
+    async for _ in tracing.turn(RunContext(user_id="ana", session_id="chat-1"), turn):
+        pass
+    spans = by_name(exporter)
+    root = spans.pop("invoke_agent agent")[0]
+    assert set(spans) == {
+        "model_retry", "loop_notice", "tool_approval", "tool_auto_approval", "user_input_request",
+    }
+    for (moment,) in spans.values():
+        assert moment.parent.span_id == root.context.span_id and moment.start_time == moment.end_time
+        assert moment.attributes["langfuse.observation.type"] == "event"
+        assert moment.attributes["max_ai.step"] == 2 and moment.attributes["session.id"] == "chat-1"
+        assert moment.attributes["langfuse.observation.metadata.step"] == 2
+    retry = spans["model_retry"][0].attributes
+    assert (retry["max_ai.retry.attempt"], retry["max_ai.retry.reason"]) == (1, "rate_limit")
+    assert spans["loop_notice"][0].attributes["langfuse.observation.output"] == "Two calls are left."
+    asked = spans["tool_approval"][0].attributes
+    assert (asked["gen_ai.tool.name"], asked["gen_ai.tool.call.id"]) == ("bash", "c1")
+    # What the call was given is on the tool's own span, not repeated here.
+    assert not any("command" in str(value) for value in asked.values())

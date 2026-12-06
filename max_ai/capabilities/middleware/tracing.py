@@ -18,11 +18,14 @@ groups them.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
+import time
 import typing as t
 from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
 
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
@@ -37,7 +40,17 @@ from ...base.middleware import (
     NextTool,
     NextTurn,
 )
-from ...core.event_type import ModelResponseEvent, ReasoningCompleteEvent
+from ...core.event_type import (
+    CompactionEvent,
+    LoopNoticeEvent,
+    ModelResponseEvent,
+    ModelRetryEvent,
+    ReasoningCompleteEvent,
+    ReasoningIterationEvent,
+    ToolApprovalEvent,
+    ToolAutoApprovalEvent,
+    UserInputRequestEvent,
+)
 from ...errors.middleware import StopRun
 from ...types.completions import LLMChunk, LLMResponse, Usage
 
@@ -80,6 +93,7 @@ class TracingMiddleware(CoreMiddleware):
         # Live spans can't be stored in the RunContext: they stay in this
         # process, keyed by run, and end with the turn.
         self._turns: dict[str, Span] = {}
+        self._steps: dict[str, int] = {}  # run → the step of the loop it is in
 
     # -------- TURN ---------------------------------------------------------------------
     async def turn(self, ctx: RunContext, call_next: NextTurn) -> AsyncGenerator[CoreEvent]:
@@ -110,6 +124,22 @@ class TracingMiddleware(CoreMiddleware):
                     usage = usage + event.usage
                 elif isinstance(event, ReasoningCompleteEvent):
                     finish = event.finish_reason
+                elif isinstance(event, ReasoningIterationEvent):
+                    self._steps[ctx.run_id] = event.iteration
+                elif isinstance(event, CompactionEvent):
+                    self._compacted(ctx, event)
+                elif (marked := self._mark(event)) is not None:
+                    # Something that happened at one moment: a span with no length, shown as an event.
+                    at = int(event.timestamp.timestamp() * 1_000_000_000)
+                    moment = self._tracer.start_span(
+                        marked[0],
+                        context=trace.set_span_in_context(span),
+                        start_time=at,
+                        attributes=_clean({
+                            **marked[1], **self._scope(ctx), "langfuse.observation.type": "event",
+                        }),
+                    )
+                    moment.end(end_time=at)
                 yield event
         except StopRun as error:
             # A middleware ended the turn: a warning with its message, not a failure.
@@ -121,8 +151,7 @@ class TracingMiddleware(CoreMiddleware):
             }))
             raise
         except BaseException as error:
-            span.record_exception(error)
-            span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {error}"))
+            self._failed(span, error)
             raise
         else:
             # 3. The answer the user got.
@@ -138,6 +167,7 @@ class TracingMiddleware(CoreMiddleware):
                 span.set_attributes({"langfuse.observation.level": "WARNING"})
         finally:
             self._turns.pop(ctx.run_id, None)
+            self._steps.pop(ctx.run_id, None)
             span.end()
 
     # -------- MODEL --------------------------------------------------------------------
@@ -147,6 +177,7 @@ class TracingMiddleware(CoreMiddleware):
             result = await call_next(call)
         except BaseException as error:
             self._failed(span, error)
+            span.end()
             raise
         self._answered(span, call.model_config, result.message, result.usage, result.model, result.finish_reason)
         return result
@@ -155,8 +186,17 @@ class TracingMiddleware(CoreMiddleware):
         self, ctx: RunContext, call: ModelCall, call_next: NextStream
     ) -> AsyncGenerator[LLMChunk]:
         span, ended = self._model_span(ctx, call), False
+        started, first = time.monotonic(), False
         try:
             async for chunk in call_next(call):
+                # The first piece with something in it: how long the user waited to see the answer start.
+                if not first and (chunk.content or chunk.thinking or chunk.tool_call_chunk):
+                    first = True
+                    waited = int((time.monotonic() - started) * 1000)
+                    span.set_attribute("max_ai.time_to_first_token_ms", waited)
+                    span.set_attribute(
+                        "langfuse.observation.completion_start_time", datetime.now(timezone.utc).isoformat(),
+                    )
                 # The last chunk brings the whole message and what it used.
                 if chunk.is_complete and chunk.message is not None:
                     self._answered(
@@ -168,6 +208,7 @@ class TracingMiddleware(CoreMiddleware):
         except BaseException as error:
             if not ended:
                 self._failed(span, error)
+                span.end()
             raise
         if not ended:  # the stream stopped without its last chunk
             span.end()
@@ -212,13 +253,50 @@ class TracingMiddleware(CoreMiddleware):
 
     def _child(self, ctx: RunContext, name: str, attributes: dict[str, t.Any]) -> Span:
         """A span under the turn's; on every span the user and the session, so
-        per-observation filters find them."""
+        per-observation filters find them, and the step of the loop it belongs to."""
         parent = self._turns.get(ctx.run_id)
         context = trace.set_span_in_context(parent) if parent is not None else None
-        scope = {"user.id": ctx.user_id, "session.id": ctx.session_id}
         return self._tracer.start_span(
-            name, context=context, kind=SpanKind.CLIENT, attributes=_clean({**attributes, **scope}),
+            name, context=context, kind=SpanKind.CLIENT,
+            attributes=_clean({**attributes, **self._scope(ctx)}),
         )
+
+    def _scope(self, ctx: RunContext) -> dict[str, t.Any]:
+        """On every span under the turn's: whose it is and the step of the loop
+        it belongs to, also where Langfuse can filter by it."""
+        step = self._steps.get(ctx.run_id)
+        return {
+            "user.id": ctx.user_id, "session.id": ctx.session_id,
+            "max_ai.step": step, "langfuse.observation.metadata.step": step,
+        }
+
+    @staticmethod
+    def _mark(event: CoreEvent) -> tuple[str, dict[str, t.Any]] | None:
+        """What happened at one moment of the turn, with its name; None for the rest."""
+        if isinstance(event, ModelRetryEvent):
+            return "model_retry", {
+                "max_ai.retry.attempt": event.attempt, "max_ai.retry.max_attempts": event.max_attempts,
+                "max_ai.retry.delay_seconds": event.delay, "max_ai.retry.reason": event.reason,
+                "langfuse.observation.level": "WARNING",
+            }
+        if isinstance(event, LoopNoticeEvent):
+            return "loop_notice", {
+                "max_ai.notice.kind": event.kind, "langfuse.observation.output": event.message or None,
+            }
+        if isinstance(event, ToolApprovalEvent):
+            return "tool_approval", {
+                "gen_ai.tool.name": event.tool_name, "gen_ai.tool.call.id": event.tool_call_id,
+                "max_ai.approval.reason": event.reason_for_approval,
+            }
+        if isinstance(event, ToolAutoApprovalEvent):
+            return "tool_auto_approval", {
+                "gen_ai.tool.name": event.tool_name, "gen_ai.tool.call.id": event.tool_call_id,
+            }
+        if isinstance(event, UserInputRequestEvent):
+            return "user_input_request", {
+                "gen_ai.tool.name": event.tool_name, "gen_ai.tool.call.id": event.tool_call_id,
+            }
+        return None
 
     def _model_span(self, ctx: RunContext, call: ModelCall) -> Span:
         messages = [{"role": m.role, "content": m.text()} for m in call.messages]
@@ -226,6 +304,8 @@ class TracingMiddleware(CoreMiddleware):
             "gen_ai.operation.name": "chat",
             "gen_ai.request.model": call.model,
             "gen_ai.request.tools": len(call.tools) or None,
+            "max_ai.request.tool_names": [tool.name for tool in call.tools] or None,
+            "max_ai.request.output_format": call.output_format.__name__ if call.output_format else None,
             "langfuse.observation.type": "generation",
             "langfuse.observation.input": self._content(messages),
         })
@@ -249,16 +329,50 @@ class TracingMiddleware(CoreMiddleware):
             "gen_ai.response.finish_reasons": [finish_reason] if finish_reason else None,
             "gen_ai.usage.input_tokens": usage.tokens_input,
             "gen_ai.usage.output_tokens": usage.tokens_output,
+            # Already counted in the input tokens: the part the provider read from its cache.
+            "gen_ai.usage.cache_read.input_tokens": usage.tokens_cached or None,
             "langfuse.observation.output": self._content(output),
             "langfuse.observation.cost_details": _cost(config, usage.tokens_input, usage.tokens_output),
         }))
         span.end()
 
+    def _compacted(self, ctx: RunContext, event: CompactionEvent) -> None:
+        """A compaction that ended, as a span of its own: what it took out and what it cost."""
+        # 1. It is told when it is over: its start is the end less what it took.
+        usage = event.usage or Usage()
+        ended = int(event.timestamp.timestamp() * 1_000_000_000)
+        span = self._tracer.start_span(
+            f"compaction {event.strategy}",
+            context=trace.set_span_in_context(self._turns[ctx.run_id]),
+            kind=SpanKind.INTERNAL,
+            start_time=ended - event.duration_ms * 1_000_000,
+            attributes=_clean({
+                **self._scope(ctx),
+                "max_ai.compaction.strategy": event.strategy,
+                "max_ai.compaction.pruned_only": event.pruned_only,
+                "max_ai.compaction.tokens_before": event.tokens_before,
+                "max_ai.compaction.tokens_after": event.tokens_after,
+                "max_ai.compaction.removed": event.removed,
+                "max_ai.compaction.kept": event.kept_message_count,
+                "gen_ai.usage.input_tokens": usage.tokens_input or None,
+                "gen_ai.usage.output_tokens": usage.tokens_output or None,
+                "langfuse.observation.output": self._content(event.summary),
+            }),
+        )
+        # 2. Messages that left with no summary: the model lost them.
+        if event.summary_failed:
+            span.set_status(Status(StatusCode.ERROR, "the summary could not be written"))
+        span.end(end_time=ended)
+
     @staticmethod
     def _failed(span: Span, error: BaseException) -> None:
-        span.record_exception(error)
-        span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {error}"))
-        span.end()
+        """What cut the span, on it; whoever calls ends the span."""
+        # Stopped from outside (esc, the host): not a failure of the agent.
+        if isinstance(error, (asyncio.CancelledError, GeneratorExit)):
+            span.set_attributes({"max_ai.cancelled": True, "langfuse.observation.level": "WARNING"})
+        else:
+            span.record_exception(error)
+            span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {error}"))
 
     @staticmethod
     def _answer(ctx: RunContext) -> t.Any:
