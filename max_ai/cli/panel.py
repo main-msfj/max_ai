@@ -1,6 +1,6 @@
 """A window over the chat, with tabs: a list at the left and, at the right,
-the row under the cursor whole. ``/tools``, ``/mcp`` and ``/skills`` are its
-tabs; ``/config`` and ``/activity`` are one each."""
+the row under the cursor whole. ``/tools``, ``/mcp``, ``/skills`` and ``/agents``
+are its tabs; ``/config`` and ``/activity`` are one each."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 from ..base.tools import CoreTool
+from ..capabilities.a2a import A2AAgentConfig, A2ATool
 from ..capabilities.mcp.tool import MCPTool
 from .theme import CODE, DIM, ELEMENT, MUTED, PANEL, PRIMARY, TEXT, WARNING
 
@@ -166,15 +167,23 @@ class PanelScreen(ModalScreen[str | None]):
 
 
 class Catalog:
-    """What the agent has, as the tabs of a window: its tools, its MCP servers and its skills."""
+    """What the agent has, as the tabs of a window: its tools, its MCP
+    servers, its skills and the other agents it can talk to."""
 
     TOOLS: t.ClassVar[str] = "Tools"
     MCP: t.ClassVar[str] = "MCP"
     SKILLS: t.ClassVar[str] = "Skills"
+    AGENTS: t.ClassVar[str] = "Agents"
 
     @classmethod
-    def tabs(cls, tools: Sequence[CoreTool], servers: Sequence[str], skills: Sequence[tuple[str, str]]) -> Tabs:
-        return {cls.TOOLS: cls.tools(tools), cls.MCP: cls.mcp(servers, tools), cls.SKILLS: cls.skills(skills)}
+    def tabs(
+        cls, tools: Sequence[CoreTool], servers: Sequence[str], skills: Sequence[tuple[str, str]],
+        agents: Sequence[A2AAgentConfig] = (),
+    ) -> Tabs:
+        return {
+            cls.TOOLS: cls.tools(tools), cls.MCP: cls.mcp(servers, tools),
+            cls.SKILLS: cls.skills(skills), cls.AGENTS: cls.agents(agents, tools),
+        }
 
     @staticmethod
     def nothing(said: str) -> list[Entry]:
@@ -201,6 +210,7 @@ class Catalog:
         body = Text(f"{tool.name}\n", style=f"bold {PRIMARY}")
         said = ["asks approval" if cls.asks(tool) else "runs without asking"]
         said += [f"MCP server {tool.server_id}"] if isinstance(tool, MCPTool) else []
+        said += [f"remote agent at {tool.config.url}"] if isinstance(tool, A2ATool) else []
         said += ["read only"] if tool.read_only else []
         said += ["found with search_tools"] if tool.deferred else []
         body.append(" · ".join(said) + "\n\n", style=MUTED)
@@ -225,7 +235,32 @@ class Catalog:
 
     @classmethod
     def tools(cls, tools: Sequence[CoreTool]) -> list[Entry]:
-        return [Entry(cls.tool_line(tool, tool.name), cls.tool_detail(tool)) for tool in tools]
+        """Every tool but the remote agents', which have their own tab."""
+        return [
+            Entry(cls.tool_line(tool, tool.name), cls.tool_detail(tool))
+            for tool in tools if not isinstance(tool, A2ATool)
+        ]
+
+    @classmethod
+    def agents(cls, agents: Sequence[A2AAgentConfig], tools: Sequence[CoreTool]) -> list[Entry]:
+        """Each remote agent the agent was given: its tool, or that it cannot be reached now."""
+        if not agents:
+            return cls.nothing("This agent talks to no other agents.")
+        reached = {tool.name: tool for tool in tools if isinstance(tool, A2ATool)}
+        entries: list[Entry] = []
+        for config in agents:
+            tool = reached.get(config.tool_name)
+            # 1. Reached: as its tool, with all it says of itself.
+            if tool is not None:
+                entries.append(Entry(cls.tool_line(tool, tool.name), cls.tool_detail(tool)))
+                continue
+            # 2. Not reached: named, with where it was looked for (the row can be read, it does nothing).
+            line = Text(f"{config.tool_name:<28.28} ", style=f"bold {MUTED}")
+            line.append("not available", style=WARNING)
+            detail = Text(f"{config.tool_name}\n", style=f"bold {PRIMARY}")
+            detail.append(f"not available · remote agent at {config.url}\n", style=WARNING)
+            entries.append(Entry(line, detail))
+        return entries
 
     @classmethod
     def mcp(cls, servers: Sequence[str], tools: Sequence[CoreTool]) -> list[Entry]:

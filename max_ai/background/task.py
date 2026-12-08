@@ -13,6 +13,7 @@ class BackgroundType(str, Enum):
 
     BASH = "bash"  # in the sandbox
     MCP = "mcp"  # on an MCP server
+    A2A = "a2a"  # on another agent's server
 
 
 @dataclass(frozen=True)
@@ -22,4 +23,4 @@ class BackgroundTask:
     type: BackgroundType
     id: str
     state: TaskStatus  # RUNNING: the watch is over and it still runs
-    name: str  # the command, or the MCP tool
+    name: str  # the command, the MCP tool, or what the other agent was asked

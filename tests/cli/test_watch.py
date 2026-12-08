@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from max_ai.background import BackgroundType, BackgroundWatcher
+from max_ai.base.sandbox import TaskStatus
 from max_ai.cli.app import MaxAIApp
 from max_ai.cli.blocks import AssistantBlock, NoteLine
+from max_ai.cli.widgets import InfoPanel
 from max_ai.config import setting
 from tests.cli.test_sessions import idle, make_agent, say
 
@@ -99,7 +102,7 @@ async def test_tasks_stops_the_one_picked_and_no_turn_starts_for_it(tmp_path, mo
             states = {task.id: task.state.value for task in await app._box().tasks("demo1", lines=0)}
             assert states == {"1": "running", "2": "stopped"}
             lines = [str(line.render()) for line in app.query(NoteLine)]
-            assert any("Task 2 stopped." in line for line in lines)
+            assert any("Stopped. The agent" in line for line in lines)
             # 2. The line below counts one, and the stop starts no turn of its own.
             await pilot.pause(0.6)
             assert app._tasks_shown == 1 and not app._busy
@@ -110,3 +113,26 @@ async def test_tasks_stops_the_one_picked_and_no_turn_starts_for_it(tmp_path, mo
             assert list(app.context.tasks) == ["1"] and app._stopped == set()
             assert any("Background task 2 result: stopped" in line for line in
                        [str(line.render()) for line in app.query(NoteLine)])
+
+
+async def test_a_task_on_a_remote_agent_is_counted_and_seen_by_the_host(tmp_path):
+    (tmp_path / "work").mkdir()
+    async with make_agent(tmp_path) as agent:
+        app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
+        async with app.run_test() as pilot:
+            # 1. Expected like any other: the line below counts it.
+            app.context.a2a_tasks["billing/t1"] = {
+                "task_id": "t1", "agent_id": "billing", "tool_name": "agent_billing", "name": "the slow report",
+            }
+            assert BackgroundWatcher.expected(app.context) == {(BackgroundType.A2A, "billing/t1")}
+            assert app._tasks_running() == 1
+            # 2. The host sees it by what was asked; its agent is not configured here, so it was lost.
+            (task,) = await agent.background(app.context)
+            assert (task.type, task.name) == (BackgroundType.A2A, "agent_billing: the slow report")
+            assert task.state is TaskStatus.LOST
+            # 3. /tasks lists it with bash's: its kind, its id, how it is and what was asked.
+            await app._run_command("/tasks")
+            await pilot.pause(0.1)
+            listed = str(app.query_one(InfoPanel).body)
+            assert "a2a" in listed and "t1" in listed and "lost" in listed
+            assert "agent_billing: the slow report" in listed

@@ -11,6 +11,7 @@ from .builder import PromptBuilder
 from .custom_layer import CustomLayer
 from .knowledge_layer import KnowledgeLayer
 from .memory_files_layer import MemoryFilesLayer
+from .remote_agents_layer import RemoteAgentsLayer
 from .rendering_layer import RenderingLayer
 from .session_layer import SessionLayer
 from .skills_layer import SkillsLayer
@@ -40,6 +41,7 @@ class NativePrompt:
         KnowledgeLayer,
         WorkspaceLayer,
         MemoryFilesLayer,
+        RemoteAgentsLayer,
         SessionLayer,
     ]
 
@@ -55,6 +57,7 @@ class NativePrompt:
         memory: Memory | None = None,
         memory_index: str = "",  # as the model saw it when the session opened
         knowledge: bool = False,
+        remote_agents: t.Sequence[str] = (),  # the names of their tools
         extra: t.Sequence[CoreLayer] = (),  # the developer's own layers
     ) -> str:
         """The native layers always, each optional one only when the agent
@@ -87,6 +90,11 @@ class NativePrompt:
         # 4. Knowledge to search.
         if knowledge:
             layers.append(KnowledgeLayer())
+
+        # 5. The other agents it can talk to.
+        if remote_agents:
+            layers.append(RemoteAgentsLayer())
+            variables["remote_agents"] = list(remote_agents)
 
         return PromptBuilder([*layers, *extra], registry, order=cls.ORDER).build(variables)
 

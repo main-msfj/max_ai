@@ -47,6 +47,17 @@ def test_each_wait_is_twice_the_one_before_and_they_stay_under_the_task_time(mon
     assert BackgroundWatcher.waits() == [5, 10, 20, 40, 80, 160]
 
 
+def test_what_is_expected_is_every_kind_of_task_the_conversation_waits_for():
+    ctx = RunContext(user_id="u", session_id="s1")
+    assert BackgroundWatcher.expected(ctx) == set()
+    ctx.tasks["1"] = "sleep 1"
+    ctx.mcp_tasks["m1"] = {"task_id": "m1"}
+    ctx.a2a_tasks["a1"] = {"task_id": "a1"}
+    assert BackgroundWatcher.expected(ctx) == {
+        (BackgroundType.BASH, "1"), (BackgroundType.MCP, "m1"), (BackgroundType.A2A, "a1"),
+    }
+
+
 async def test_nothing_is_watched_when_no_task_is_expected(started):
     agent, _, client = started
     assert await asyncio.wait_for(told(agent, RunContext(user_id="u", session_id="s2")), 1) == []

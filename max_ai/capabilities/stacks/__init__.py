@@ -6,6 +6,7 @@ from .custom_layer import CustomLayer
 from .knowledge_layer import KnowledgeLayer
 from .memory_files_layer import MemoryFilesLayer
 from .native import NativePrompt
+from .remote_agents_layer import RemoteAgentsLayer
 from .rendering_layer import RenderingLayer
 from .session_layer import SessionLayer
 from .skills_layer import SkillsLayer
@@ -21,6 +22,7 @@ __all__ = [
     "NativePrompt",
     "KnowledgeLayer",
     "PromptBuilder",
+    "RemoteAgentsLayer",
     "RenderingLayer",
     "SessionLayer",
     "TaskAnalysisLayer",

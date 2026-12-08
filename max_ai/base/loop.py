@@ -574,8 +574,11 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
         """One model call, after the notes from outside and with the
         conversation compacted if needed; if the model still refuses it as
         too long, it is compacted by force and the call is made once more."""
-        for text in await hook.notes(ctx, state):
-            yield self.note(ctx, state, Note(text, rule="note"))
+        # Every note is in the conversation before the first event is given out:
+        # a turn cancelled while they are shown loses none.
+        told = [self.note(ctx, state, Note(text, rule="note")) for text in await hook.notes(ctx, state)]
+        for event in told:
+            yield event
         if event := await self.compact(ctx, prompt, client, dispatcher, state, hook):
             yield event
         try:

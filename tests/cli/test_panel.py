@@ -33,7 +33,7 @@ async def test_tools_mcp_and_skills_are_tabs_of_one_window(tmp_path):
             await command(app, pilot, "/tools")
             screen = app.screen
             assert isinstance(screen, PanelScreen) and screen.at == "Tools"
-            assert list(screen.tabs) == ["Tools", "MCP", "Skills"]
+            assert list(screen.tabs) == ["Tools", "MCP", "Skills", "Agents"]
             first = screen.tabs["Tools"][0].line.plain.split()[0]
             assert first in detail(app) and "parameters" in detail(app)
             # shift+↓ moves the right side, for what does not fit; the cursor stays on its row.
@@ -56,6 +56,11 @@ async def test_tools_mcp_and_skills_are_tabs_of_one_window(tmp_path):
             await pilot.pause(0.3)
             assert not isinstance(app.screen, PanelScreen)
             assert app.query_one("#prompt").text == "/report "
+            # 4. /agents opens it at the other agents; this one was given none.
+            await command(app, pilot, "/agents")
+            assert app.screen.at == "Agents" and "no other agents" in app.screen.tabs["Agents"][0].line.plain
+            await pilot.press("escape")
+            await pilot.pause(0.3)
 
 
 async def test_config_changes_the_mode_thinking_and_verbose_and_opens_the_rules(tmp_path):
@@ -108,3 +113,33 @@ def test_a_tool_whose_schema_is_not_a_mapping_is_still_shown():
     said = Catalog.tool_detail(Odd()).plain  # type: ignore[arg-type]
     assert "anything" in said and "one of: [\"a\"]" in said
     assert "odd" in Catalog.tool_line(Odd(), "odd").plain  # type: ignore[arg-type]
+
+
+def test_remote_agents_have_their_own_tab_and_never_show_their_secret(monkeypatch):
+    from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2ATool
+    from max_ai.capabilities.mcp import HTTPSecret
+    from max_ai.capabilities.tools.ask_user import AskUserTool
+    from max_ai.cli.panel import Catalog
+
+    monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
+    billing = A2AAgentConfig(
+        agent_id="billing", url="https://billing.example.com",
+        secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]),
+    )
+    legal = A2AAgentConfig(agent_id="legal", url="https://legal.example.com")
+    tool = A2ATool(billing, "Answers questions about invoices.\n- refund: Starts a refund.", A2AClientManager())
+    tabs = Catalog.tabs([AskUserTool(), tool], [], [], [billing, legal])
+    # 1. The one reached is a row of its own tab, not of the tools'.
+    assert [row.line.plain.split()[0] for row in tabs["Tools"]] == ["ask_user"]
+    reached, down = tabs["Agents"]
+    assert reached.line.plain.split()[:2] == ["agent_billing", "asks"] and "invoices" in reached.line.plain
+    said = reached.detail.plain
+    assert "remote agent at https://billing.example.com" in said and "refund: Starts a refund." in said
+    assert "SECRET" not in said and "BILLING_TOKEN" not in said
+    # 2. The one that cannot be reached is named; its row can be read and does nothing.
+    assert not down.disabled and not down.key
+    assert "agent_legal" in down.line.plain and "not available" in down.line.plain
+    assert "https://legal.example.com" in down.detail.plain
+    # 3. An agent given none says so.
+    (none,) = Catalog.tabs([AskUserTool()], [], [])["Agents"]
+    assert none.disabled and "no other agents" in none.line.plain
