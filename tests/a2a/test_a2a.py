@@ -559,3 +559,18 @@ async def test_a_card_that_cannot_be_read_or_speaks_only_grpc_is_an_error_of_our
     serving(monkeypatch, card("https://grpc.example.net:443", binding="GRPC"))
     with pytest.raises(A2AAgentError, match="no compatible transports"):
         await manager.connect("billing")
+
+
+async def test_a_task_stopped_while_the_others_are_looked_at_is_said_as_stopped():
+    fake = FakeClient()
+    manager, _ = reached(fake)
+    ctx = RunContext(session_id="s1")
+    running(ctx, "gone")
+    fake.tasks = {"gone": TaskNotFoundError("purged")}
+    hook = HarnessLoopHook(a2a=manager)
+    # 1. The look finds the agent no longer has it; the user stops it before the note is written.
+    looked = await hook.look_a2a(ctx)
+    await manager.cancel_task(ctx, "billing/gone")
+    # 2. The note reads the mark as it is now.
+    (note,) = hook.a2a_notes(ctx, looked)
+    assert "was stopped by the user" in note and kept(ctx) == set()

@@ -160,11 +160,13 @@ class HarnessLoopHook(LoopHook):
         lost, a question, or what it said."""
         notes: list[str] = []
         for task, answer in ended:
-            ctx.a2a_tasks.pop(task.key, None)
+            # The stop mark is read now: the user may have stopped it during the looks.
+            kept = ctx.a2a_tasks.pop(task.key, None)
+            stopped = task.stopped or bool(kept and kept.get("stopped"))
             text = answer.text.strip() if answer is not None else ""
             said = A2ATool.FROM.format(id=task.agent_id, text=text or A2ATool.SILENT)
             # Stopped: the user asked, and the agent cancelled it or no longer has it.
-            if task.stopped and (answer is None or answer.state is A2AState.CANCELLED):
+            if stopped and (answer is None or answer.state is A2AState.CANCELLED):
                 notes.append(self.TASK_STOPPED.format(tool=task.tool_name, result=said))
             elif answer is None:
                 notes.append(self.TASK_LOST.format(tool=task.tool_name))
