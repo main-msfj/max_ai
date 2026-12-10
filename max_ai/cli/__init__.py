@@ -1,5 +1,5 @@
 """Textual terminal interface for MaxAI agents."""
 
-from .app import MaxAIApp, run_cli
+from .app import MaxAIApp, cli, run_cli
 
-__all__ = ["MaxAIApp", "run_cli"]
+__all__ = ["MaxAIApp", "cli", "run_cli"]

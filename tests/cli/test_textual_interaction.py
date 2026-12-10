@@ -105,7 +105,7 @@ async def test_approval_enter_while_busy(tmp_path, answer):
 
 
 @pytest.mark.asyncio
-async def test_always_allow_keeps_the_rule_in_the_sandbox(tmp_path):
+async def test_always_allow_keeps_the_rule_in_the_users_permissions(tmp_path):
     from max_ai.capabilities.tools.bash import BashTool
 
     app = make_app(tmp_path, [BashTool()])
@@ -115,15 +115,13 @@ async def test_always_allow_keeps_the_rule_in_the_sandbox(tmp_path):
     for record in records:
         ctx.tool_state.add(record)
     first, second, other = records
-    (tmp_path / "work").mkdir()
-    await app.agent.sandbox.bind("u").prepare()  # a run would have done it
 
     async with app.run_test() as pilot:
         app._busy = True
         worker = asyncio.create_task(_resolve(app, ctx))
         await pilot.pause()
         await pilot.press("2")  # Yes, always allow bash(ls:*)
-        for _ in range(40):  # the rule is written to setting.json first
+        for _ in range(40):  # the rule is kept first
             await pilot.pause(0.05)
             if other.is_pending_approval and not second.is_pending_approval:
                 break
@@ -133,8 +131,9 @@ async def test_always_allow_keeps_the_rule_in_the_sandbox(tmp_path):
         await pilot.press("2")  # No, deny
         await asyncio.wait_for(worker, 2)
         assert not other.is_pending_approval and other.status.value != "approved"
-    allowed = (await app.agent.sandbox.bind("u").permissions())["allow"]
-    assert allowed == ["bash(ls:*)"]
+    assert app.agent.policy.permission.allow == ["bash(ls:*)"]
+    # Saved for the next start of the CLI.
+    assert MaxAIApp.permissions_file(app.agent.name, app.user_id).read_text() == "allow:\n- bash(ls:*)\n"
 
 
 def _ask(text: str, options: list[str]) -> dict:

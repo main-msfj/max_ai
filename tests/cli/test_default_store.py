@@ -7,7 +7,7 @@ import os
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.cli import app as cli
 from max_ai.cli.app import MaxAIApp, run_cli
-from tests.cli.test_sessions import make_agent
+from tests.cli.test_sessions import Agent, EchoLLM, LocalSandbox, make_agent
 
 
 async def test_without_a_store_the_conversations_go_to_a_file_of_the_agent(tmp_path, monkeypatch):
@@ -44,3 +44,16 @@ def test_the_name_of_the_file_has_only_plain_characters(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.setting, "max_ai_home", tmp_path)
     assert MaxAIApp.sessions_file("my agent/../x").name == "my_agent_.._x.db"
     assert MaxAIApp.sessions_file("../").name == "agent.db"
+
+
+def test_cli_starts_the_interface_from_a_plain_script(tmp_path, monkeypatch):
+    seen: list[MaxAIApp] = []
+
+    async def run_async(self: MaxAIApp) -> None:
+        seen.append(self)
+
+    monkeypatch.setattr(MaxAIApp, "run_async", run_async)
+    (tmp_path / "work").mkdir()
+    agent = Agent("demo", "d", "i", EchoLLM(), sandbox=LocalSandbox(str(tmp_path / "work")))
+    cli.cli(agent, user_id="marvin")
+    assert seen[0].agent is agent and seen[0].user_id == "marvin"

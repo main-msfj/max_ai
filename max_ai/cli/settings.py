@@ -1,4 +1,4 @@
-"""``/settings``: the user's rules of setting.json as JSON, edited whole."""
+"""``/settings``: the user's own rules as JSON, edited whole."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Static, TextArea
 from textual.widgets.text_area import TextAreaTheme
 
-from ..core.harness.permission import Permissions
+from ..core.harness.permission import PermissionPolicy, Permissions
 from .theme import CODE, DIM, ELEMENT, ERROR, MUTED, PANEL, PRIMARY, TEXT
 
 Rules = dict[str, list[str]]
@@ -45,7 +45,7 @@ class SettingsScreen(ModalScreen[Rules | None]):
     every rule is one the harness accepts; esc leaves them as they were."""
 
     HINT = "ctrl+s save · esc leave without saving"
-    HELP = "One rule per line: a tool, or tool(pattern). It counts from the next turn."
+    HELP = "One rule per line: a tool, or tool(pattern). It counts at once."
     # Esc is the app's own key: it calls ``action_leave`` while this is open.
     BINDINGS = [Binding("ctrl+s", "save", "Save", priority=True)]
     # The editor in the CLI's own colors, not the widget's.
@@ -75,14 +75,15 @@ class SettingsScreen(ModalScreen[Rules | None]):
     SettingsScreen #settings-error {{ height: auto; color: {ERROR}; }}
     """
 
-    def __init__(self, rules: Rules) -> None:
+    def __init__(self, rules: Rules, policy: PermissionPolicy | None = None) -> None:
         super().__init__()
+        self.policy = policy  # the agent's: a rule is checked with it; None: the harness's own
         # Every list is shown, also the empty ones: where a rule goes is seen.
         self.rules = {kind: list(rules.get(kind, [])) for kind in Permissions.KINDS}
 
     def compose(self) -> ComposeResult:
         with Vertical() as box:
-            box.border_title = "setting.json · permissions"
+            box.border_title = "your permissions"
             box.border_subtitle = self.HINT
             yield Static(f"{self.counts(self.rules)} · {self.HELP}", id="settings-help")
             # A long rule stays on its line and scrolls sideways: one line, one rule.
@@ -107,14 +108,14 @@ class SettingsScreen(ModalScreen[Rules | None]):
 
     def action_save(self) -> None:
         """Keep what is written, or say what is wrong with it and stay."""
-        found = self.read(self.query_one(TextArea).text)
+        found = self.read(self.query_one(TextArea).text, self.policy)
         if isinstance(found, str):
             self.query_one("#settings-error", Static).update(found)
             return
         self.dismiss(found)
 
     @staticmethod
-    def read(text: str) -> Rules | str:
+    def read(text: str, policy: PermissionPolicy | None = None) -> Rules | str:
         """The rules written in ``text``, or why they cannot be kept."""
         # 1. JSON, with the three lists and nothing else.
         try:
@@ -126,7 +127,7 @@ class SettingsScreen(ModalScreen[Rules | None]):
         given = t.cast("dict[str, t.Any]", written)
         # 2. Each rule is text the harness accepts.
         rules: Rules = {}
-        checker = Permissions()
+        checker = Permissions(policy)
         for kind in Permissions.KINDS:
             items: t.Any = given.get(kind, [])
             if not isinstance(items, list):

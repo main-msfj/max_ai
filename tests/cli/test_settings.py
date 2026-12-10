@@ -1,4 +1,4 @@
-"""The CLI's /settings: the user's rules of setting.json, seen and edited as JSON."""
+"""The CLI's /settings: the user's own rules, seen and edited as JSON."""
 
 from __future__ import annotations
 
@@ -42,12 +42,18 @@ async def test_the_rules_are_seen_as_json_and_what_is_saved_is_kept(tmp_path):
             await pilot.pause(0.2)
             written = {"allow": ["bash(git status:*)"], "deny": ["bash(curl *)"]}
             await edit(app, pilot, json.dumps(written), "ctrl+s")
-            assert await app._box().permissions() == written
-            assert any("setting.json: 2 added, 0 taken out" in line for line in lines(app))
+            chosen = agent.policy.permission
+            assert (chosen.allow, chosen.ask, chosen.deny) == (["bash(git status:*)"], [], ["bash(curl *)"])
+            assert any("permissions: 2 added, 0 taken out" in line for line in lines(app))
+            # Saved whole in the user's file: no sandbox is started for it.
+            file = MaxAIApp.permissions_file(agent.name, "marvin")
+            assert file.read_text() == "allow:\n- bash(git status:*)\ndeny:\n- bash(curl *)\n"
+            assert agent._boxes == {}
             # 2. Opened again it shows them; one is taken out and one changed.
             await edit(app, pilot, json.dumps({"allow": ["bash(git log:*)"]}), "ctrl+s")
-            assert await app._box().permissions() == {"allow": ["bash(git log:*)"], "deny": []}
-            assert any("setting.json: 1 added, 2 taken out" in line for line in lines(app))
+            assert (chosen.allow, chosen.ask, chosen.deny) == (["bash(git log:*)"], [], [])
+            assert any("permissions: 1 added, 2 taken out" in line for line in lines(app))
+            assert file.read_text() == "allow:\n- bash(git log:*)\n"
             assert not app._busy and not isinstance(app.screen, SettingsScreen)
 
 
@@ -67,7 +73,7 @@ async def test_what_cannot_be_kept_is_said_and_the_editor_stays(tmp_path):
             assert "would never apply" in str(app.screen.query_one("#settings-error", Static).render())
             await pilot.press("escape")
             await pilot.pause(0.3)
-            assert await app._box().permissions() == {}
+            assert agent.policy.permission.allow == [] and not MaxAIApp.permissions_file(agent.name, "marvin").exists()
             assert not app._busy and not isinstance(app.screen, SettingsScreen)
 
 
