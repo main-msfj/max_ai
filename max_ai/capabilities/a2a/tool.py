@@ -67,10 +67,12 @@ class A2ATool(CoreTool):
         # 2. The message goes in the conversation already open with this agent, and to
         #    the task the model names when it answers a question.
         agent_id, ctx = self.config.agent_id, tool_ctx.run_context
+        # An answer to a task names only the task: the agent knows its conversation.
+        task_id = tool_request.parameters.get("task_id")
         try:
             answer = await self.client_manager.send(
-                agent_id, message, context_id=ctx.a2a_talks.get(agent_id),
-                task_id=tool_request.parameters.get("task_id"),
+                agent_id, message, task_id=task_id,
+                context_id=None if task_id else ctx.a2a_talks.get(agent_id),
             )
         except asyncio.CancelledError:
             return ToolResult.cancelled_during_execution(tool_request.id)

@@ -203,10 +203,10 @@ async def test_a_question_is_for_the_user_and_its_answer_goes_to_the_task_named(
     assert result.success and "Which invoice?" in result.result
     assert "in task t1" in result.result and "for the user" in result.result and "task_id=t1" in result.result
     assert ctx.a2a_talks == {"billing": "c1"} and ctx.a2a_tasks == {}
-    # 2. The answer goes to the task the model names, in the same conversation.
+    # 2. The answer names only its task: the agent knows the conversation it belongs to.
     await call(tool, ctx, "invoice 7", task_id="t1")
     answer = fake.sent[1][0]
-    assert (answer.task_id, answer.context_id) == ("t1", "c1")
+    assert (answer.task_id, answer.context_id) == ("t1", "")
 
 
 async def test_a_message_that_names_no_task_is_a_new_one_even_while_a_question_waits():
@@ -602,13 +602,30 @@ async def test_the_conversation_follows_a_task_that_names_it_only_when_it_ends()
     ctx = RunContext(session_id="s1")
     await call(tool, ctx)
     assert ctx.a2a_talks == {"billing": "c2"}
-    # 2. In the background: the note that tells the model keeps it too.
+    # 2. In the background: the note that tells the model keeps it, when there is none yet.
     manager, _ = reached(fake)
-    ctx = RunContext(session_id="s1", a2a_talks={"billing": "c1"})
+    ctx = RunContext(session_id="s1")
     running(ctx, "t1")
     hook = HarnessLoopHook(a2a=manager)
     hook.a2a_notes(ctx, await hook.look_a2a(ctx))
     assert ctx.a2a_talks == {"billing": "c2"}
+
+
+async def test_a_task_that_ends_late_never_replaces_a_newer_conversation():
+    late = task(TaskState.TASK_STATE_COMPLETED, made="Refund created.", task_id="old")
+    late.context_id = "c1"
+    fake = FakeClient(StreamResponse(message=new_text_message("ok", context_id="c2")))
+    fake.tasks["old"] = late
+    manager, tool = reached(fake)
+    # 1. The agent is now spoken to in c2; an older task ends in c1.
+    ctx = RunContext(session_id="s1", a2a_talks={"billing": "c2"})
+    running(ctx, "old")
+    hook = HarnessLoopHook(a2a=manager)
+    hook.a2a_notes(ctx, await hook.look_a2a(ctx))
+    assert ctx.a2a_talks == {"billing": "c2"}
+    # 2. An answer to a waiting task goes with its task alone, never with another's conversation.
+    await call(tool, ctx, "invoice 7", task_id="waits")
+    assert (fake.sent[0][0].task_id, fake.sent[0][0].context_id) == ("waits", "")
 
 
 def test_this_machine_by_its_ipv6_address_is_local_too():

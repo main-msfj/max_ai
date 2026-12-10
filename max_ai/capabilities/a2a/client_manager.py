@@ -87,7 +87,7 @@ class A2AClientManager:
                 spoken[0].url = config.at_home(spoken[0].url)
                 logger.warning(
                     "A2A agent %s: its card names the server %s; it is called at %s",
-                    config.agent_id, named, spoken[0].url,
+                    config.agent_id, named, urlsplit(config.url).hostname,
                 )
                 own = spoken[:1]
             del card.supported_interfaces[:]
