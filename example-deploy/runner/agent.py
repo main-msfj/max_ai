@@ -9,8 +9,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from max_ai.agents.agent import Agent
+from max_ai.base import Secret
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
-from max_ai.capabilities.mcp import HTTPSecret, HTTPServerConfig, StdioMCPServerConfig
+from max_ai.capabilities.mcp import HTTPServerConfig, StdioMCPServerConfig
 from max_ai.capabilities.sandbox.e2b import E2BSandbox
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
@@ -46,7 +47,7 @@ async def main() -> None:
             HTTPServerConfig(
                 server_id="exa",
                 url="https://mcp.exa.ai/mcp",
-                secret=HTTPSecret(
+                secret=Secret(
                     type="api_key", header="x-api-key",
                     keys={"EXA_API_KEY": os.getenv("EXA_API_KEY")},
                 ),

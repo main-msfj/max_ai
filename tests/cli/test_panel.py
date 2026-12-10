@@ -116,15 +116,15 @@ def test_a_tool_whose_schema_is_not_a_mapping_is_still_shown():
 
 
 def test_remote_agents_have_their_own_tab_and_never_show_their_secret(monkeypatch):
+    from max_ai.base import Secret
     from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2ATool
-    from max_ai.capabilities.mcp import HTTPSecret
     from max_ai.capabilities.tools.ask_user import AskUserTool
     from max_ai.cli.panel import Catalog
 
     monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     billing = A2AAgentConfig(
         agent_id="billing", url="https://billing.example.com",
-        secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]),
+        secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
     )
     legal = A2AAgentConfig(agent_id="legal", url="https://legal.example.com")
     tool = A2ATool(billing, "Answers questions about invoices.\n- refund: Starts a refund.", A2AClientManager())

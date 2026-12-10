@@ -22,7 +22,7 @@ from .tool import A2ATool
 
 if t.TYPE_CHECKING:
     from a2a.client import Client, ClientCallContext
-    from a2a.types.a2a_pb2 import AgentCard, StreamResponse, Task
+    from a2a.types.a2a_pb2 import AgentCard, AgentInterface, StreamResponse, Task
 
 logger = logging.getLogger(__name__)
 
@@ -73,18 +73,26 @@ class A2AClientManager:
         try:
             # 1. The card: what the agent is and where it is spoken to.
             card = await A2ACardResolver(http, config.url).get_agent_card()
-            # 2. The secret goes only to the agent's own server: a card that
-            #    sends us to another one is refused.
-            elsewhere = [
-                place.url for place in card.supported_interfaces
-                if place.protocol_binding in self.BINDINGS and not config.serves(place.url)
+            # 2. The card says how the agent is spoken to; the config says where. Of what
+            #    this client speaks, only the addresses on the agent's own server are kept.
+            spoken = [
+                self.copy(place) for place in card.supported_interfaces
+                if place.protocol_binding in self.BINDINGS
             ]
-            if elsewhere:
-                raise A2AAgentError(
-                    f"The card of agent {config.agent_id!r} points to another server "
-                    f"({elsewhere[0]}): it is not called."
+            own = [place for place in spoken if config.serves(place.url)]
+            # 3. None there: a card written behind a proxy names the inner address.
+            #    The first one is moved to the server of the config, and it is said.
+            if spoken and not own:
+                named = urlsplit(spoken[0].url).hostname
+                spoken[0].url = config.at_home(spoken[0].url)
+                logger.warning(
+                    "A2A agent %s: its card names the server %s; it is called at %s",
+                    config.agent_id, named, urlsplit(config.url).hostname,
                 )
-            # 3. The client; a message comes back at once, the task is asked about later.
+                own = spoken[:1]
+            del card.supported_interfaces[:]
+            card.supported_interfaces.extend(own)
+            # 4. The client; a message comes back at once, the task is asked about later.
             client = ClientFactory(ClientConfig(
                 streaming=False, polling=True, httpx_client=http,
                 supported_protocol_bindings=list(self.BINDINGS),
@@ -110,14 +118,20 @@ class A2AClientManager:
     async def get_tools(self) -> list[A2ATool]:
         """One tool for each agent that can be reached now; the others are
         left out and tried again the next time."""
+        # 1. Every agent is reached at once: one that is down does not hold the others.
+        remotes = list(self._remotes.values())
+        reached = await asyncio.gather(
+            *(self.connect(remote.config.agent_id) for remote in remotes), return_exceptions=True,
+        )
         tools: list[A2ATool] = []
-        for agent_id, remote in self._remotes.items():
-            try:
-                card = t.cast("AgentCard", (await self.connect(agent_id)).card)
-            except A2AError as error:
-                logger.warning("A2A agent %s is not available: %s", agent_id, error)
+        for remote, found in zip(remotes, reached, strict=True):
+            # 2. An agent that fails is left out; anything else is not ours to hide.
+            if isinstance(found, A2AError):
+                logger.warning("A2A agent %s is not available: %s", remote.config.agent_id, found)
                 continue
-            tools.append(A2ATool(remote.config, self.describe(card), self))
+            if isinstance(found, BaseException):
+                raise found
+            tools.append(A2ATool(remote.config, self.describe(t.cast("AgentCard", found.card)), self))
         return tools
 
     # -------- MESSAGES AND TASKS ------------------------------------------------------
@@ -172,17 +186,23 @@ class A2AClientManager:
         that ended or ask something. None as the answer: the agent no longer
         has it. ``keep``: only look, the tasks stay in ``ctx``."""
         ended: list[tuple[A2ATask, A2AAnswer | None]] = []
-        # 1. Every task is looked at. None is forgotten yet: a look that is cancelled loses nothing.
-        for kept in list(ctx.a2a_tasks.values()):
-            task = A2ATask.model_validate(kept)
-            try:
-                answer = await self._look(task.agent_id, task.task_id)
-            except A2AError:
-                continue  # the agent can't be asked now: try on the next round
+        # 1. Every task is looked at, all at once. None is forgotten yet: a look
+        #    that is cancelled loses nothing.
+        kept = list(ctx.a2a_tasks.values())
+        tasks = [A2ATask.model_validate(item) for item in kept]
+        looked = await asyncio.gather(
+            *(self._look(task.agent_id, task.task_id) for task in tasks), return_exceptions=True,
+        )
+        for item, answer in zip(kept, looked, strict=True):
+            # The agent can't be asked now: try on the next round.
+            if isinstance(answer, A2AError):
+                continue
+            if isinstance(answer, BaseException):
+                raise answer
             if answer is not None and answer.state is A2AState.WORKING:
                 continue
             # Read again: the user may have stopped it while the agent was asked.
-            ended.append((A2ATask.model_validate(kept), answer))
+            ended.append((A2ATask.model_validate(item), answer))
         # 2. The ones that ended are forgotten together.
         if not keep:
             for task, _ in ended:
@@ -239,6 +259,15 @@ class A2AClientManager:
         and this same machine is reached without the proxies of the environment."""
         local = urlsplit(config.url).hostname in config.LOCAL
         return httpx.AsyncClient(timeout=config.timeout_seconds, follow_redirects=False, trust_env=not local)
+
+    @staticmethod
+    def copy(place: AgentInterface) -> AgentInterface:
+        """Our own copy of one address of a card, free to change."""
+        from a2a.types.a2a_pb2 import AgentInterface
+
+        mine = AgentInterface()
+        mine.CopyFrom(place)
+        return mine
 
     @staticmethod
     def _client(remote: Remote) -> Client:

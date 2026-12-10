@@ -19,6 +19,7 @@ from .mcp import (
 )
 from .middleware import StopRun
 from .sandbox import SandboxError
+from .secret import MissingSecretError, SecretError
 from .skills import SkillError
 from .stacks import StackError
 from .tools import ToolDefinitionError, ToolRegistryError, ToolRetry
@@ -34,6 +35,8 @@ __all__ = [
     "MCPConnectionLost",
     "MCPError",
     "MCPServerConfigError",
+    "MissingSecretError",
+    "SecretError",
     "MCPServerNotFoundError",
     "MCPServerRegistrationError",
     "MCPServerUnavailableError",

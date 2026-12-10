@@ -18,10 +18,10 @@ from starlette.applications import Starlette
 
 from max_ai.agents import Agent
 from max_ai.background import BackgroundTask, BackgroundType, BackgroundWatcher
+from max_ai.base import Secret
 from max_ai.base.sandbox import TaskStatus
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2AState, A2ATool
-from max_ai.capabilities.mcp import HTTPSecret
 from max_ai.config import setting
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.types.run_context import RunContext
@@ -95,7 +95,7 @@ async def agent(monkeypatch):
     monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     manager = A2AClientManager()
     manager.add_agent(A2AAgentConfig(
-        agent_id="billing", url=URL, secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
         wait_seconds=1,
     ))
     yield manager, executor, seen
@@ -171,7 +171,7 @@ async def test_a_real_task_is_left_running_looked_at_collected_and_cancelled(age
 async def test_an_agent_given_a_remote_agent_has_its_tool_keeps_it_when_stored_and_closes_it(agent, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")  # loading a stored agent builds its client
     config = A2AAgentConfig(
-        agent_id="billing", url=URL, secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
         approval_mode=ToolApprovalMode.AUTO_APPROVED, wait_seconds=1,
     )
     asks = AssistantMessage(source="llm", content="", tool_calls=[
@@ -287,3 +287,39 @@ async def test_stopping_a_task_a_real_agent_already_ended_is_no_error_and_its_re
     ((kept, answer),) = await manager.collect_tasks(ctx)
     assert kept.stopped and answer is not None
     assert answer.state is A2AState.DONE and answer.text == "Done: slow: rebuild the ledger"
+
+
+async def test_an_agent_whose_card_names_its_inner_address_is_called_at_the_one_of_the_config(monkeypatch):
+    # 1. The agent, behind a proxy: its card names the address it listens on.
+    card = AgentCard(
+        name="Billing", description="Answers questions about invoices.", version="1",
+        supported_interfaces=[AgentInterface(url="http://agent:9000/", protocol_binding="JSONRPC", protocol_version="1.0")],
+        capabilities=AgentCapabilities(streaming=False),
+        default_input_modes=["text/plain"], default_output_modes=["text/plain"],
+        skills=[AgentSkill(id="refund", name="refund", description="Starts a refund.", tags=["billing"])],
+    )
+    handler = DefaultRequestHandlerV2(Billing(), InMemoryTaskStore(), card)
+    served = Starlette(routes=[*create_agent_card_routes(card), *create_jsonrpc_routes(handler, "/")])
+    seen: list[dict[str, str]] = []
+
+    async def app(scope, receive, send):
+        if scope["type"] == "http":
+            seen.append({name.decode(): value.decode() for name, value in scope["headers"]})
+        await served(scope, receive, send)
+
+    def http(config: A2AAgentConfig) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=config.timeout_seconds)
+
+    monkeypatch.setattr(A2AClientManager, "http", staticmethod(http))
+    monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
+    manager = A2AClientManager()
+    manager.add_agent(A2AAgentConfig(
+        agent_id="billing", url=URL, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
+    ))
+    # 2. It answers, and every request, the one with the secret too, went to the config's server.
+    (tool,) = await manager.get_tools()
+    result = await say(tool, RunContext(session_id="s1"), "quick: how much is invoice 7?")
+    assert result.success and "It is 40 USD." in result.result
+    assert {headers["host"] for headers in seen} == {"localhost:9000"}
+    assert seen[-1]["authorization"] == "Bearer tok-SECRET"
+    await manager.disconnect_all()

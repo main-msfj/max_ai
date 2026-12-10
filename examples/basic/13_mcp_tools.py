@@ -5,8 +5,9 @@ import asyncio
 import os
 
 from max_ai.agents import Agent
+from max_ai.base import Secret
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
-from max_ai.capabilities.mcp import HTTPSecret, HTTPServerConfig
+from max_ai.capabilities.mcp import HTTPServerConfig
 from max_ai.types.tools import ToolApprovalMode
 
 
@@ -20,7 +21,7 @@ async def main() -> None:
             HTTPServerConfig(
                 server_id="exa",
                 url="https://mcp.exa.ai/mcp",
-                secret=HTTPSecret(
+                secret=Secret(
                     type="api_key", header="x-api-key",
                     keys={"EXA_API_KEY": os.getenv("EXA_API_KEY")},
                 ),

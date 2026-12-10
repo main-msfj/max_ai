@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -24,11 +25,11 @@ from a2a.utils.errors import TaskNotCancelableError, TaskNotFoundError
 
 from max_ai.agents import Agent
 from max_ai.background import BackgroundType
+from max_ai.base import Secret
 from max_ai.base.loop import LoopState
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2AState, A2ATool
 from max_ai.capabilities.a2a.client_manager import Remote
-from max_ai.capabilities.mcp import HTTPSecret
 from max_ai.core.event_type import LoopNoticeEvent
 from max_ai.core.harness.hook.loop import HarnessLoopHook
 from max_ai.errors import A2AAgentError, A2AConfigError
@@ -111,7 +112,7 @@ async def call(tool: A2ATool, ctx: RunContext, message: str = "how much is invoi
 def test_a_config_names_the_env_var_and_never_holds_its_value(monkeypatch):
     monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     config = A2AAgentConfig(
-        agent_id="billing", url=URL + "/", secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL + "/", secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
     )
     payload = config.model_dump_json()
     assert "SECRET" not in payload and "SECRET" not in repr(config)
@@ -154,7 +155,7 @@ def test_a_config_refuses_what_it_does_not_know_and_plain_http_to_another_machin
 async def test_a_direct_answer_is_the_result_marked_as_another_agents_words(monkeypatch):
     monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     fake = FakeClient(StreamResponse(message=new_text_message("It is 40 USD.", context_id="c1")))
-    manager, tool = reached(fake, secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]))
+    manager, tool = reached(fake, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]))
     ctx = RunContext(session_id="s1")
     result = await call(tool, ctx)
     assert result.success and "It is 40 USD." in result.result
@@ -202,10 +203,10 @@ async def test_a_question_is_for_the_user_and_its_answer_goes_to_the_task_named(
     assert result.success and "Which invoice?" in result.result
     assert "in task t1" in result.result and "for the user" in result.result and "task_id=t1" in result.result
     assert ctx.a2a_talks == {"billing": "c1"} and ctx.a2a_tasks == {}
-    # 2. The answer goes to the task the model names, in the same conversation.
+    # 2. The answer names only its task: the agent knows the conversation it belongs to.
     await call(tool, ctx, "invoice 7", task_id="t1")
     answer = fake.sent[1][0]
-    assert (answer.task_id, answer.context_id) == ("t1", "c1")
+    assert (answer.task_id, answer.context_id) == ("t1", "")
 
 
 async def test_a_message_that_names_no_task_is_a_new_one_even_while_a_question_waits():
@@ -533,18 +534,31 @@ async def test_an_agent_is_reached_once_and_its_tool_says_what_its_card_says(mon
 
 
 @pytest.mark.parametrize("elsewhere", [
-    "https://evil.example.net/rpc",  # another host
+    "http://agent:9000/rpc",  # the inner address, as a card written behind a proxy names it
     "https://billing.example.com:8443/rpc",  # another port
     "http://billing.example.com/rpc",  # the same host, without https
 ])
-async def test_a_card_that_points_to_another_server_is_refused(monkeypatch, elsewhere):
-    made = serving(monkeypatch, card(elsewhere))
+async def test_a_card_that_names_only_another_server_is_called_at_the_one_of_the_config(
+    monkeypatch, caplog, elsewhere,
+):
+    serving(monkeypatch, card(elsewhere, "https://other.example.net/v2"))
     manager = A2AClientManager()
     manager.add_agent(A2AAgentConfig(agent_id="billing", url=URL))
-    with pytest.raises(A2AAgentError, match="another server"):
-        await manager.connect("billing")
-    # Nothing stays open, and the agent gets no tool.
-    assert made[0].is_closed and await manager.get_tools() == []
+    remote = await manager.connect("billing")
+    # The card says how (its path); the config says where. It is said in the log.
+    assert remote.card is not None
+    assert [place.url for place in remote.card.supported_interfaces] == [f"{URL}/rpc"]
+    assert "its card names the server" in caplog.text
+
+
+async def test_of_a_card_with_several_addresses_only_the_ones_on_its_own_server_are_kept(monkeypatch, caplog):
+    serving(monkeypatch, card("https://eu.billing.example.com/rpc", f"{URL}/rpc"))
+    manager = A2AClientManager()
+    manager.add_agent(A2AAgentConfig(agent_id="billing", url=URL))
+    remote = await manager.connect("billing")
+    assert remote.card is not None
+    assert [place.url for place in remote.card.supported_interfaces] == [f"{URL}/rpc"]
+    assert "its card names the server" not in caplog.text
 
 
 async def test_a_card_that_cannot_be_read_or_speaks_only_grpc_is_an_error_of_ours(monkeypatch):
@@ -574,3 +588,91 @@ async def test_a_task_stopped_while_the_others_are_looked_at_is_said_as_stopped(
     # 2. The note reads the mark as it is now.
     (note,) = hook.a2a_notes(ctx, looked)
     assert "was stopped by the user" in note and kept(ctx) == set()
+
+
+async def test_the_conversation_follows_a_task_that_names_it_only_when_it_ends():
+    started = task(TaskState.TASK_STATE_SUBMITTED)
+    started.context_id = ""
+    ended = task(TaskState.TASK_STATE_INPUT_REQUIRED, said="Which invoice?")
+    ended.context_id = "c2"
+    # 1. In the same call: the agent names the conversation after the wait.
+    fake = FakeClient(StreamResponse(task=started))
+    fake.tasks["t1"] = ended
+    _, tool = reached(fake, wait_seconds=1)
+    ctx = RunContext(session_id="s1")
+    await call(tool, ctx)
+    assert ctx.a2a_talks == {"billing": "c2"}
+    # 2. In the background: the note that tells the model keeps it, when there is none yet.
+    manager, _ = reached(fake)
+    ctx = RunContext(session_id="s1")
+    running(ctx, "t1")
+    hook = HarnessLoopHook(a2a=manager)
+    hook.a2a_notes(ctx, await hook.look_a2a(ctx))
+    assert ctx.a2a_talks == {"billing": "c2"}
+
+
+async def test_a_task_that_ends_late_never_replaces_a_newer_conversation():
+    late = task(TaskState.TASK_STATE_COMPLETED, made="Refund created.", task_id="old")
+    late.context_id = "c1"
+    fake = FakeClient(StreamResponse(message=new_text_message("ok", context_id="c2")))
+    fake.tasks["old"] = late
+    manager, tool = reached(fake)
+    # 1. The agent is now spoken to in c2; an older task ends in c1.
+    ctx = RunContext(session_id="s1", a2a_talks={"billing": "c2"})
+    running(ctx, "old")
+    hook = HarnessLoopHook(a2a=manager)
+    hook.a2a_notes(ctx, await hook.look_a2a(ctx))
+    assert ctx.a2a_talks == {"billing": "c2"}
+    # 2. An answer to a waiting task goes with its task alone, never with another's conversation.
+    await call(tool, ctx, "invoice 7", task_id="waits")
+    assert (fake.sent[0][0].task_id, fake.sent[0][0].context_id) == ("waits", "")
+
+
+def test_this_machine_by_its_ipv6_address_is_local_too():
+    config = A2AAgentConfig(agent_id="local", url="http://[::1]:9000")
+    assert config.url == "http://[::1]:9000"
+    assert A2AClientManager.http(config).trust_env is False
+
+
+async def test_the_agents_are_reached_at_once_and_one_that_is_down_is_left_out(monkeypatch):
+    manager = A2AClientManager()
+    for agent_id in ("billing", "shipping", "down"):
+        manager.add_agent(A2AAgentConfig(agent_id=agent_id, url=URL))
+    steps: list[str] = []
+
+    async def connect(agent_id: str) -> Remote:
+        steps.append(f"start {agent_id}")
+        await asyncio.sleep(0)
+        steps.append(f"end {agent_id}")
+        if agent_id == "down":
+            raise A2AAgentError("refused")
+        return Remote(manager._remotes[agent_id].config, card=card())
+
+    monkeypatch.setattr(manager, "connect", connect)
+    tools = await manager.get_tools()
+    # Every one was started before any ended; the one that failed has no tool.
+    assert [step.split()[0] for step in steps] == ["start"] * 3 + ["end"] * 3
+    assert [tool.name for tool in tools] == ["agent_billing", "agent_shipping"]
+    # What is not the agent's fault is not hidden.
+    monkeypatch.setattr(manager, "connect", AsyncMock(side_effect=RuntimeError("a bug")))
+    with pytest.raises(RuntimeError):
+        await manager.get_tools()
+
+
+async def test_the_tasks_are_looked_at_all_at_once():
+    fake = FakeClient()
+    manager, _ = reached(fake)
+    ctx = RunContext(session_id="s1")
+    running(ctx, "one", "two")
+    steps: list[str] = []
+
+    async def get_task(request, *, context=None):
+        steps.append(f"start {request.id}")
+        await asyncio.sleep(0)
+        steps.append(f"end {request.id}")
+        return task(TaskState.TASK_STATE_COMPLETED, made="Done.", task_id=request.id)
+
+    fake.get_task = get_task  # type: ignore[method-assign]
+    ended = await manager.collect_tasks(ctx)
+    assert steps == ["start one", "start two", "end one", "end two"]
+    assert [item.task_id for item, _ in ended] == ["one", "two"] and ctx.a2a_tasks == {}
