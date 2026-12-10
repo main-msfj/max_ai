@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -574,3 +575,74 @@ async def test_a_task_stopped_while_the_others_are_looked_at_is_said_as_stopped(
     # 2. The note reads the mark as it is now.
     (note,) = hook.a2a_notes(ctx, looked)
     assert "was stopped by the user" in note and kept(ctx) == set()
+
+
+async def test_the_conversation_follows_a_task_that_names_it_only_when_it_ends():
+    started = task(TaskState.TASK_STATE_SUBMITTED)
+    started.context_id = ""
+    ended = task(TaskState.TASK_STATE_INPUT_REQUIRED, said="Which invoice?")
+    ended.context_id = "c2"
+    # 1. In the same call: the agent names the conversation after the wait.
+    fake = FakeClient(StreamResponse(task=started))
+    fake.tasks["t1"] = ended
+    _, tool = reached(fake, wait_seconds=1)
+    ctx = RunContext(session_id="s1")
+    await call(tool, ctx)
+    assert ctx.a2a_talks == {"billing": "c2"}
+    # 2. In the background: the note that tells the model keeps it too.
+    manager, _ = reached(fake)
+    ctx = RunContext(session_id="s1", a2a_talks={"billing": "c1"})
+    running(ctx, "t1")
+    hook = HarnessLoopHook(a2a=manager)
+    hook.a2a_notes(ctx, await hook.look_a2a(ctx))
+    assert ctx.a2a_talks == {"billing": "c2"}
+
+
+def test_this_machine_by_its_ipv6_address_is_local_too():
+    config = A2AAgentConfig(agent_id="local", url="http://[::1]:9000")
+    assert config.url == "http://[::1]:9000"
+    assert A2AClientManager.http(config).trust_env is False
+
+
+async def test_the_agents_are_reached_at_once_and_one_that_is_down_is_left_out(monkeypatch):
+    manager = A2AClientManager()
+    for agent_id in ("billing", "shipping", "down"):
+        manager.add_agent(A2AAgentConfig(agent_id=agent_id, url=URL))
+    steps: list[str] = []
+
+    async def connect(agent_id: str) -> Remote:
+        steps.append(f"start {agent_id}")
+        await asyncio.sleep(0)
+        steps.append(f"end {agent_id}")
+        if agent_id == "down":
+            raise A2AAgentError("refused")
+        return Remote(manager._remotes[agent_id].config, card=card())
+
+    monkeypatch.setattr(manager, "connect", connect)
+    tools = await manager.get_tools()
+    # Every one was started before any ended; the one that failed has no tool.
+    assert [step.split()[0] for step in steps] == ["start"] * 3 + ["end"] * 3
+    assert [tool.name for tool in tools] == ["agent_billing", "agent_shipping"]
+    # What is not the agent's fault is not hidden.
+    monkeypatch.setattr(manager, "connect", AsyncMock(side_effect=RuntimeError("a bug")))
+    with pytest.raises(RuntimeError):
+        await manager.get_tools()
+
+
+async def test_the_tasks_are_looked_at_all_at_once():
+    fake = FakeClient()
+    manager, _ = reached(fake)
+    ctx = RunContext(session_id="s1")
+    running(ctx, "one", "two")
+    steps: list[str] = []
+
+    async def get_task(request, *, context=None):
+        steps.append(f"start {request.id}")
+        await asyncio.sleep(0)
+        steps.append(f"end {request.id}")
+        return task(TaskState.TASK_STATE_COMPLETED, made="Done.", task_id=request.id)
+
+    fake.get_task = get_task  # type: ignore[method-assign]
+    ended = await manager.collect_tasks(ctx)
+    assert steps == ["start one", "start two", "end one", "end two"]
+    assert [item.task_id for item, _ in ended] == ["one", "two"] and ctx.a2a_tasks == {}

@@ -95,6 +95,9 @@ class A2ATool(CoreTool):
                 answer = await self.client_manager.wait(agent_id, answer)
             except asyncio.CancelledError:
                 return ToolResult.cancelled_during_execution(tool_request.id)
+            # The agent may name the conversation only now.
+            if answer.context_id:
+                ctx.a2a_talks[agent_id] = answer.context_id
             if answer.state is not A2AState.WORKING:
                 ctx.a2a_tasks.pop(task.key, None)
         # 4. What it did with it.

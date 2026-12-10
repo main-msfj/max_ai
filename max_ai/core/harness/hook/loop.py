@@ -163,6 +163,9 @@ class HarnessLoopHook(LoopHook):
             # The stop mark is read now: the user may have stopped it during the looks.
             kept = ctx.a2a_tasks.pop(task.key, None)
             stopped = task.stopped or bool(kept and kept.get("stopped"))
+            # The conversation it ended in is the one the next message goes to.
+            if answer is not None and answer.context_id:
+                ctx.a2a_talks[task.agent_id] = answer.context_id
             text = answer.text.strip() if answer is not None else ""
             said = A2ATool.FROM.format(id=task.agent_id, text=text or A2ATool.SILENT)
             # Stopped: the user asked, and the agent cancelled it or no longer has it.
