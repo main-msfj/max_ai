@@ -11,8 +11,6 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from .types.permission import PermissionMode
-
 
 class Settings(BaseSettings):
     """Global Settings for Max AI Framework"""
@@ -127,11 +125,6 @@ class Settings(BaseSettings):
         validation_alias="HARNESS_MEMORY_AT_COMPACTION",
         description="When messages leave, what the user said that is worth remembering "
         "is saved to the memory.",
-    )
-    harness_permission_mode: PermissionMode = Field(
-        default=PermissionMode.ASK,
-        validation_alias="HARNESS_PERMISSION_MODE",
-        description="The mode a conversation starts in: ask, auto (the judge) or always-approve.",
     )
     harness_judge_model: str = Field(
         default="",

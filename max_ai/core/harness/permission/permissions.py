@@ -1,4 +1,4 @@
-"""Who decides if a tool call runs: the user's rules in ``setting.json`` and
+"""Who decides if a tool call runs: the rules the user chose and
 the commands the harness never lets run without asking."""
 
 import enum
@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pydantic import BaseModel
 
 from ....base.layout import Layout
+from .agent_policy import UserPermissions
 from .policy import PermissionPolicy
 
 
@@ -27,7 +28,7 @@ class Source(enum.StrEnum):
     """Whose rule it was."""
 
     POLICY = "policy"  # the harness's own
-    USER = "user"  # the user's, from setting.json
+    USER = "user"  # the user's own
 
 
 class Verdict(BaseModel):
@@ -52,6 +53,7 @@ class Permissions:
     WHY_FORBIDDEN: t.ClassVar[str] = (
         "{command} takes over or empties the machine, or deletes what must never be deleted: never run"
     )
+    WHY_TOOL: t.ClassVar[str] = "the policy of this agent does not allow {tool}: never run"
     WHY_SETTINGS: t.ClassVar[str] = "it names the settings: always asked"
     WHY_SECRETS: t.ClassVar[str] = "it names a file of keys: always asked"
     WHY_UNREADABLE: t.ClassVar[str] = "the command cannot be read safely: always asked"
@@ -78,15 +80,13 @@ class Permissions:
     def __init__(
         self,
         policy: PermissionPolicy | None = None,
-        rules: Mapping[str, list[str]] | None = None,
+        rules: UserPermissions | Mapping[str, list[str]] | None = None,
         skills: list[str] | None = None,
     ) -> None:
         self.policy = policy or PermissionPolicy.load()
         self.skills = skills or []  # the folders of the agent's skills; none: nothing is trusted
-        given = rules or {}
-        self.allow = list(given.get("allow", []))
-        self.ask = list(given.get("ask", []))
-        self.deny = list(given.get("deny", []))
+        # The user's own object, never a copy: a rule kept in the middle of a turn counts at once.
+        self.rules = rules if isinstance(rules, UserPermissions) else UserPermissions.model_validate(rules or {})
 
     def decide(self, tool_name: str, parameters: Mapping[str, t.Any]) -> Verdict:
         """What the rules say of this call; the strictest one that matches wins. A command is
@@ -97,20 +97,20 @@ class Permissions:
         # 1. What the harness never runs, then the user's own deny list.
         if forbidden := self.forbidden(tool_name, target):
             return Verdict(action=Action.DENY, reason=forbidden, source=Source.POLICY)
-        if any(self.matches(self.deny, tool_name, part, wide=True) for part in whole):
+        if any(self.matches(self.rules.deny, tool_name, part, wide=True) for part in whole):
             return Verdict(action=Action.DENY, reason=self.WHY_DENY, source=Source.USER)
         # 2. What the harness always asks, then the user's own ask list.
         if danger := self.danger(tool_name, target):
             return Verdict(action=Action.ASK, reason=danger, source=Source.POLICY)
-        if any(self.matches(self.ask, tool_name, part, wide=True) for part in whole):
+        if any(self.matches(self.rules.ask, tool_name, part, wide=True) for part in whole):
             return Verdict(action=Action.ASK, reason=self.WHY_ASK, source=Source.USER)
         # 3. The command as the user approved it, or every part of it allowed; a lone cd and a
         #    script of the skills always are. A prefix rule speaks for one command only:
         #    ``git status:*`` does not allow what is joined after it.
-        if self.matches(self.allow, tool_name, target, prefix=len(parts) < 2) or all(
+        if self.matches(self.rules.allow, tool_name, target, prefix=len(parts) < 2) or all(
             self.harmless(tool_name, part)
             or self.trusted(tool_name, part)
-            or self.matches(self.allow, tool_name, part)
+            or self.matches(self.rules.allow, tool_name, part)
             for part in parts or [target]
         ):
             return Verdict(action=Action.ALLOW, source=Source.USER)
@@ -158,6 +158,8 @@ class Permissions:
     def forbidden(self, tool_name: str, target: str) -> str | None:
         """Why this call never runs, in any mode: the policy's own deny list, which no user's
         rule and no approval lifts. None when it is not in it."""
+        if tool_name in self.policy.denied_tools:
+            return self.WHY_TOOL.format(tool=tool_name)
         if tool_name != self.BASH:
             return None
         for part in self.parts(target):

@@ -3,6 +3,12 @@
 # matched with each command of a call; the last four are command names.
 # A file given to PermissionPolicy.load() takes the place of this one, whole.
 
+# ``mode`` (ask, auto or always-approve) is not set here: each user's own counts.
+# A policy that sets it gives that mode to every user, whatever they chose.
+
+# Tools that never run, by name: write_file, bash. No user's rule lifts it.
+denied_tools: []
+
 # Never run, whatever the user's rules say and whoever approves; a user's own
 # deny list adds to it. It becomes root, stops the machine, or takes away
 # everything: the machine's root, the home, or one of the agent's folders whole.

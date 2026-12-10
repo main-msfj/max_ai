@@ -17,11 +17,13 @@ def written(folder: Path, **changes: object) -> Path:
     return file
 
 
-def test_the_default_policy_loads_with_its_nine_lists():
+def test_the_default_policy_loads_with_its_ten_lists_and_sets_no_mode():
     policy = PermissionPolicy.load()
     assert set(PermissionPolicy.model_fields) == {
+        "mode", "denied_tools",
         "deny", "dangerous", "piped", "secrets", "readers", "wrappers", "never_kept", "harmless", "trusted",
     }
+    assert policy.mode is None and policy.denied_tools == []
     assert "^rm\\b" in policy.dangerous and "timeout" in policy.wrappers and "cd" in policy.harmless
 
 

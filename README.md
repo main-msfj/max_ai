@@ -160,7 +160,7 @@ application decides where that context is stored.
  │ 2. get ready                                 │
  │    bind the user's sandbox, sync the skills  │  once per user
  │    registry = yours + harness + MCP          │  first name wins
- │    permissions from .agent/setting.json      │
+ │    permissions from the agent's policy       │
  │    system prompt from the layers             │
  │    harness checks prompt and tool sizes      │
  └──────────────────────┬───────────────────────┘
@@ -253,7 +253,8 @@ Methods:
   (model calls, chunks, tool calls and results, compaction, errors), for UIs and debugging.
 - `await agent.approve(ctx, call_id, always=False)` approves a call that waits
   for the user; then call `agent.run(None, ctx)` to continue. With `always=True`
-  the rule is saved in the user's `setting.json` (never for a dangerous command).
+  the rule is kept in `agent.policy.permission` for the host to save (never for a
+  dangerous command).
 - `await agent.close()` refuses new runs, waits for running ones, then closes MCP
   connections, the users' sandboxes and the client. `Agent` has no `async with`.
 
@@ -311,9 +312,14 @@ with the same name wins. `TracingMiddleware` is always added first.
 harness knows beforehand, `PermissionPolicy` reads and checks it, and
 `Permissions.decide()` answers with a `Verdict`: the action (`allow`, `deny`,
 `ask` or `none`), the reason in words for the user, and whose rule it was.
-Every tool call goes through it, whatever the tool. Each user's rules live in
-`.agent/setting.json` in their sandbox under `permissions`, with `allow`, `ask`
-and `deny` lists. A rule is `tool` or `tool(pattern)`: a path pattern for file
+Every tool call goes through it, whatever the tool. An agent is given both
+parts as `Agent(policy=AgentPolicy(policy=..., permission=...))`, each an object
+or its YAML text: `policy` is the harness's own or a company's (`None`: the
+default), `permission` is what one user chose, their `mode` and their `allow`,
+`ask` and `deny` lists (`None`: a user who chose nothing). The agent reads no
+store and starts no sandbox for them: the host loads each YAML and, after a
+change, saves `agent.policy.permission.to_yaml()`. A policy may also name
+`denied_tools`, tools that never run. A rule is `tool` or `tool(pattern)`: a path pattern for file
 tools; for bash the exact command, `bash(pytest -q)`, or a word prefix,
 `bash(git status:*)`. A rule without a pattern may name several tools:
 `exa__*` is a whole MCP server. Deny wins, then ask, then allow; a compound
@@ -338,11 +344,12 @@ protection is a sandbox where that file does not exist. Without a matching rule,
 (`BashTool` asks, the file tools run).
 
 **Modes** (`hook/tools.py`): the rules say what a call is; the mode says what
-happens with it. A conversation starts in `HARNESS_PERMISSION_MODE` (`ask`), and
-a host changes it with `agent.set_permission_mode(ctx, mode)`. The mode
-lives in the agent's memory, one per user and conversation: it is never saved
-with the conversation, so it cannot be changed by editing stored data, and a
-restart goes back to the default. The model has no way to change it. A change
+happens with it. A user who chose nothing starts in `ask`; a host changes it
+with `agent.policy.permission.mode = mode` and saves the user's YAML. A policy
+that sets `mode` gives it to every user, whatever they chose: an agent with no
+person behind it can be set to `always-approve` this way. The model has no way
+to change it, as long as the host keeps those files where the model's commands
+cannot write. A change
 counts from the next tool call, also in a turn that is running; a background
 task already started goes on.
 
@@ -503,7 +510,7 @@ Security:
   with a volume of the same name. The model's commands run as uid 1000 with
   `--cap-drop ALL`, `no-new-privileges` and a read-only root filesystem; they can
   write only the workspace, tmp, memory and tasks, not `setting.json` or the skills,
-  and cannot read `setting.json`: only the harness reads the user's rules.
+  and cannot read `setting.json`: only the harness reads it.
   With no `networks` there is no network; `networks=[...]` is an allowlist of
   domains reached through a proxy (HTTP(S) clients that honour `HTTPS_PROXY`).
   An open domain such as github.com is also a way to send files out. Limits:
@@ -709,7 +716,6 @@ ones the code uses today:
 | `HARNESS_CUSTOM_PROMPT_MAX_TOKENS` | 1500 | most your prompt layers may take |
 | `SUMMARY_MODEL` | empty | OpenRouter model for compaction summaries |
 | `HARNESS_MEMORY_AT_COMPACTION` | true | save user facts when messages leave |
-| `HARNESS_PERMISSION_MODE` | `ask` | the mode a conversation starts in: `ask`, `auto` or `always-approve` |
 | `HARNESS_JUDGE_MODEL` | empty | OpenRouter model that judges calls that would ask, in the mode `auto` |
 | `HARNESS_JUDGE_MIN_SAFE`, `HARNESS_JUDGE_SECONDS` | 0.9, 3 | judge threshold and timeout |
 | `GITHUB_TOKEN`, `E2B_API_KEY` | | `GitHubSkills`, `E2BSandbox` |
