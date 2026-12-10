@@ -9,10 +9,10 @@ import pytest
 from pydantic import BaseModel, Field
 
 from max_ai.agents import Agent
-from max_ai.base import component
+from max_ai.base import Secret, component
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
 from max_ai.capabilities.loop import ReactLoop
-from max_ai.capabilities.mcp import HTTPSecret, HTTPServerConfig
+from max_ai.capabilities.mcp import HTTPServerConfig
 from max_ai.capabilities.memory import Memory
 from max_ai.capabilities.middleware import BudgetMiddleware
 from max_ai.capabilities.sandbox.local import LocalSandbox
@@ -49,7 +49,7 @@ def full_agent(tmp_path, **extra) -> Agent:
         middlewares=[BudgetMiddleware(max_tokens=5000)],
         output_format=Invoice,
         mcp=[HTTPServerConfig(server_id="docs", url="http://localhost:9000/mcp",
-                              secret=HTTPSecret(type="bearer", keys={"DOCS_TOKEN": "tok-never-stored"}))],
+                              secret=Secret(type="bearer", keys={"DOCS_TOKEN": "tok-never-stored"}))],
         **extra,
     )
 

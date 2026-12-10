@@ -10,9 +10,10 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ...base.secret import Secret
 from ...errors.a2a import A2AConfigError
+from ...errors.secret import MissingSecretError
 from ...types.tools import ToolApprovalMode
-from ..mcp._model import HTTPSecret
 
 
 class A2AAgentConfig(BaseModel):
@@ -33,7 +34,7 @@ class A2AAgentConfig(BaseModel):
 
     agent_id: str  # names the tool: agent_<agent_id>
     url: str  # the agent's address; its card is at <url>/.well-known/agent-card.json
-    secret: HTTPSecret | None = None  # None: the agent is used without authentication
+    secret: Secret | None = None  # None: the agent is used without authentication
     approval_mode: ToolApprovalMode = ToolApprovalMode.ASK_APPROVED  # what is said leaves this machine
     timeout_seconds: float = Field(default=30.0, gt=0)  # one request to the agent may take this long
     wait_seconds: float = Field(default=10.0, ge=0)  # a call waits this long for a task, then leaves it running
@@ -43,6 +44,13 @@ class A2AAgentConfig(BaseModel):
     def _plain_id(cls, value: str) -> str:
         if not re.fullmatch(cls.ID_PATTERN, value):
             raise A2AConfigError(f"agent_id {value!r} must be snake_case, at most 58 characters.")
+        return value
+
+    @field_validator("secret")
+    @classmethod
+    def _for_a_header(cls, value: Secret | None) -> Secret | None:
+        if value is not None and value.type == "env":
+            raise A2AConfigError('A remote agent takes a secret of type="bearer" or "api_key".')
         return value
 
     @field_validator("url")
@@ -68,10 +76,12 @@ class A2AAgentConfig(BaseModel):
         """The header with the secret's value, the only one we add (call when sending)."""
         if self.secret is None:
             return {}
-        missing = [name for name, value in self.secret.keys.items() if not value]
-        if missing:
-            raise A2AConfigError(f"Agent {self.agent_id!r} needs the env var(s): {', '.join(missing)}.")
-        return self.secret.headers(self.agent_id)
+        try:
+            return self.secret.headers()
+        except MissingSecretError as error:
+            raise A2AConfigError(
+                f"Agent {self.agent_id!r} needs the env var(s): {', '.join(error.names)}."
+            ) from error
 
     @classmethod
     def origin(cls, url: str) -> tuple[str, str, int]:

@@ -25,11 +25,11 @@ from a2a.utils.errors import TaskNotCancelableError, TaskNotFoundError
 
 from max_ai.agents import Agent
 from max_ai.background import BackgroundType
+from max_ai.base import Secret
 from max_ai.base.loop import LoopState
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2AState, A2ATool
 from max_ai.capabilities.a2a.client_manager import Remote
-from max_ai.capabilities.mcp import HTTPSecret
 from max_ai.core.event_type import LoopNoticeEvent
 from max_ai.core.harness.hook.loop import HarnessLoopHook
 from max_ai.errors import A2AAgentError, A2AConfigError
@@ -112,7 +112,7 @@ async def call(tool: A2ATool, ctx: RunContext, message: str = "how much is invoi
 def test_a_config_names_the_env_var_and_never_holds_its_value(monkeypatch):
     monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     config = A2AAgentConfig(
-        agent_id="billing", url=URL + "/", secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL + "/", secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
     )
     payload = config.model_dump_json()
     assert "SECRET" not in payload and "SECRET" not in repr(config)
@@ -155,7 +155,7 @@ def test_a_config_refuses_what_it_does_not_know_and_plain_http_to_another_machin
 async def test_a_direct_answer_is_the_result_marked_as_another_agents_words(monkeypatch):
     monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     fake = FakeClient(StreamResponse(message=new_text_message("It is 40 USD.", context_id="c1")))
-    manager, tool = reached(fake, secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]))
+    manager, tool = reached(fake, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]))
     ctx = RunContext(session_id="s1")
     result = await call(tool, ctx)
     assert result.success and "It is 40 USD." in result.result

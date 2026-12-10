@@ -15,7 +15,7 @@ Then write: `close October for me. I always want the amounts in quetzales.`
 | A plan you accept or reject | todos with plan approval |
 | The books copied and added up with a script | `BashTool` in a `LocalSandbox`, with permissions |
 | "What is the transfer of Q4,000?" | `ask_user` |
-| The exchange rate, with its source | an MCP server (Exa) and its `HTTPSecret` |
+| The exchange rate, with its source | an MCP server (Exa) and its `Secret` |
 | `report.html` and `report.xlsx` in the workspace panel | two local skills: `html-report`, `excel-report` |
 | Next month it still answers in quetzales | `Memory` |
 | It knows the café and where its books are | a `CustomLayer` in the system prompt |

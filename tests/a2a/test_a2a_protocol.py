@@ -18,10 +18,10 @@ from starlette.applications import Starlette
 
 from max_ai.agents import Agent
 from max_ai.background import BackgroundTask, BackgroundType, BackgroundWatcher
+from max_ai.base import Secret
 from max_ai.base.sandbox import TaskStatus
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2AState, A2ATool
-from max_ai.capabilities.mcp import HTTPSecret
 from max_ai.config import setting
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.types.run_context import RunContext
@@ -95,7 +95,7 @@ async def agent(monkeypatch):
     monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     manager = A2AClientManager()
     manager.add_agent(A2AAgentConfig(
-        agent_id="billing", url=URL, secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
         wait_seconds=1,
     ))
     yield manager, executor, seen
@@ -171,7 +171,7 @@ async def test_a_real_task_is_left_running_looked_at_collected_and_cancelled(age
 async def test_an_agent_given_a_remote_agent_has_its_tool_keeps_it_when_stored_and_closes_it(agent, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")  # loading a stored agent builds its client
     config = A2AAgentConfig(
-        agent_id="billing", url=URL, secret=HTTPSecret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
         approval_mode=ToolApprovalMode.AUTO_APPROVED, wait_seconds=1,
     )
     asks = AssistantMessage(source="llm", content="", tool_calls=[

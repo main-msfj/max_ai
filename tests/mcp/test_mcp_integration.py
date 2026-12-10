@@ -17,15 +17,14 @@ from mcp.types import (
 )
 from pydantic import ValidationError
 
+from max_ai.base import Secret
 from max_ai.base.tools import CoreTool
 from max_ai.capabilities.mcp import (
-    HTTPSecret,
     HTTPServerConfig,
     MCPClientManager,
     MCPResourceTool,
     MCPTool,
     StdioMCPServerConfig,
-    StdioSecret,
     deserialize_mcp_servers,
     serialize_mcp_servers,
 )
@@ -95,7 +94,7 @@ def test_http_server_config_adds_bearer_token_header() -> None:
     config = HTTPServerConfig(
         server_id="github",
         url="http://localhost:3000/mcp",
-        secret=HTTPSecret(type="bearer", keys={"GITHUB_MCP_TOKEN": "secret"}),
+        secret=Secret(type="bearer", keys={"GITHUB_MCP_TOKEN": "secret"}),
     )
 
     assert config.request_headers["Authorization"] == "Bearer secret"
@@ -236,16 +235,16 @@ def test_server_configs_round_trip_as_json(monkeypatch) -> None:
     monkeypatch.setenv("CRM_ID", "id-789")
     stdio = StdioMCPServerConfig(
         server_id="local", command="python", args=["-m", "server"],
-        secret=StdioSecret(keys={"CRM_KEY": "crm-456", "CRM_ID": "id-789"}),
+        secret=Secret(type="env", keys=["CRM_KEY", "CRM_ID"]),
         tool_approval_modes={"search": "auto_approval"},
     )
     http = HTTPServerConfig(
         server_id="remote", url="https://example.com/mcp",
-        secret=HTTPSecret(type="bearer", keys={"DOCS_TOKEN": "tok-123"}),
+        secret=Secret(type="bearer", keys=["DOCS_TOKEN"]),
     )
     keyed = HTTPServerConfig(
         server_id="keyed", url="https://example.com/mcp",
-        secret=HTTPSecret(type="api_key", header="X-Api-Key", keys={"DOCS_KEY": "key-123"}),
+        secret=Secret(type="api_key", header="X-Api-Key", keys=["DOCS_KEY"]),
     )
     assert StdioMCPServerConfig.model_validate_json(stdio.model_dump_json()) == stdio
     assert HTTPServerConfig.model_validate_json(http.model_dump_json()) == http
@@ -275,7 +274,7 @@ def test_a_config_refuses_a_name_it_does_not_know(build) -> None:
 def test_a_secret_shows_its_names_and_never_its_values() -> None:
     http = HTTPServerConfig(
         server_id="remote", url="https://example.com/mcp",
-        secret=HTTPSecret(type="bearer", keys={"DOCS_TOKEN": "sk-value"}),
+        secret=Secret(type="bearer", keys={"DOCS_TOKEN": "sk-value"}),
     )
     assert http.request_headers["Authorization"] == "Bearer sk-value"
     for shown in (http.model_dump_json(), repr(http), str(http.secret)):
@@ -303,14 +302,14 @@ def test_a_missing_env_var_fails_when_connecting_and_is_named(monkeypatch) -> No
 )
 def test_an_http_secret_that_does_not_say_one_clear_way_is_refused(secret) -> None:
     with pytest.raises((MCPServerConfigError, ValueError)):
-        HTTPSecret(**secret)
+        Secret(**secret)
 
 
 def test_each_kind_of_server_only_takes_its_own_secret() -> None:
     with pytest.raises(ValueError):
         StdioMCPServerConfig(
             server_id="local", command="python",
-            secret=HTTPSecret(type="bearer", keys={"A": "1"}),
+            secret=Secret(type="bearer", keys={"A": "1"}),
         )
 
 async def test_a_cancellation_inside_the_client_is_a_connection_error(monkeypatch) -> None:
