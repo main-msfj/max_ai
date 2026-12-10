@@ -24,8 +24,7 @@ pip install "maxai[cli,embeddings,tracing,mongodb,e2b]"
 | `mongodb` | pymongo | `MongoDBSessionStore`, MongoDB quota store and knowledge |
 | `e2b` | e2b | `E2BSandbox` |
 
-The web UI (`max_ai.web.run_web`) uses Starlette and Uvicorn, which come with
-the `mcp` dependency. For development: `uv sync --group dev`.
+For development: `uv sync --group dev`.
 
 ## Quick start
 
@@ -561,7 +560,7 @@ depends on the agent's process staying alive. Its record is the folder
   out a `BackgroundTask` (`type`, `id`, `state`, `name`) for each one that
   ended, once. After the last look it gives out the ones still running and
   stops until the next turn. `agent.tell_background(ctx)` runs the turn that
-  tells the model. The CLI does this; the web UI does not yet.
+  tells the model. The CLI does this.
 
   ```python
   from max_ai.background import BackgroundWatcher
@@ -575,8 +574,8 @@ depends on the agent's process staying alive. Its record is the folder
 - **Limits:** `HARNESS_TASK_MAX` tasks at once per session; the output keeps
   its beginning and its end up to `HARNESS_TASK_OUTPUT_CHARS`; the last ten
   tasks that ended are kept, older ones are removed when a new one starts.
-- **Closing:** `agent.close()`, which the CLI and the web UI call when they
-  end, stops the tasks still running. A process killed outright cannot do
+- **Closing:** `agent.close()`, which the CLI calls when it
+  ends, stops the tasks still running. A process killed outright cannot do
   that: its tasks end by themselves or at the time limit.
 
 **Every command runs the same way.** A command that waits (no `background`) is
@@ -679,17 +678,39 @@ Every component is plain data with no secrets: `agent.serialize()`,
 them through MCP. Classes outside `max_ai` load only after
 `allow_providers("my_pkg.")` or `MAXAI_ALLOWED_PROVIDERS`.
 
-### CLI and web UI
+### CLI
 
 ```python
 from max_ai.cli import run_cli      # maxai[cli]
-from max_ai.web import run_web
 
 await run_cli(agent, store=LocalSessionStore("./sessions"), user_id="ana")
-await run_web(agent, store=LocalSessionStore("./sessions"), user_id="ana", port=8000)
 ```
 
-Both close the agent when they end. See [max_ai/cli/README.md](max_ai/cli/README.md).
+It closes the agent when it ends. See [max_ai/cli/README.md](max_ai/cli/README.md).
+
+### Server (to try an agent)
+
+```python
+from max_ai.server import serve
+
+serve(agent)      # http://127.0.0.1:8000, this machine only
+```
+
+A small HTTP server to try an agent, not an API: one agent, one user, no login, and
+no route that changes permissions or settings.
+
+| Route | What it does |
+|---|---|
+| `POST /sessions/{id}/messages` `{"text"}` | what the user says; a turn that runs reads it at its next step |
+| `GET /sessions/{id}/events` | what happens, as it happens (SSE): every event, then `waiting`, `done`, `stopped` or `failed` |
+| `POST /sessions/{id}/approve` `{"call_id", "approve"}` | approve or deny one call, this once |
+| `POST /sessions/{id}/answer` `{"call_id", "answers"}` | answer a question (`{"accept", "comment"}` for a plan) |
+| `POST /sessions/{id}/stop` | stop the turn that runs |
+| `GET /sessions/{id}/spans` | the turns, newest first, each with its spans (needs `TracingMiddleware`) |
+
+It saves the conversation after each batch of tools and each turn, and watches the
+background tasks: one that ends starts its own turn. Without a `store` it keeps
+them in `~/.max_ai/sessions/<agent name>.db`.
 
 ## Configuration
 
