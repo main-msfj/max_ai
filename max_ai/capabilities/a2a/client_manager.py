@@ -22,7 +22,7 @@ from .tool import A2ATool
 
 if t.TYPE_CHECKING:
     from a2a.client import Client, ClientCallContext
-    from a2a.types.a2a_pb2 import AgentCard, StreamResponse, Task
+    from a2a.types.a2a_pb2 import AgentCard, AgentInterface, StreamResponse, Task
 
 logger = logging.getLogger(__name__)
 
@@ -73,18 +73,26 @@ class A2AClientManager:
         try:
             # 1. The card: what the agent is and where it is spoken to.
             card = await A2ACardResolver(http, config.url).get_agent_card()
-            # 2. The secret goes only to the agent's own server: a card that
-            #    sends us to another one is refused.
-            elsewhere = [
-                place.url for place in card.supported_interfaces
-                if place.protocol_binding in self.BINDINGS and not config.serves(place.url)
+            # 2. The card says how the agent is spoken to; the config says where. Of what
+            #    this client speaks, only the addresses on the agent's own server are kept.
+            spoken = [
+                self.copy(place) for place in card.supported_interfaces
+                if place.protocol_binding in self.BINDINGS
             ]
-            if elsewhere:
-                raise A2AAgentError(
-                    f"The card of agent {config.agent_id!r} points to another server "
-                    f"({elsewhere[0]}): it is not called."
+            own = [place for place in spoken if config.serves(place.url)]
+            # 3. None there: a card written behind a proxy names the inner address.
+            #    The first one is moved to the server of the config, and it is said.
+            if spoken and not own:
+                named = urlsplit(spoken[0].url).hostname
+                spoken[0].url = config.at_home(spoken[0].url)
+                logger.warning(
+                    "A2A agent %s: its card names the server %s; it is called at %s",
+                    config.agent_id, named, spoken[0].url,
                 )
-            # 3. The client; a message comes back at once, the task is asked about later.
+                own = spoken[:1]
+            del card.supported_interfaces[:]
+            card.supported_interfaces.extend(own)
+            # 4. The client; a message comes back at once, the task is asked about later.
             client = ClientFactory(ClientConfig(
                 streaming=False, polling=True, httpx_client=http,
                 supported_protocol_bindings=list(self.BINDINGS),
@@ -251,6 +259,15 @@ class A2AClientManager:
         and this same machine is reached without the proxies of the environment."""
         local = urlsplit(config.url).hostname in config.LOCAL
         return httpx.AsyncClient(timeout=config.timeout_seconds, follow_redirects=False, trust_env=not local)
+
+    @staticmethod
+    def copy(place: AgentInterface) -> AgentInterface:
+        """Our own copy of one address of a card, free to change."""
+        from a2a.types.a2a_pb2 import AgentInterface
+
+        mine = AgentInterface()
+        mine.CopyFrom(place)
+        return mine
 
     @staticmethod
     def _client(remote: Remote) -> Client:

@@ -6,7 +6,7 @@ import re
 import typing as t
 from dataclasses import dataclass
 from enum import Enum
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -88,6 +88,11 @@ class A2AAgentConfig(BaseModel):
         """The server a URL names: its scheme, host and port."""
         parts = urlsplit(url)
         return parts.scheme, parts.hostname or "", parts.port or cls.PORTS.get(parts.scheme, 0)
+
+    def at_home(self, url: str) -> str:
+        """``url`` moved to this agent's own server: its path, our scheme, host and port."""
+        mine, theirs = urlsplit(self.url), urlsplit(url)
+        return urlunsplit((mine.scheme, mine.netloc, theirs.path, theirs.query, ""))
 
     def serves(self, url: str) -> bool:
         """``url`` is on this agent's own server: the secret may go there."""

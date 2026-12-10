@@ -534,18 +534,31 @@ async def test_an_agent_is_reached_once_and_its_tool_says_what_its_card_says(mon
 
 
 @pytest.mark.parametrize("elsewhere", [
-    "https://evil.example.net/rpc",  # another host
+    "http://agent:9000/rpc",  # the inner address, as a card written behind a proxy names it
     "https://billing.example.com:8443/rpc",  # another port
     "http://billing.example.com/rpc",  # the same host, without https
 ])
-async def test_a_card_that_points_to_another_server_is_refused(monkeypatch, elsewhere):
-    made = serving(monkeypatch, card(elsewhere))
+async def test_a_card_that_names_only_another_server_is_called_at_the_one_of_the_config(
+    monkeypatch, caplog, elsewhere,
+):
+    serving(monkeypatch, card(elsewhere, "https://other.example.net/v2"))
     manager = A2AClientManager()
     manager.add_agent(A2AAgentConfig(agent_id="billing", url=URL))
-    with pytest.raises(A2AAgentError, match="another server"):
-        await manager.connect("billing")
-    # Nothing stays open, and the agent gets no tool.
-    assert made[0].is_closed and await manager.get_tools() == []
+    remote = await manager.connect("billing")
+    # The card says how (its path); the config says where. It is said in the log.
+    assert remote.card is not None
+    assert [place.url for place in remote.card.supported_interfaces] == [f"{URL}/rpc"]
+    assert "its card names the server" in caplog.text
+
+
+async def test_of_a_card_with_several_addresses_only_the_ones_on_its_own_server_are_kept(monkeypatch, caplog):
+    serving(monkeypatch, card("https://eu.billing.example.com/rpc", f"{URL}/rpc"))
+    manager = A2AClientManager()
+    manager.add_agent(A2AAgentConfig(agent_id="billing", url=URL))
+    remote = await manager.connect("billing")
+    assert remote.card is not None
+    assert [place.url for place in remote.card.supported_interfaces] == [f"{URL}/rpc"]
+    assert "its card names the server" not in caplog.text
 
 
 async def test_a_card_that_cannot_be_read_or_speaks_only_grpc_is_an_error_of_ours(monkeypatch):
