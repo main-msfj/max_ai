@@ -22,7 +22,9 @@ from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.config import setting
 from max_ai.core.messages import AssistantMessage, ToolCall
-from max_ai.server import AgentServer
+from max_ai.core.model.session import SessionInfo
+from max_ai.server import AgentServer, Talk
+from max_ai.types.run_context import RunContext
 from tests.middleware.fakes import FakeClient, say
 
 
@@ -75,18 +77,21 @@ async def serving(tmp_path: Path, *replies: AssistantMessage) -> AsyncIterator[t
     while not server.started:
         await asyncio.sleep(0.02)
     port = server.servers[0].sockets[0].getsockname()[1]
-    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=20, trust_env=False) as http:
-        listener = Listener(http, "s1")
-        ear = asyncio.create_task(listener.listen())
-        await asyncio.sleep(0.2)
-        try:
-            yield served, http, listener
-        finally:
-            ear.cancel()
-            with suppress(asyncio.CancelledError):
-                await ear
-    AppStatus.should_exit = server.should_exit = True
-    await run
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=20, trust_env=False) as http:
+            listener = Listener(http, "s1")
+            ear = asyncio.create_task(listener.listen())
+            await asyncio.sleep(0.2)
+            try:
+                yield served, http, listener
+            finally:
+                ear.cancel()
+                with suppress(asyncio.CancelledError):
+                    await ear
+    finally:
+        # Closed even when the test fails: no server is left running for the next one.
+        AppStatus.should_exit = server.should_exit = True
+        await run
 
 
 async def test_a_message_is_answered_told_and_saved_with_its_spans(tmp_path):
@@ -234,11 +239,97 @@ async def test_a_host_in_this_process_is_told_the_events_themselves(tmp_path):
     ear = asyncio.create_task(listen())
     await asyncio.sleep(0)
     served.send(talk, "run it")
-    await talk.job
+    await turn(talk)
     assert told[-1]["event_type"] == "waiting" and not isinstance(told[0], dict)
     # "Always" is the host's to give: the rule is kept in what the user chose.
     assert await served.approve(talk, "c1", True, always=True) is True
-    await talk.job
+    await turn(talk)
     assert told[-1]["text"] == "done it" and agent.policy.permission.allow == ["bash(echo hi)"]
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_web_page_and_a_name_that_is_not_this_machine_are_refused(tmp_path):
+    async with serving(tmp_path, say("hello")) as (served, http, _listener):
+        # 1. A name pointed at this machine by somebody else.
+        assert (await http.get("/sessions", headers={"host": "evil.example"})).status_code == 400
+        # 2. A page in a browser: it says where it comes from, and no turn starts.
+        page = {"origin": "http://evil.example"}
+        sent = await http.post("/sessions/s1/messages", json={"text": "hi"}, headers=page)
+        assert sent.status_code == 400 and served.talks["s1"].job is None
+        assert (await http.post("/sessions/s1/approve", json={"call_id": "c1"}, headers=page)).status_code == 400
+
+
+async def turn(talk: Talk) -> asyncio.Task[None]:
+    """Wait for the turn that runs in ``talk``, and give it back."""
+    job = talk.job
+    assert job is not None
+    await job
+    return job
+
+
+class Store(SQLiteSessionStore):
+    """A store that can fail, or do something in the middle of a save."""
+
+    broken = False
+    during: t.Callable[[], None] | None = None  # called once, while the save runs
+
+    async def save(self, ctx: RunContext) -> SessionInfo:
+        if self.broken:
+            raise OSError("disk full")
+        during, self.during = self.during, None
+        if during is not None:
+            during()
+        return await super().save(ctx)
+
+
+async def hosted(tmp_path: Path, *replies: AssistantMessage) -> tuple[AgentServer, Store, list[t.Any], asyncio.Task[None]]:
+    """A server used from this process, with who listens to session ``s1``."""
+    (tmp_path / "work").mkdir()
+    agent = Agent("a", "d", "i", FakeClient(*replies), sandbox=LocalSandbox(str(tmp_path / "work")))
+    store = Store(tmp_path / "s.db")
+    served = AgentServer(agent, store)
+    talk = await served.open("s1")
+    told: list[t.Any] = []
+
+    async def listen() -> None:
+        async for said in served.listen(talk):
+            told.append(said)
+
+    ear = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    return served, store, told, ear
+
+
+async def test_two_requests_at_once_open_one_conversation(tmp_path):
+    served, _store, _told, ear = await hosted(tmp_path)
+    first, second = await asyncio.gather(served.open("s2"), served.open("s2"))
+    assert first is second
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_turn_that_cannot_be_saved_says_so(tmp_path):
+    served, store, told, ear = await hosted(tmp_path, say("hello"))
+    talk = await served.open("s1")
+    store.broken = True
+    served.send(talk, "hi")
+    await turn(talk)
+    assert told[-1]["event_type"] == "failed" and "could not be saved: disk full" in told[-1]["error"]
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_message_that_comes_during_the_last_save_is_answered(tmp_path):
+    served, store, told, ear = await hosted(tmp_path, say("one"), say("two"))
+    talk = await served.open("s1")
+    store.during = lambda: served.send(talk, "and this?")
+    served.send(talk, "hi")
+    first = await turn(talk)
+    # The turn was over when it came: one more starts by itself and reads it.
+    await asyncio.sleep(0)
+    assert talk.job is not first
+    await turn(talk)
+    assert [said["text"] for said in told if isinstance(said, dict) and said["event_type"] == "done"] == ["one", "two"]
     ear.cancel()
     await served.close()

@@ -697,7 +697,8 @@ serve(agent)      # http://127.0.0.1:8000, this machine only
 ```
 
 A small HTTP server to try an agent, not an API: one agent, one user, no login, and
-no route that changes permissions or settings.
+no route that changes permissions or settings. It answers only as `127.0.0.1` or
+`localhost`, and never to a page in a browser (a request with an `Origin`).
 
 | Route | What it does |
 |---|---|

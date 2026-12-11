@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 
 from sse_starlette.sse import EventSourceResponse
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -83,7 +85,9 @@ class AgentServer:
         self.kept: SQLiteSpanExporter | None = None  # where the spans are read from
         self.writer: SpanProcessor | None = None  # what writes them
         at = "/sessions/{session_id}"
-        self.app = Starlette(lifespan=self._life, exception_handlers={ValueError: self._bad}, routes=[
+        # Only by this machine's own names: a page that points its name here is refused.
+        hosts = Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+        self.app = Starlette(lifespan=self._life, exception_handlers={ValueError: self._bad}, middleware=[hosts], routes=[
             Route("/sessions", self._sessions),
             Route(at, self._history),
             Route(at, self._delete, methods=["DELETE"]),
@@ -105,8 +109,10 @@ class AgentServer:
         tracing = next((m for m in self.agent.middlewares if isinstance(m, TracingMiddleware)), None)
         if tracing is None or not isinstance(self.store, SQLiteSessionStore):
             return
-        from .capabilities.middleware.span_store import SQLiteSpanExporter
-
+        try:
+            from .capabilities.middleware.span_store import SQLiteSpanExporter
+        except ImportError:
+            return  # opentelemetry-sdk is not installed: no spans are kept
         self.kept = SQLiteSpanExporter(self.store.path)
         self.writer = tracing.export_to(self.kept)
 
@@ -138,7 +144,8 @@ class AgentServer:
         validate_id("session_id", session_id)
         if session_id not in self.talks:
             ctx = await self.store.load(self.user_id, session_id)
-            self.talks[session_id] = Talk(ctx or RunContext(user_id=self.user_id, session_id=session_id))
+            # Two requests may load at once: the first to finish is the one kept.
+            self.talks.setdefault(session_id, Talk(ctx or RunContext(user_id=self.user_id, session_id=session_id)))
         return self.talks[session_id]
 
     async def sessions(self) -> list[SessionInfo]:
@@ -221,8 +228,13 @@ class AgentServer:
         task = next((one for one in await self.tasks(talk) if (one.type, one.id) == (kind, task_id)), None)
         if task is None or task.state is not TaskStatus.RUNNING:
             raise ValueError("no such task runs")
-        await self.agent.stop_background(talk.ctx, task)
+        # Marked first: the watcher may see it stopped before the stop comes back.
         talk.stopped.add((kind, task_id))
+        try:
+            await self.agent.stop_background(talk.ctx, task)
+        except BaseException:
+            talk.stopped.discard((kind, task_id))
+            raise
 
     def to_background(self, talk: Talk) -> None:
         """Stop waiting for the command the turn runs: it goes on as a background task."""
@@ -378,13 +390,18 @@ class AgentServer:
         except Exception as error:  # noqa: BLE001 — a failed turn must not kill the server
             ended = {"event_type": "failed", "error": str(error)}
         finally:
-            with suppress(Exception):
+            try:
                 await self.store.save(ctx)
+            except Exception as error:  # noqa: BLE001 — said, not hidden
+                ended = {"event_type": "failed", "error": f"the conversation could not be saved: {error}"}
             # Background tasks still run: the one that ends starts its own turn.
             if BackgroundWatcher.expected(ctx) and talk.watch is None:
                 talk.watch = asyncio.create_task(self._watch(talk))
             # Told after the save, with nothing left to wait: an answer can come at once.
             talk.tell(ended)
+            # Written during the save and read by nobody: one more turn reads it.
+            if ctx.inbox and ended["event_type"] != "stopped":
+                asyncio.get_running_loop().call_soon(self._start, talk, None)
 
     async def _watch(self, talk: Talk) -> None:
         """Nothing runs and the conversation expects background tasks: one
@@ -413,6 +430,9 @@ class AgentServer:
 
     # -------- HELPERS -----------------------------------------------------------------
     async def _talk(self, request: Request) -> Talk:
+        # A browser says which page asks. No page is served here, so none is answered.
+        if "origin" in request.headers:
+            raise ValueError("requests from a web page are not taken")
         return await self.open(request.path_params["session_id"])
 
     @staticmethod

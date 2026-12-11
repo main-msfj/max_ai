@@ -252,7 +252,7 @@ class MaxAIApp(App[None]):
         # The CLI is a host: it loads, runs and saves; the agent keeps nothing.
         self.store = store
         self.user_id = user_id or (initial_context.user_id if initial_context else "user")
-        self._permissions_error = self._load_permissions()  # said once the screen is up
+        self.permissions_error = self._load_permissions()  # with one, the CLI does not start
         self._resume_id = session_id if initial_context is None else None
         self.context: RunContext = initial_context or self._new_context(session_id)
         self._request_future: asyncio.Future[str] | None = None
@@ -321,8 +321,6 @@ class MaxAIApp(App[None]):
         self.query_one("#prompt", TextArea).focus()
         await self._mount(WelcomeBox(self._agent_name))
         await self._mount(NoteLine(self._start_line()))
-        if self._permissions_error:
-            await self._write_system(self._permissions_error, style=WARNING)
         # 2. The session to open, then the skills (they may be downloaded).
         if self.store is not None:
             await self._open_session_on_start()
@@ -535,7 +533,7 @@ class MaxAIApp(App[None]):
     # -------- PERMISSIONS: WHAT THE USER CHOSE, KEPT IN A FILE OF THE CLI ---------------
     def _load_permissions(self) -> str:
         """Give the agent what this user chose before, read from their file. Why it
-        could not be read, or nothing: then the agent keeps what it was given."""
+        could not be read, or nothing. A file that is not there yet is the first start."""
         file = self.permissions_file(self.agent.name, self.user_id)
         try:
             self.agent.policy.permission = UserPermissions.from_yaml(file.read_text(encoding="utf-8"))
@@ -551,9 +549,12 @@ class MaxAIApp(App[None]):
         try:
             file.parent.mkdir(parents=True, exist_ok=True)
             file.parent.chmod(0o700)
-            file.touch(mode=0o600)
-            file.chmod(0o600)
-            file.write_text(self.agent.policy.permission.to_yaml(), encoding="utf-8")
+            # Written apart, then put in place: a write that fails leaves the file as it was.
+            new = file.with_name(f"{file.name}.new")
+            new.touch(mode=0o600)
+            new.chmod(0o600)
+            new.write_text(self.agent.policy.permission.to_yaml(), encoding="utf-8")
+            new.replace(file)
         except OSError as error:
             return f"Your permissions were not saved ({file}): {error}"
         return ""
@@ -2166,9 +2167,13 @@ async def run_cli(
         agent, show_thinking=show_thinking, initial_context=initial_context,
         store=store, user_id=user_id, session_id=session_id,
     )
-    # 2. The interface, until the user leaves it.
+    # 2. The interface, until the user leaves it. Saved permissions that cannot be
+    #    read: it does not start, or the agent would run without the user's denials.
     try:
-        await app.run_async()
+        if app.permissions_error:
+            print(f"{app.permissions_error}\nCorrect the file or delete it, then start again.")
+        else:
+            await app.run_async()
     finally:
         await agent.close()
         if own is not None:
