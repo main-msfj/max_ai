@@ -80,13 +80,15 @@ class CoreSessionStore(CoreLifecycleComponent[BaseModel], ABC):
             raise ValueError(f"Stored session {session_id!r} does not belong to {user_id!r}")
         return ctx
 
-    async def save(self, ctx: RunContext) -> SessionInfo:
-        """Create or replace the session ``(ctx.user_id, ctx.session_id)``."""
+    async def save(self, ctx: RunContext, removed: t.Sequence[Message] = ()) -> SessionInfo:
+        """Save the session ``(ctx.user_id, ctx.session_id)``. ``removed``: what
+        compactions took out of ``ctx`` since the last save (``LoopState.removed``);
+        a store that keeps every message writes the ones it never saw."""
         validate_id("user_id", ctx.user_id)
         validate_id("session_id", ctx.session_id or "")
         await self._ensure_connected()
         info = session_info(ctx)
-        await self._save(ctx, info)
+        await self._save(ctx, info, removed)
         return info
 
     async def list_sessions(self, user_id: str, limit: int = 50) -> list[SessionInfo]:
@@ -110,6 +112,13 @@ class CoreSessionStore(CoreLifecycleComponent[BaseModel], ABC):
         validate_id("session_id", session_id)
         await self._ensure_connected()
         return await self._history(user_id, session_id)
+
+    @staticmethod
+    def unsaved(ctx: RunContext, removed: t.Sequence[Message], count: int) -> list[Message]:
+        """Of ``removed``, the messages no save ever wrote: the ones between the
+        ``count`` already kept and where the window begins now."""
+        missing = ctx.window_from - count
+        return list(removed)[len(removed) - missing :] if 0 < missing <= len(removed) else []
 
     # -------- BACKEND HOOKS -----------------------------------------------------------
     async def _history(self, user_id: str, session_id: str) -> list[Message]:
@@ -137,7 +146,7 @@ class CoreSessionStore(CoreLifecycleComponent[BaseModel], ABC):
         ...
 
     @abstractmethod
-    async def _save(self, ctx: RunContext, info: SessionInfo) -> None:
+    async def _save(self, ctx: RunContext, info: SessionInfo, removed: t.Sequence[Message]) -> None:
         """
         Persist a run context and its listing metadata.
 
@@ -147,6 +156,8 @@ class CoreSessionStore(CoreLifecycleComponent[BaseModel], ABC):
             Current run context.
         info : SessionInfo
             Metadata describing the saved session.
+        removed : Sequence[Message]
+            What compactions took out of ``ctx`` since the last save.
         """
         ...
 

@@ -16,7 +16,7 @@ import pytest
 from max_ai.capabilities.session_store import MongoDBSessionStore
 from max_ai.core.messages import AssistantMessage, ToolCall
 
-from .test_local_session_store import compacted, conversation, grown
+from .test_local_session_store import compacted, compacted_in_its_turn, conversation, grown
 
 
 class FakeCollection:
@@ -51,8 +51,10 @@ class FakeCollection:
     def find(self, query, projection):
         return FakeCursor([self._project(doc, projection | {"seq": 1}) for doc in self._match(query)])
 
-    async def insert_many(self, docs):
-        self.docs += copy.deepcopy(docs)
+    async def bulk_write(self, requests):
+        # Each is a pymongo ReplaceOne with upsert: the document takes its place.
+        for request in requests:
+            await self.replace_one(request._filter, request._doc, upsert=True)
 
     async def delete_many(self, query):
         for old in self._match(query):
@@ -121,6 +123,34 @@ async def test_a_compaction_moves_the_window_and_the_old_messages_stay():
     assert info.message_count == 5
     whole = await store.history("alice", "s1")
     assert [m.text() for m in whole][1:] == ["arma un scraper", "listo", "y ahora", "hecho (edited)"]
+
+
+async def test_messages_a_compaction_took_out_before_any_save_are_kept():
+    store, _ = connected_store()
+    ctx = conversation()
+    await store.save(ctx)
+    ctx, removed = compacted_in_its_turn(ctx)
+    info = await store.save(ctx, removed)
+    whole = [m.text() for m in await store.history("alice", "s1")]
+    assert info.message_count == 7
+    assert whole[1:] == ["arma un scraper", "listo", "paso 0", "paso 1", "paso 2", "paso 3"]
+    assert [m.text() for m in (await store.load("alice", "s1")).messages] == ["paso 2", "paso 3"]
+
+
+async def test_a_compaction_save_that_is_cut_leaves_the_conversation_as_it_was():
+    store, collection = connected_store()
+    ctx = grown(conversation())
+    await store.save(ctx)
+
+    async def broken(query, doc, upsert):
+        raise OSError("connection lost")
+
+    # The messages were written, the state was not: the old state still reads five.
+    collection.replace_one = broken
+    with pytest.raises(OSError):
+        await store.save(compacted(ctx))
+    loaded = await store.load("alice", "s1")
+    assert loaded.window_from == 0 and len(loaded.messages) == 5
 
 
 async def test_messages_of_a_save_that_was_cut_are_not_read():

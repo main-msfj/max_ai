@@ -36,6 +36,17 @@ def compacted(ctx: RunContext) -> RunContext:
     return ctx
 
 
+def compacted_in_its_turn(ctx: RunContext) -> tuple[RunContext, list]:
+    """``ctx`` (three messages saved) after a long turn: four messages more, then
+    a compaction that kept the last two. What it took out is given apart, as
+    ``LoopState.removed`` does: two of them were saved, three never were."""
+    ctx.messages += [AssistantMessage(source="agent", content=f"paso {n}") for n in range(4)]
+    removed = ctx.messages[:-2]
+    ctx.window_from += len(removed)
+    ctx.messages = ctx.messages[-2:]
+    return ctx, removed
+
+
 async def test_round_trip_keeps_the_whole_conversation(tmp_path):
     store = LocalSessionStore(tmp_path)
     ctx = conversation()

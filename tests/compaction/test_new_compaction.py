@@ -130,7 +130,8 @@ async def test_the_loop_compacts_before_the_model_and_leaves_ctx_in_order():
             seen.append(len(ctx.messages))
             await asyncio.sleep(0.05)
 
-    ctx = RunContext(user_id="u", session_id="s", messages=conversation(8), cwd="/w/repo")
+    before = conversation(8)
+    ctx = RunContext(user_id="u", session_id="s", messages=list(before), cwd="/w/repo")
     ctx.todos = [Todo(content="run tests", status="in_progress"), Todo(content="write code", status="done")]
     ctx.files_seen["/w/a.py"] = "hash"
     model = Model(Summary(goal="build fizz"), "all done", "really done")
@@ -145,6 +146,8 @@ async def test_the_loop_compacts_before_the_model_and_leaves_ctx_in_order():
     assert not any("build fizz" in str(m.content) for m in ctx.messages)  # the summary is not a message
     assert ctx.summary == Summary(goal="build fizz") and ctx.files_seen == {} and seen and state.compactions == 1
     assert ctx.compaction.compactions == 1  # what the list of sessions shows
+    # The window moved by what left, and the run says which messages they were: for a store.
+    assert ctx.window_from == told[0].removed > 0 and state.removed == before[: ctx.window_from]
     assert state.usage.llm_calls == 3  # the summary call is counted with the two of the turn
     assert ctx.messages[-1].content == "really done"
 
