@@ -74,9 +74,23 @@ class UpdateMemoryTool(MemoryTool):
         "content": "The fact with its details, and the why when it has one.",
     }
 
+    TOO_LONG: t.ClassVar[str] = (
+        "Not saved: the fact has {size} characters and only {room} can be read back "
+        "whole. Make it shorter, or split it into smaller facts."
+    )
+
     async def execute(self, tool_request: ToolCallRecord, tool_ctx: ToolContext) -> ToolResult:
+        fact = Fact(**tool_request.parameters)
+        # 1. What read_memory could not show whole is not saved: the next change
+        #    of the fact would start from a cut text.
+        size, room = len(self.memory.text(fact)), tool_ctx.max_result_chars
+        if size > room:
+            return ToolResult.execution_error(
+                tool_request.id, self.TOO_LONG.format(size=size, room=room)
+            )
+        # 2. Checked and saved whole, in place of the one with its name.
         try:
-            fact = await self.memory.update(tool_ctx.user_id, Fact(**tool_request.parameters))
+            fact = await self.memory.update(tool_ctx.user_id, fact)
         except ValueError as error:
             return ToolResult.execution_error(tool_request.id, f"Not saved: {error}.")
         return ToolResult.success_result(tool_request.id, f"Saved {fact.name}.")

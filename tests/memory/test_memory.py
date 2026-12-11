@@ -186,6 +186,30 @@ async def test_the_tools_say_what_is_wrong_in_words_the_model_can_act_on(call):
     assert not short.success
 
 
+async def test_a_fact_that_could_not_be_read_back_whole_is_not_saved(memory):
+    # A small model: its tool results are short, so its facts are too.
+    ctx = RunContext(user_id="user-1", session_id="s1")
+    tools = ToolRegistry([ReadMemoryTool(memory), UpdateMemoryTool(memory)])
+    dispatcher = ToolDispatcher(tools, None)
+    dispatcher.hook.max_result_chars = 300
+
+    async def call(tool: str, **parameters: str) -> tuple[bool, str]:
+        record = ToolCallRecord(tool_name=tool, parameters=parameters)
+        result = await dispatcher.dispatch(record, ctx)
+        assert result is not None
+        return result.success, str(result.result or result.error)
+
+    assert await call("update_memory", **{**UV.model_dump(), "content": "x" * 400}) == (
+        False,
+        "Not saved: the fact has 467 characters and only 300 can be read back whole. "
+        "Make it shorter, or split it into smaller facts.",
+    )
+    assert await memory.index("user-1") == ""
+    saved, _ = await call("update_memory", **{**UV.model_dump(), "content": "x" * 200})
+    read, text = await call("read_memory", name="prefers-uv")
+    assert saved and read and text.endswith("x" * 200 + "\n") and "not shown" not in text
+
+
 def test_only_deleting_a_fact_asks_the_user(memory):
     read, update, delete = ReadMemoryTool(memory), UpdateMemoryTool(memory), DeleteMemoryTool(memory)
     assert read.read_only and not update.read_only and not read.sandbox
