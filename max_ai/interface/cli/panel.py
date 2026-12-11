@@ -17,9 +17,9 @@ from textual.screen import ModalScreen
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
-from ..base.tools import CoreTool
-from ..capabilities.a2a import A2AAgentConfig, A2ATool
-from ..capabilities.mcp.tool import MCPTool
+from ...base.tools import CoreTool
+from ...capabilities.a2a import A2AAgentConfig, A2ATool
+from ...capabilities.mcp.tool import MCPTool
 from .theme import CODE, DIM, ELEMENT, MUTED, PANEL, PRIMARY, TEXT, WARNING
 
 

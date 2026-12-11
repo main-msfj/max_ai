@@ -13,7 +13,6 @@ from ..core.compaction import CompactionState
 from ..core.ids import short_id
 from ..core.messages import Message
 from ..core.tool.state import ToolState
-from .chat_history import ChatHistory
 from .context import Context
 from .summary import Summary
 from .todos import Todo
@@ -27,7 +26,7 @@ class RunContext(BaseModel):
     session_id: str | None = Field(default=None)
     run_id: str = Field(default_factory=short_id)
     messages: list[Message] = Field(default_factory=list) # type: ignore
-    message_history: ChatHistory = Field(default_factory=ChatHistory)
+    window_from: int = 0  # place in the whole conversation of the first message here
     tool_state: ToolState = Field(default_factory=ToolState)
     plan: AgentPlan | None = Field(default=None)
     compaction: CompactionState = Field(default_factory=CompactionState)

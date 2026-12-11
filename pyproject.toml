@@ -80,7 +80,7 @@ dev = [
 ]
 
 [project.optional-dependencies]
-# The terminal UI (max_ai.cli).
+# The terminal UI (max_ai.interface.cli).
 cli = [
     "textual>=8.2.8",
     "opentelemetry-sdk>=1.41.0",  # /activity keeps the spans of each turn

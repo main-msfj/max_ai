@@ -50,7 +50,7 @@ and only adds where conversations are saved and whose they are.
 
 ```python
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
-from max_ai.cli import run_cli          # pip install "maxai[cli]"
+from max_ai.interface.cli import run_cli          # pip install "maxai[cli]"
 
 await run_cli(                              # closes the agent at the end
     agent,
@@ -60,12 +60,12 @@ await run_cli(                              # closes the agent at the end
 )
 ```
 
-In a plain script, with nothing to `await`: `from max_ai.cli import cli` and
+In a plain script, with nothing to `await`: `from max_ai.interface.cli import cli` and
 `cli(agent)` (the same options).
 
 Without a `store` the conversations are kept in a SQLite file of the
-agent, `~/.max_ai/sessions/<agent name>.db` (only you can read it), saved after each batch of
-tools and each turn. `/activity` reads the spans of the turns from the
+agent, `~/.max_ai/sessions/<agent name>.db` (only you can read it), saved when each turn
+ends. `/resume` draws the last 60 turns of the whole conversation. `/activity` reads the spans of the turns from the
 same file, so it needs a SQLite store.
 
 `/resume` picks a saved conversation, `/new` (or `/clear`) starts a new

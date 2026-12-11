@@ -6,10 +6,11 @@ from textual.widgets import Static
 
 from max_ai.agents import Agent
 from max_ai.capabilities.sandbox.local import LocalSandbox
+from max_ai.capabilities.session_store.local import LocalSessionStore
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
-from max_ai.cli.app import MaxAIApp
-from max_ai.cli.blocks import NoteLine, QuestionForm
-from max_ai.cli.panel import PanelScreen
+from max_ai.interface.cli.app import MaxAIApp
+from max_ai.interface.cli.blocks import NoteLine, QuestionForm
+from max_ai.interface.cli.panel import PanelScreen
 from tests.cli.test_sessions import EchoLLM, make_agent, say
 
 
@@ -62,7 +63,9 @@ async def test_a_turn_is_picked_then_one_of_its_spans_is_read_whole(tmp_path):
 async def test_without_a_file_of_sessions_there_is_no_activity_to_show(tmp_path):
     (tmp_path / "work").mkdir()
     async with make_agent(tmp_path) as agent:
-        app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
+        # A store that is not SQLite has no file to keep the spans in.
+        store = LocalSessionStore(tmp_path / "sessions")
+        app = MaxAIApp(agent, store=store, user_id="marvin", session_id="demo1")
         async with app.run_test() as pilot:
             await command(app, pilot, "/activity")
             assert any("Activity is kept with the conversations" in line for line in lines(app))

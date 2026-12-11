@@ -381,7 +381,6 @@ class TracingMiddleware(CoreMiddleware):
             attributes=_clean({
                 **self._scope(ctx),
                 "max_ai.compaction.strategy": event.strategy,
-                "max_ai.compaction.pruned_only": event.pruned_only,
                 "max_ai.compaction.tokens_before": event.tokens_before,
                 "max_ai.compaction.tokens_after": event.tokens_after,
                 "max_ai.compaction.removed": event.removed,

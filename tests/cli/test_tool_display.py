@@ -1,7 +1,7 @@
 """How a tool call is shown to a person: its name and the lines it changes."""
 
-from max_ai.cli.blocks import ToolBlock
 from max_ai.core.tool.display import changes, tool_label
+from max_ai.interface.cli.blocks import ToolBlock
 
 EDIT = {
     "path": "config.py",
@@ -125,7 +125,7 @@ def test_a_command_is_cut_in_lines_only_outside_quotes_and_a_script_is_left_as_i
 def test_the_workspace_is_listed_where_it_is_and_drawn_as_a_tree(tmp_path):
     import subprocess
 
-    from max_ai.cli.widgets import WorkspaceTree
+    from max_ai.interface.cli.widgets import WorkspaceTree
 
     (tmp_path / "output" / "sheets").mkdir(parents=True)
     (tmp_path / "output" / "sheets" / "flights.xlsx").touch()
@@ -142,8 +142,8 @@ def test_the_workspace_is_listed_where_it_is_and_drawn_as_a_tree(tmp_path):
 
 
 def test_the_theme_is_the_one_tried_then_the_saved_one_then_gray(tmp_path, monkeypatch):
-    from max_ai.cli.theme import Theme
     from max_ai.config import setting
+    from max_ai.interface.cli.theme import Theme
 
     monkeypatch.setattr(setting, "max_ai_home", tmp_path)
     monkeypatch.delenv(Theme.ENV, raising=False)
@@ -165,8 +165,8 @@ def test_the_theme_is_the_one_tried_then_the_saved_one_then_gray(tmp_path, monke
 
 
 def test_a_compaction_whose_summary_failed_says_what_was_lost():
-    from max_ai.cli.blocks import CompactionBlock
     from max_ai.core.event_type import CompactionEvent
+    from max_ai.interface.cli.blocks import CompactionBlock
 
     def header(**given) -> str:
         block = CompactionBlock("SummaryCompaction")
@@ -194,13 +194,13 @@ def test_a_background_command_and_the_task_tools_say_what_they_do():
 
 async def test_a_tool_is_its_title_alone_until_verbose_and_the_lines_of_a_turn_are_short(tmp_path):
     from max_ai.capabilities.tools.bash import BashTool
-    from max_ai.cli.blocks import NoteLine
     from max_ai.core.event_type import (
         ReasoningIterationEvent,
         ToolAutoApprovalEvent,
         ToolCallEvent,
         ToolCallResponseEvent,
     )
+    from max_ai.interface.cli.blocks import NoteLine
     from max_ai.types.tool_call import ToolCallRecord, ToolResult
     from tests.cli.test_textual_interaction import make_app
 
@@ -237,15 +237,17 @@ async def test_a_tool_is_its_title_alone_until_verbose_and_the_lines_of_a_turn_a
         await pilot.pause(0.1)
         assert "● stop_task · auto-approved" in lines() and not any("iteration" in line for line in lines())
         # Done counts the model calls, and in verbose says their limit.
-        from max_ai.base.loop import LoopState
-
-        await app._write_turn_summary(LoopState(iteration=2))
+        await app._write_turn_summary({
+            "event_type": "done", "finish_reason": "stop", "text": "", "usage": {},
+            "model_calls": 2, "compactions": 0, "by_harness": False,
+        })
         await pilot.pause(0.1)
         assert any("· 2 model calls of 50" in line for line in lines())
         # 4. A rule that is kept is said short: the rule itself is not shown.
         again = ToolCallRecord(id="c4", tool_name="bash", parameters=call)
         app.context.tool_state.add(again)
         kept: list[str] = []
+        app.server._go_on = lambda talk: None  # only the approval is tried: no turn goes on
         await app._apply_approval(again, 1, kept)
         await pilot.pause(0.1)
         assert "○ bash: always allowed · change it in /settings" in lines()
@@ -257,8 +259,8 @@ async def test_a_tool_is_its_title_alone_until_verbose_and_the_lines_of_a_turn_a
 
 async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_while_it_runs(tmp_path):
     from max_ai.capabilities.tools.bash import BashTool
-    from max_ai.cli.blocks import NoteLine
     from max_ai.core.event_type import ToolApprovalEvent, ToolCallEvent, ToolCallResponseEvent
+    from max_ai.interface.cli.blocks import NoteLine
     from max_ai.types.tool_call import ToolCallRecord, ToolResult
     from tests.cli.test_textual_interaction import make_app
 
@@ -277,6 +279,7 @@ async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_whil
             source="t", tool_call_id="c1", tool_name="bash", parameters=call, reason_for_approval="d"))
         record = ToolCallRecord(id="c1", tool_name="bash", parameters=call)
         app.context.tool_state.add(record)
+        app.server._go_on = lambda talk: None  # only the approval is tried: no turn goes on
         await app._apply_approval(record, 0, [])
         assert "○ bash: approved once" in lines()
         await app._write_event(started)
@@ -299,7 +302,7 @@ async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_whil
         await pilot.pause(0.1)
         assert sum("send to" in line for line in lines()) == 1
         # 5. Esc stops the turn: no line goes on offering a key that does nothing.
-        await app._close_interrupted()
+        await app._draw_interrupted()
         await pilot.pause(0.1)
         assert not any("send to" in line for line in lines())
         assert "○ bash: approved once" in lines() and app._approved == {} and app._own_lines == set()

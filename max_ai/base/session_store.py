@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 
 from pydantic import BaseModel
 
-from ..core.messages import HARNESS_SOURCE, UserMessage
+from ..core.messages import HARNESS_SOURCE, Message, UserMessage
 from ..core.model.session import SessionInfo
 from ..types.run_context import RunContext
 from .component import CoreLifecycleComponent
@@ -55,7 +55,7 @@ def session_info(ctx: RunContext) -> SessionInfo:
         user_id=ctx.user_id,
         session_id=ctx.session_id or "",
         title=title if len(title) <= 80 else title[:79] + "…",
-        message_count=len(ctx.messages),
+        message_count=ctx.window_from + len(ctx.messages),  # the whole conversation
         compactions=ctx.compaction.compactions,
     )
 
@@ -103,7 +103,20 @@ class CoreSessionStore(CoreLifecycleComponent[BaseModel], ABC):
         await self._ensure_connected()
         return await self._delete(user_id, session_id)
 
+    async def history(self, user_id: str, session_id: str) -> list[Message]:
+        """Every message of the conversation, the ones a compaction took out
+        of the window too. For who shows it; the model reads ``ctx.messages``."""
+        validate_id("user_id", user_id)
+        validate_id("session_id", session_id)
+        await self._ensure_connected()
+        return await self._history(user_id, session_id)
+
     # -------- BACKEND HOOKS -----------------------------------------------------------
+    async def _history(self, user_id: str, session_id: str) -> list[Message]:
+        """A store that keeps only the window gives the window."""
+        ctx = await self._load(user_id, session_id)
+        return list(ctx.messages) if ctx is not None else []
+
     @abstractmethod
     async def _load(self, user_id: str, session_id: str) -> RunContext | None:
         """

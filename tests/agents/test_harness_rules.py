@@ -198,9 +198,9 @@ def test_the_harness_hook_takes_the_line_width_and_read_lines_from_the_settings(
 
 def test_the_harness_compaction_takes_its_limits_from_the_settings(monkeypatch):
     monkeypatch.setattr(setting, "compaction_keep_groups", 4)
-    monkeypatch.setattr(setting, "compaction_result_chars", 500)
+    monkeypatch.setattr(setting, "compaction_live_message_keep_ratio", 0.3)
     monkeypatch.setattr(setting, "compaction_summary_max_share", 0.05)
 
     made = Harness.compaction_rules()
 
-    assert (made.keep_groups, made.max_result_chars, made.max_share) == (4, 500, 0.05)
+    assert (made.keep_groups, made.keep, made.max_share) == (4, 0.3, 0.05)

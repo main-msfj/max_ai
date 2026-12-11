@@ -1,80 +1,52 @@
-"""A small HTTP server to try an agent: send a message, watch what happens,
-approve, answer, stop, and read the spans of each turn.
+"""The agent for a host: it runs the turns, saves the conversations, watches
+the background tasks and keeps the spans of each turn.
 
-For testing only: one agent, one user, on this machine. It has no login and
-changes no permissions or settings; those are the host's (the CLI, or yours).
+A host in the same process (the CLI) calls its methods; ``http.py`` gives
+the same over HTTP. One agent, one user.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
+import logging
 import re
 import typing as t
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from contextlib import suppress
 
-from sse_starlette.sse import EventSourceResponse
-from starlette.applications import Starlette
-from starlette.middleware import Middleware
-from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
-
-from .agents.agent import Agent
-from .background import BackgroundTask, BackgroundType, BackgroundWatcher
-from .base.loop import LoopState
-from .base.sandbox import TaskStatus
-from .base.session_store import CoreSessionStore, validate_id
-from .capabilities.loop import ReactLoop
-from .capabilities.middleware import TracingMiddleware
-from .capabilities.session_store.sqlite import SQLiteSessionStore
-from .capabilities.tools.ask_user import AskUserTool
-from .capabilities.tools.todos import WriteTodosTool
-from .config import setting
-from .core.event_type import CoreEvent, ModelCallEvent, ToolCallResponseEvent
-from .core.harness import messages as harness
-from .core.messages import HARNESS_SOURCE, HARNESS_TAG, UserMessage
-from .core.model.session import SessionInfo
-from .core.tool.dispatcher import ToolDispatcher
-from .types.run_context import RunContext
+from ...agents.agent import Agent
+from ...background import BackgroundTask, BackgroundType, BackgroundWatcher
+from ...base.loop import LoopState
+from ...base.sandbox import TaskStatus
+from ...base.session_store import CoreSessionStore, validate_id
+from ...capabilities.loop import ReactLoop
+from ...capabilities.middleware import TracingMiddleware
+from ...capabilities.session_store.sqlite import SQLiteSessionStore
+from ...capabilities.tools.ask_user import AskUserTool
+from ...capabilities.tools.todos import WriteTodosTool
+from ...config import setting
+from ...core.harness import messages as harness
+from ...core.messages import HARNESS_SOURCE, HARNESS_TAG, Message, UserMessage
+from ...core.model.session import SessionInfo
+from ...core.tool.dispatcher import ToolDispatcher
+from ...types.run_context import RunContext
+from .http import Routes
+from .talk import Begun, Sent, Talk, Told
 
 if t.TYPE_CHECKING:
     from opentelemetry.sdk.trace import SpanProcessor
 
-    from .capabilities.middleware.span_store import SQLiteSpanExporter
+    from ...capabilities.middleware.span_store import SQLiteSpanExporter
 
-Sent = dict[str, t.Any]  # something said as JSON
-Told = CoreEvent | Sent  # what who listens is told: an event, or how the turn ended
-Begun = tuple[t.AsyncIterator[CoreEvent], LoopState]  # a turn the agent started by itself
-
-
-@dataclass
-class Talk:
-    """One conversation while the server is up."""
-
-    ctx: RunContext
-    job: asyncio.Task[None] | None = None  # the turn that runs now
-    watch: asyncio.Task[None] | None = None  # who waits for its background tasks
-    listeners: list[asyncio.Queue[Told]] = field(default_factory=list[asyncio.Queue[Told]])
-    # Tasks the user stopped, not told to the model yet.
-    stopped: set[tuple[BackgroundType, str]] = field(default_factory=set[tuple[BackgroundType, str]])
-
-    @property
-    def busy(self) -> bool:
-        return self.job is not None and not self.job.done()
-
-    def tell(self, told: Told) -> None:
-        for queue in self.listeners:
-            queue.put_nowait(told)
+logger = logging.getLogger(__name__)
 
 
 class AgentServer:
     """The agent for a host: it runs the turns, saves the conversations,
     watches the background tasks and keeps the spans. A host in this process
     calls its methods; app gives the same over HTTP."""
+
+    FULL: t.ClassVar[str] = "This conversation reached its maximum length. Start a new session to continue."
 
     def __init__(self, agent: Agent, store: CoreSessionStore | None = None, user_id: str = "user") -> None:
         self.agent = agent
@@ -84,23 +56,7 @@ class AgentServer:
         self.talks: dict[str, Talk] = {}
         self.kept: SQLiteSpanExporter | None = None  # where the spans are read from
         self.writer: SpanProcessor | None = None  # what writes them
-        at = "/sessions/{session_id}"
-        # Only by this machine's own names: a page that points its name here is refused.
-        hosts = Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
-        self.app = Starlette(lifespan=self._life, exception_handlers={ValueError: self._bad}, middleware=[hosts], routes=[
-            Route("/sessions", self._sessions),
-            Route(at, self._history),
-            Route(at, self._delete, methods=["DELETE"]),
-            Route(f"{at}/messages", self._message, methods=["POST"]),
-            Route(f"{at}/events", self._events),
-            Route(f"{at}/approve", self._approve, methods=["POST"]),
-            Route(f"{at}/answer", self._answer, methods=["POST"]),
-            Route(f"{at}/stop", self._stop, methods=["POST"]),
-            Route(f"{at}/spans", self._spans),
-            Route(f"{at}/tasks", self._tasks),
-            Route(f"{at}/tasks/stop", self._stop_task, methods=["POST"]),
-            Route(f"{at}/background", self._background, methods=["POST"]),
-        ])
+        self.app = Routes(self).app  # the same methods, over HTTP
 
     # -------- START AND END -----------------------------------------------------------
     def start(self) -> None:
@@ -110,15 +66,21 @@ class AgentServer:
         if tracing is None or not isinstance(self.store, SQLiteSessionStore):
             return
         try:
-            from .capabilities.middleware.span_store import SQLiteSpanExporter
+            from ...capabilities.middleware.span_store import SQLiteSpanExporter
         except ImportError:
             return  # opentelemetry-sdk is not installed: no spans are kept
-        self.kept = SQLiteSpanExporter(self.store.path)
+        try:
+            self.kept = SQLiteSpanExporter(self.store.path)
+        except Exception:  # noqa: BLE001 — the spans are not kept, the server starts
+            logger.warning("The spans cannot be kept", exc_info=True)
+            return
         self.writer = tracing.export_to(self.kept)
 
     async def close(self) -> None:
-        # 1. No turn is left running; what it did is saved by the turn itself.
+        # 1. No turn is left running; what it did is saved by the turn itself,
+        #    and none of them starts a watch on its way out.
         for talk in self.talks.values():
+            talk.left = True
             for running in (talk.watch, talk.job):
                 if running is not None:
                     running.cancel()
@@ -129,14 +91,6 @@ class AgentServer:
             self.writer.shutdown()
         await self.agent.close()
 
-    @asynccontextmanager
-    async def _life(self, app: Starlette) -> AsyncIterator[None]:
-        self.start()
-        try:
-            yield
-        finally:
-            await self.close()
-
     # -------- WHAT A HOST CALLS ---------------------------------------------------------
     async def open(self, session_id: str) -> Talk:
         """The conversation with that id: the one open, the one saved, or a
@@ -146,7 +100,12 @@ class AgentServer:
             ctx = await self.store.load(self.user_id, session_id)
             # Two requests may load at once: the first to finish is the one kept.
             self.talks.setdefault(session_id, Talk(ctx or RunContext(user_id=self.user_id, session_id=session_id)))
-        return self.talks[session_id]
+        talk = self.talks[session_id]
+        talk.left = False
+        # Opened while background tasks run: watched from now, not from the next turn.
+        if BackgroundWatcher.expected(talk.ctx) and talk.watch is None and not talk.busy:
+            talk.watch = asyncio.create_task(self._watch(talk))
+        return talk
 
     async def sessions(self) -> list[SessionInfo]:
         """The saved conversations of the user, the newest first."""
@@ -166,8 +125,16 @@ class AgentServer:
             raise ValueError("text is needed")
         if talk.busy:
             talk.ctx.inbox.append(text)
+        # At its maximum length: refused when a message arrives, never in the middle of a turn.
+        elif talk.ctx.compaction.compactions >= setting.harness_session_compactions:
+            raise ValueError(self.FULL)
         else:
             self._start(talk, text)
+
+    async def history(self, talk: Talk) -> list[Message]:
+        """The whole conversation as it is saved, for the host to show: what
+        a compaction took out of the model's window too."""
+        return await self.store.history(self.user_id, str(talk.ctx.session_id))
 
     async def listen(self, talk: Talk) -> AsyncIterator[Told]:
         """What happens in the conversation from now on, as it happens."""
@@ -213,11 +180,34 @@ class AgentServer:
         self._go_on(talk)
 
     async def stop(self, talk: Talk) -> None:
-        """Stop the turn that runs. What it did stays in the conversation."""
+        """Stop the turn that runs, or give up the calls that wait for the user.
+        What was done stays in the conversation."""
+        # 1. A turn runs: it is cancelled, and it closes its own calls. One already
+        #    being saved ends by itself: cancelled there, nobody would be told how it ended.
         if talk.job is not None and talk.busy:
-            talk.job.cancel()
+            if not talk.ending:
+                talk.job.cancel()
             with suppress(asyncio.CancelledError):
                 await talk.job
+            return
+        # 2. None runs but calls wait: closed as those of a stopped turn, and saved.
+        if self.waiting(talk.ctx):
+            ToolDispatcher.close_interrupted(talk.ctx)
+            talk.ctx.messages.append(UserMessage(
+                source=HARNESS_SOURCE, content=f"{HARNESS_TAG} {harness.TURN_INTERRUPTED}"
+            ))
+            await self.store.save(talk.ctx)
+            talk.tell({"event_type": "stopped"})
+
+    def leave(self, talk: Talk) -> None:
+        """The host shows another conversation: this one is watched no more.
+        It stays saved."""
+        talk.left = True
+        if talk.watch is not None:
+            talk.watch.cancel()
+            talk.watch = None
+        if not talk.busy:
+            self.talks.pop(str(talk.ctx.session_id), None)
 
     async def tasks(self, talk: Talk) -> list[BackgroundTask]:
         """How each background task of the conversation is now."""
@@ -268,74 +258,6 @@ class AgentServer:
             if not record.is_consumed and (record.is_pending_approval or record.is_awaiting_input)
         ]
 
-    # -------- THE SAME, OVER HTTP -------------------------------------------------------
-    async def _sessions(self, request: Request) -> Response:
-        self._no_page(request)
-        return JSONResponse({"sessions": [info.model_dump(mode="json") for info in await self.sessions()]})
-
-    async def _history(self, request: Request) -> Response:
-        """The conversation as it is kept: its messages, todos, summary and the rest."""
-        talk = await self._talk(request)
-        return JSONResponse(talk.ctx.model_dump(mode="json"))
-
-    async def _delete(self, request: Request) -> Response:
-        return JSONResponse({"deleted": await self.delete(await self._talk(request))})
-
-    async def _message(self, request: Request) -> Response:
-        talk, body = await self._talk(request), await self._body(request)
-        text = body.get("text")
-        self.send(talk, text if isinstance(text, str) else "")
-        return JSONResponse({"session_id": talk.ctx.session_id}, status_code=202)
-
-    async def _events(self, request: Request) -> Response:
-        talk = await self._talk(request)
-
-        async def told() -> AsyncIterator[dict[str, str]]:
-            async for said in self.listen(talk):
-                sent = said.model_dump(mode="json") if isinstance(said, CoreEvent) else said
-                yield {"event": sent["event_type"], "data": json.dumps(sent)}
-
-        return EventSourceResponse(told())
-
-    async def _approve(self, request: Request) -> Response:
-        talk, body = await self._talk(request), await self._body(request)
-        # This once only: no rule is kept over HTTP.
-        await self.approve(talk, str(body.get("call_id")), body.get("approve") is True)
-        return JSONResponse({"waiting": self.waiting(talk.ctx)}, status_code=202)
-
-    async def _answer(self, request: Request) -> Response:
-        talk, body = await self._talk(request), await self._body(request)
-        given, comment = body.get("answers"), body.get("comment")
-        self.answer(
-            talk, str(body.get("call_id")),
-            t.cast("dict[str, str | list[str]]", given) if isinstance(given, dict) else None,
-            accept=body.get("accept") is True, comment=comment if isinstance(comment, str) else None,
-        )
-        return JSONResponse({"waiting": self.waiting(talk.ctx)}, status_code=202)
-
-    async def _stop(self, request: Request) -> Response:
-        await self.stop(await self._talk(request))
-        return JSONResponse({"stopped": True})
-
-    async def _spans(self, request: Request) -> Response:
-        return JSONResponse({"turns": await self.spans(await self._talk(request))})
-
-    async def _tasks(self, request: Request) -> Response:
-        found = await self.tasks(await self._talk(request))
-        return JSONResponse({"tasks": [
-            {"type": task.type.value, "id": task.id, "state": task.state.value, "name": task.name}
-            for task in found
-        ]})
-
-    async def _stop_task(self, request: Request) -> Response:
-        talk, body = await self._talk(request), await self._body(request)
-        await self.stop_task(talk, BackgroundType(body.get("type")), str(body.get("id")))
-        return JSONResponse({"stopped": True})
-
-    async def _background(self, request: Request) -> Response:
-        self.to_background(await self._talk(request))
-        return JSONResponse({"sent": True})
-
     # -------- THE TURN ----------------------------------------------------------------
     def _start(self, talk: Talk, text: str | None, begun: Begun | None = None) -> None:
         # A turn starts: whoever waited for a background task waits no more.
@@ -343,6 +265,7 @@ class AgentServer:
         if watch is not None:
             watch.cancel()
         talk.stopped &= BackgroundWatcher.expected(talk.ctx)
+        talk.ending = False
         talk.job = asyncio.create_task(self._turn(talk, text, begun))
 
     def _go_on(self, talk: Talk) -> None:
@@ -351,24 +274,21 @@ class AgentServer:
             self._start(talk, None)
 
     async def _turn(self, talk: Talk, text: str | None, begun: Begun | None = None) -> None:
-        """One turn, told to who listens and saved as it goes. ``begun``: a
+        """One turn, told to who listens and saved when it ends. ``begun``: a
         turn the agent started by itself, followed from where it is."""
         ctx = talk.ctx
         ended: Sent = {"event_type": "stopped"}  # how the turn ended, told last
+        calls = compactions = 0  # of every run of this turn
         try:
             while True:
-                # 1. One run of the agent; saved at the model call after tools answered.
-                state, answered = LoopState(), False
+                # 1. One run of the agent.
+                state = LoopState()
                 events = self.agent.run_stream_events(text, ctx, state=state, stream=True)
                 if begun is not None:
                     (events, state), begun = begun, None
                 async for event in events:
-                    if isinstance(event, ToolCallResponseEvent):
-                        answered = True
-                    elif isinstance(event, ModelCallEvent) and answered:
-                        answered = False
-                        await self.store.save(ctx)
                     talk.tell(event)
+                calls, compactions = calls + state.iteration, compactions + state.compactions
                 # 2. Written while it ran and not read yet: one more run reads it.
                 if ctx.inbox:
                     text = None
@@ -377,9 +297,17 @@ class AgentServer:
                 if state.finish_reason == ReactLoop.WAITING:
                     ended = {"event_type": "waiting", "calls": self.waiting(ctx)}
                 else:
+                    message = state.message
                     ended = {
                         "event_type": "done", "finish_reason": state.finish_reason,
                         "text": state.text, "usage": state.usage.model_dump(mode="json"),
+                        "model_calls": calls, "compactions": compactions,
+                        # Compactions left before the conversation is at its maximum length.
+                        "compactions_left": max(
+                            0, setting.harness_session_compactions - ctx.compaction.compactions
+                        ),
+                        # The harness answered in the model's place: nothing streamed it.
+                        "by_harness": message is not None and message.source == HARNESS_SOURCE,
                     }
                 return
         except asyncio.CancelledError:
@@ -391,12 +319,13 @@ class AgentServer:
         except Exception as error:  # noqa: BLE001 — a failed turn must not kill the server
             ended = {"event_type": "failed", "error": str(error)}
         finally:
+            talk.ending = True
             try:
                 await self.store.save(ctx)
             except Exception as error:  # noqa: BLE001 — said, not hidden
                 ended = {"event_type": "failed", "error": f"the conversation could not be saved: {error}"}
             # Background tasks still run: the one that ends starts its own turn.
-            if BackgroundWatcher.expected(ctx) and talk.watch is None:
+            if BackgroundWatcher.expected(ctx) and talk.watch is None and not talk.left:
                 talk.watch = asyncio.create_task(self._watch(talk))
             # Told after the save, with nothing left to wait: an answer can come at once.
             talk.tell(ended)
@@ -417,7 +346,10 @@ class AgentServer:
             async for task in BackgroundWatcher(self.agent).watch(talk.ctx):
                 # 1. Still running at the last look: said, and nobody asks again.
                 if task.state is TaskStatus.RUNNING:
-                    talk.tell({"event_type": "task_running", "id": task.id, "name": task.name})
+                    talk.tell({
+                        "event_type": "task_running", "type": task.type.value,
+                        "id": task.id, "name": task.name,
+                    })
                     continue
                 # 2. Stopped by the user: no turn for it, the next message tells the model.
                 if (task.type, task.id) in talk.stopped:
@@ -435,17 +367,6 @@ class AgentServer:
                 return
         talk.watch = None
 
-    # -------- HELPERS -----------------------------------------------------------------
-    async def _talk(self, request: Request) -> Talk:
-        self._no_page(request)
-        return await self.open(request.path_params["session_id"])
-
-    @staticmethod
-    def _no_page(request: Request) -> None:
-        """A browser says which page asks. No page is served here, so none is answered."""
-        if "origin" in request.headers:
-            raise ValueError("requests from a web page are not taken")
-
     @staticmethod
     def own_store(agent_name: str) -> SQLiteSessionStore:
         """The file of the agent in the user's folder; only the user reads it."""
@@ -456,19 +377,6 @@ class AgentServer:
         file.touch(mode=0o600)
         file.chmod(0o600)
         return SQLiteSessionStore(file)
-
-    @staticmethod
-    async def _body(request: Request) -> Sent:
-        try:
-            body = await request.json()
-        except ValueError:
-            return {}
-        return t.cast("Sent", body) if isinstance(body, dict) else {}
-
-    @classmethod
-    async def _bad(cls, request: Request, error: Exception) -> Response:
-        """An id that cannot be a storage key."""
-        return JSONResponse({"error": str(error)}, status_code=400)
 
 
 def serve(

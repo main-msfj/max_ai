@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from textual.widgets import OptionList, Static
 
-from max_ai.cli.app import MaxAIApp
-from max_ai.cli.blocks import NoteLine
-from max_ai.cli.panel import PanelScreen
-from max_ai.cli.settings import SettingsScreen
+from max_ai.interface.cli.app import MaxAIApp
+from max_ai.interface.cli.blocks import NoteLine
+from max_ai.interface.cli.panel import PanelScreen
+from max_ai.interface.cli.settings import SettingsScreen
 from max_ai.types.permission import PermissionMode
 from tests.cli.test_sessions import make_agent
 
@@ -104,7 +104,7 @@ async def test_config_changes_the_mode_thinking_and_verbose_and_opens_the_rules(
 
 
 def test_a_tool_whose_schema_is_not_a_mapping_is_still_shown():
-    from max_ai.cli.panel import Catalog
+    from max_ai.interface.cli.panel import Catalog
 
     class Odd:
         name, description, approval_mode, read_only, deferred = "odd", None, "auto_approved", False, True
@@ -119,7 +119,7 @@ def test_remote_agents_have_their_own_tab_and_never_show_their_secret(monkeypatc
     from max_ai.base import Secret
     from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2ATool
     from max_ai.capabilities.tools.ask_user import AskUserTool
-    from max_ai.cli.panel import Catalog
+    from max_ai.interface.cli.panel import Catalog
 
     monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     billing = A2AAgentConfig(

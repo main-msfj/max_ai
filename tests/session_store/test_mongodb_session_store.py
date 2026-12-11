@@ -16,7 +16,7 @@ import pytest
 from max_ai.capabilities.session_store import MongoDBSessionStore
 from max_ai.core.messages import AssistantMessage, ToolCall
 
-from .test_local_session_store import conversation
+from .test_local_session_store import compacted, conversation, grown
 
 
 class FakeCollection:
@@ -25,8 +25,15 @@ class FakeCollection:
     def __init__(self):
         self.docs: list[dict] = []
 
+    @staticmethod
+    def _fits(value, wanted) -> bool:
+        # A range ({"$gte": 3, "$lt": 5}) or the value itself.
+        if not isinstance(wanted, dict):
+            return value == wanted
+        return wanted.get("$gte", value) <= value < wanted.get("$lt", value + 1)
+
     def _match(self, query):
-        return [d for d in self.docs if all(d.get(k) == v for k, v in query.items())]
+        return [d for d in self.docs if all(self._fits(d.get(k), v) for k, v in query.items())]
 
     @staticmethod
     def _project(doc, projection):
@@ -42,10 +49,14 @@ class FakeCollection:
         self.docs.append(copy.deepcopy(doc))
 
     def find(self, query, projection):
-        async def cursor():
-            for doc in self._match(query):
-                yield self._project(doc, projection)
-        return cursor()
+        return FakeCursor([self._project(doc, projection | {"seq": 1}) for doc in self._match(query)])
+
+    async def insert_many(self, docs):
+        self.docs += copy.deepcopy(docs)
+
+    async def delete_many(self, query):
+        for old in self._match(query):
+            self.docs.remove(old)
 
     async def delete_one(self, query):
         found = self._match(query)
@@ -54,9 +65,22 @@ class FakeCollection:
         return SimpleNamespace(deleted_count=len(found[:1]))
 
 
+class FakeCursor:
+    def __init__(self, docs):
+        self.docs = docs
+
+    def sort(self, field, direction):
+        self.docs.sort(key=lambda doc: doc[field], reverse=direction < 0)
+        return self
+
+    async def __aiter__(self):
+        for doc in self.docs:
+            yield doc
+
+
 def connected_store() -> tuple[MongoDBSessionStore, FakeCollection]:
     store, collection = MongoDBSessionStore(), FakeCollection()
-    store._collection, store._connected = collection, True
+    store._collection, store._messages, store._connected = collection, FakeCollection(), True
     return store, collection
 
 
@@ -66,19 +90,49 @@ async def test_round_trip_keeps_the_whole_conversation():
     info = await store.save(ctx)
     assert (info.title, info.message_count, info.compactions) == ("arma un scraper", 3, 2)
     loaded = await store.load("alice", "s1")
-    assert loaded.model_dump() == ctx.model_dump()
-    assert isinstance(collection.docs[0]["context"], str)  # "$ref"-style keys stay safe
+    assert loaded.model_dump(exclude={"run_id"}) == ctx.model_dump(exclude={"run_id"})
+    # "$ref"-style keys stay safe: the state and each message go as JSON strings.
+    assert isinstance(collection.docs[0]["state"], str)
+    assert all(isinstance(doc["message"], str) for doc in store._messages.docs)
 
 
-async def test_saving_again_replaces_and_users_are_isolated():
+async def test_saving_again_adds_only_the_new_messages_and_users_are_isolated():
     store, collection = connected_store()
-    await store.save(conversation("alice", "s1"))
-    await store.save(conversation("alice", "s1", first="versión nueva"))
+    ctx = conversation("alice", "s1")
+    await store.save(ctx)
+    first = [id(doc) for doc in store._messages.docs]
+    await store.save(grown(ctx))
     await store.save(conversation("bob", "s1", first="otra cosa"))
-    assert len(collection.docs) == 2
-    assert [s.title for s in await store.list_sessions("alice")] == ["versión nueva"]
+    # The three documents of the first save are the same ones, not written again.
+    assert [id(doc) for doc in store._messages.docs][:3] == first
+    assert len(collection.docs) == 2 and len(store._messages.docs) == 8
+    assert [m.text() for m in (await store.load("alice", "s1")).messages][-2:] == ["y ahora", "hecho"]
     assert (await store.load("bob", "s1")).messages[1].text() == "otra cosa"
     assert await store.load("alice", "nope") is None
+
+
+async def test_a_compaction_moves_the_window_and_the_old_messages_stay():
+    store, _ = connected_store()
+    ctx = grown(conversation())
+    await store.save(ctx)
+    info = await store.save(compacted(ctx))
+    loaded = await store.load("alice", "s1")
+    assert loaded.window_from == 3 and [m.text() for m in loaded.messages] == ["y ahora", "hecho (edited)"]
+    assert info.message_count == 5
+    whole = await store.history("alice", "s1")
+    assert [m.text() for m in whole][1:] == ["arma un scraper", "listo", "y ahora", "hecho (edited)"]
+
+
+async def test_messages_of_a_save_that_was_cut_are_not_read():
+    store, _ = connected_store()
+    ctx = conversation()
+    await store.save(ctx)
+    # A save wrote its messages and died before the state.
+    store._messages.docs.append({"user_id": "alice", "session_id": "s1", "seq": 3, "message": "{}"})
+    assert len((await store.load("alice", "s1")).messages) == 3
+    # The next save takes its place.
+    await store.save(grown(ctx))
+    assert [m.text() for m in await store.history("alice", "s1")][-2:] == ["y ahora", "hecho"]
 
 
 async def test_a_document_under_the_wrong_key_is_refused():
@@ -98,6 +152,7 @@ async def test_list_is_newest_first_and_delete():
     assert await store.delete("alice", "s1") is True
     assert await store.delete("alice", "s1") is False
     assert [s.session_id for s in await store.list_sessions("alice")] == ["s2", "s0"]
+    assert {doc["session_id"] for doc in store._messages.docs} == {"s0", "s2"}
 
 
 async def test_unsafe_ids_never_reach_the_database():
@@ -133,8 +188,12 @@ async def test_against_a_real_mongodb():
         try:
             await first.save(ctx)
             loaded = await second.load("alice", "s1")
-            assert loaded.model_dump() == ctx.model_dump()
+            assert loaded.model_dump(exclude={"run_id"}) == ctx.model_dump(exclude={"run_id"})
+            await first.save(compacted(grown(ctx)))
+            assert [m.text() for m in (await second.load("alice", "s1")).messages] == ["y ahora", "hecho (edited)"]
+            assert len(await second.history("alice", "s1")) == 6
             assert [s.session_id for s in await second.list_sessions("alice")] == ["s1"]
             assert await second.delete("alice", "s1") is True
         finally:
             await first._collection.drop()
+            await first._messages.drop()

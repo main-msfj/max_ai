@@ -54,6 +54,10 @@ class ToolState(BaseModel):
         self.records[record.id] = record
         return record
 
+    def forget_closed(self) -> None:
+        """Drop every call already closed: its answer is in the messages."""
+        self.records = {key: record for key, record in self.records.items() if not record.is_consumed}
+
     def fail_stale(self, tool_call_id: str, reason: str | None = None) -> ToolCallRecord:
         """Close as failed a record that was mid-execution when the previous
         run died. KeyError if not tracked; ValueError if it is not stale."""

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from textual.widgets import Static
 
-from max_ai.cli.app import MaxAIApp
-from max_ai.cli.blocks import NoteLine
 from max_ai.config import setting
+from max_ai.interface.cli.app import MaxAIApp
+from max_ai.interface.cli.blocks import NoteLine
 from max_ai.types.permission import PermissionMode
 from tests.cli.test_sessions import make_agent, say
 

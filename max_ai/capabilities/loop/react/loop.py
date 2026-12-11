@@ -182,6 +182,12 @@ class ReactLoop(CoreLoop[ReactLoopConfig]):
             state.finish_reason = "cancelled"
             raise
 
+        # 13. The turn is over and nobody is waited for: its closed calls and
+        #     what the gates noted of them are not needed any more.
+        if state.finish_reason != self.WAITING:
+            ctx.tool_state.forget_closed()
+            ctx.completion_state.clear()
+
         yield ReasoningCompleteEvent(
             source=self.SOURCE, finish_reason=state.finish_reason,
             total_iterations=state.iteration,

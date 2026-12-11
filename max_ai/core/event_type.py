@@ -202,9 +202,6 @@ class CompactionEvent(AgentEvent):
     EVENT_TYPE = "compaction"
     strategy: str = Field(..., description="Compaction strategy class name")
     changed: bool = Field(default=False, description="Whether the window changed")
-    pruned_only: bool = Field(
-        default=False, description="The cheap prune pass was enough (no LLM)"
-    )
     tokens_before: int = Field(default=0, description="Live tokens before compacting")
     tokens_after: int = Field(default=0, description="Live tokens after compacting")
     kept_message_count: int = Field(
