@@ -11,6 +11,7 @@ import asyncio
 import json
 import re
 import shlex
+import tempfile
 import time
 import typing as t
 from datetime import UTC, datetime
@@ -550,11 +551,12 @@ class MaxAIApp(App[None]):
             file.parent.mkdir(parents=True, exist_ok=True)
             file.parent.chmod(0o700)
             # Written apart, then put in place: a write that fails leaves the file as it was.
-            new = file.with_name(f"{file.name}.new")
-            new.touch(mode=0o600)
-            new.chmod(0o600)
-            new.write_text(self.agent.policy.permission.to_yaml(), encoding="utf-8")
-            new.replace(file)
+            # A file of its own (made 600): two CLIs open at once never share it.
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=file.parent, prefix=f"{file.name}.", delete=False
+            ) as new:
+                new.write(self.agent.policy.permission.to_yaml())
+            Path(new.name).replace(file)
         except OSError as error:
             return f"Your permissions were not saved ({file}): {error}"
         return ""

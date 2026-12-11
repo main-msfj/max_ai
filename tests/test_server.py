@@ -258,6 +258,7 @@ async def test_a_web_page_and_a_name_that_is_not_this_machine_are_refused(tmp_pa
         sent = await http.post("/sessions/s1/messages", json={"text": "hi"}, headers=page)
         assert sent.status_code == 400 and served.talks["s1"].job is None
         assert (await http.post("/sessions/s1/approve", json={"call_id": "c1"}, headers=page)).status_code == 400
+        assert (await http.get("/sessions", headers=page)).status_code == 400
 
 
 async def turn(talk: Talk) -> asyncio.Task[None]:
@@ -331,5 +332,46 @@ async def test_a_message_that_comes_during_the_last_save_is_answered(tmp_path):
     assert talk.job is not first
     await turn(talk)
     assert [said["text"] for said in told if isinstance(said, dict) and said["event_type"] == "done"] == ["one", "two"]
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_turn_that_failed_is_not_started_again_for_what_is_written(tmp_path):
+    served, store, told, ear = await hosted(tmp_path, say("one"), say("two"))
+    talk = await served.open("s1")
+    # It could not be saved and a message came meanwhile: told, and nothing starts by itself.
+    store.broken = True
+    served.send(talk, "hi")
+    talk.ctx.inbox.append("and this?")
+    failed = await turn(talk)
+    await asyncio.sleep(0)
+    assert talk.job is failed and told[-1]["event_type"] == "failed"
+    ear.cancel()
+    await served.close()
+
+
+async def test_who_writes_on_hearing_done_leaves_one_turn_running(tmp_path):
+    served, store, _told, ear = await hosted(tmp_path, say("one"), say("two"), say("three"))
+    talk = await served.open("s1")
+    started: list[asyncio.Task[None] | None] = []
+
+    async def answer_at_once() -> None:
+        async for said in served.listen(talk):
+            if isinstance(said, dict) and said["event_type"] == "done" and not started:
+                served.send(talk, "third")
+                started.append(talk.job)
+
+    quick = asyncio.create_task(answer_at_once())
+    await asyncio.sleep(0)
+    # "second" comes during the last save; on hearing done the listener writes "third".
+    store.during = lambda: served.send(talk, "second")
+    served.send(talk, "first")
+    await turn(talk)
+    await asyncio.sleep(0.05)
+    # The turn the listener started is the only one: it reads "second" too.
+    assert started and talk.job is started[0]
+    await turn(talk)
+    assert not talk.ctx.inbox
+    quick.cancel()
     ear.cancel()
     await served.close()

@@ -270,6 +270,7 @@ class AgentServer:
 
     # -------- THE SAME, OVER HTTP -------------------------------------------------------
     async def _sessions(self, request: Request) -> Response:
+        self._no_page(request)
         return JSONResponse({"sessions": [info.model_dump(mode="json") for info in await self.sessions()]})
 
     async def _history(self, request: Request) -> Response:
@@ -399,9 +400,15 @@ class AgentServer:
                 talk.watch = asyncio.create_task(self._watch(talk))
             # Told after the save, with nothing left to wait: an answer can come at once.
             talk.tell(ended)
-            # Written during the save and read by nobody: one more turn reads it.
-            if ctx.inbox and ended["event_type"] != "stopped":
-                asyncio.get_running_loop().call_soon(self._start, talk, None)
+            # Written during the save and read by nobody: one more turn reads it. Only
+            # after a turn that ended well: a stopped or failed one is not started again.
+            if ended["event_type"] in ("done", "waiting"):
+                asyncio.get_running_loop().call_soon(self._read_inbox, talk)
+
+    def _read_inbox(self, talk: Talk) -> None:
+        """Start the turn that reads what is written, unless one already runs."""
+        if talk.ctx.inbox and not talk.busy:
+            self._start(talk, None)
 
     async def _watch(self, talk: Talk) -> None:
         """Nothing runs and the conversation expects background tasks: one
@@ -430,10 +437,14 @@ class AgentServer:
 
     # -------- HELPERS -----------------------------------------------------------------
     async def _talk(self, request: Request) -> Talk:
-        # A browser says which page asks. No page is served here, so none is answered.
+        self._no_page(request)
+        return await self.open(request.path_params["session_id"])
+
+    @staticmethod
+    def _no_page(request: Request) -> None:
+        """A browser says which page asks. No page is served here, so none is answered."""
         if "origin" in request.headers:
             raise ValueError("requests from a web page are not taken")
-        return await self.open(request.path_params["session_id"])
 
     @staticmethod
     def own_store(agent_name: str) -> SQLiteSessionStore:
