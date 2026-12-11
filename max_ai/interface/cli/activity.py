@@ -15,7 +15,7 @@ from .theme import CODE, ERROR, MUTED, PRIMARY, TEXT, WARNING
 if t.TYPE_CHECKING:
     from opentelemetry.sdk.trace import SpanProcessor
 
-    from ..capabilities.middleware.span_store import SavedSpan, SQLiteSpanExporter
+    from ...capabilities.middleware.span_store import SavedSpan, SQLiteSpanExporter
     from ..server import AgentServer
 
 

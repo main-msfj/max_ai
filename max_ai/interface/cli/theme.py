@@ -11,7 +11,7 @@ from pathlib import Path
 
 from rich.text import Text
 
-from ..config import setting
+from ...config import setting
 
 # -------- SURFACES -----------------------------------------------------------
 BACKGROUND = "#141414"

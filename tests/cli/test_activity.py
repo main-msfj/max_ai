@@ -8,9 +8,9 @@ from max_ai.agents import Agent
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.local import LocalSessionStore
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
-from max_ai.cli.app import MaxAIApp
-from max_ai.cli.blocks import NoteLine, QuestionForm
-from max_ai.cli.panel import PanelScreen
+from max_ai.interface.cli.app import MaxAIApp
+from max_ai.interface.cli.blocks import NoteLine, QuestionForm
+from max_ai.interface.cli.panel import PanelScreen
 from tests.cli.test_sessions import EchoLLM, make_agent, say
 
 

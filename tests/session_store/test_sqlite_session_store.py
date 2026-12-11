@@ -9,7 +9,7 @@ import pytest
 
 from max_ai.capabilities.session_store import SQLiteSessionStore
 from max_ai.types.run_context import RunContext
-from tests.session_store.test_local_session_store import conversation
+from tests.session_store.test_local_session_store import compacted, conversation, grown
 
 
 async def test_round_trip_keeps_the_whole_conversation(tmp_path):
@@ -22,18 +22,59 @@ async def test_round_trip_keeps_the_whole_conversation(tmp_path):
     await store.disconnect()
 
     loaded = await SQLiteSessionStore(path).load("alice", "s1")  # e.g. another process
-    assert loaded.model_dump() == ctx.model_dump()
+    # All but what is of one run only: its id and the window it measured.
+    assert loaded.model_dump(exclude={"run_id"}) == ctx.model_dump(exclude={"run_id"})
     assert loaded.plan.steps[0].status == "active"
     assert await SQLiteSessionStore(path).load("alice", "nope") is None
 
 
-async def test_saving_again_replaces_the_row(tmp_path):
-    store = SQLiteSessionStore(tmp_path / "sessions.db")
-    await store.save(conversation(first="primero"))
-    await store.save(conversation(first="segundo"))
-    (only,) = await store.list_sessions("alice")
-    assert only.title == "segundo" and only.updated_at.tzinfo is not None
-    assert (await store.load("alice", "s1")).messages[1].text() == "segundo"
+def rows(path) -> list[tuple[int, int]]:
+    """Each message row: its place and the id SQLite gave it when it was written."""
+    with sqlite3.connect(path) as db:
+        return db.execute("SELECT seq, rowid FROM messages ORDER BY seq").fetchall()
+
+
+async def test_saving_again_adds_only_the_new_messages(tmp_path):
+    path = tmp_path / "sessions.db"
+    store = SQLiteSessionStore(path)
+    ctx = conversation()
+    await store.save(ctx)
+    first = rows(path)
+    info = await store.save(grown(ctx))
+    # The three rows of the first save are the same rows, not written again.
+    assert rows(path)[:3] == first and [seq for seq, _ in rows(path)] == [0, 1, 2, 3, 4]
+    assert info.message_count == 5 and info.updated_at.tzinfo is not None
+    assert [m.text() for m in (await store.load("alice", "s1")).messages][-2:] == ["y ahora", "hecho"]
+    assert len(await store.list_sessions("alice")) == 1
+
+
+async def test_a_compaction_moves_the_window_and_the_old_messages_stay(tmp_path):
+    path = tmp_path / "sessions.db"
+    store = SQLiteSessionStore(path)
+    ctx = grown(conversation())
+    await store.save(ctx)
+    before = rows(path)
+    info = await store.save(compacted(ctx))
+    # 1. The model's window is the two kept, as the compaction left them.
+    loaded = await store.load("alice", "s1")
+    assert loaded.window_from == 3 and [m.text() for m in loaded.messages] == ["y ahora", "hecho (edited)"]
+    # 2. The rows before the window were not touched; the whole conversation is still there.
+    assert rows(path)[:3] == before[:3] and info.message_count == 5
+    whole = await store.history("alice", "s1")
+    assert [m.text() for m in whole][1:] == ["arma un scraper", "listo", "y ahora", "hecho (edited)"]
+    # 3. The next turn is added after them.
+    await store.save(grown(loaded))
+    assert [seq for seq, _ in rows(path)] == list(range(7))
+    assert len((await store.load("alice", "s1")).messages) == 4
+
+
+async def test_deleting_a_conversation_removes_its_messages(tmp_path):
+    path = tmp_path / "sessions.db"
+    store = SQLiteSessionStore(path)
+    await store.save(conversation())
+    await store.save(conversation(session="s2"))
+    assert await store.delete("alice", "s1") is True and await store.delete("alice", "s1") is False
+    assert len(rows(path)) == 3 and await store.history("alice", "s1") == []
 
 
 async def test_users_never_see_each_other(tmp_path):
@@ -48,7 +89,7 @@ async def test_users_never_see_each_other(tmp_path):
     with sqlite3.connect(path) as db:
         db.execute(
             "INSERT INTO sessions SELECT 'bob', 's2', title, updated_at, message_count, "
-            "compactions, context FROM sessions WHERE user_id = 'alice'"
+            "compactions, state FROM sessions WHERE user_id = 'alice'"
         )
     with pytest.raises(ValueError, match="does not belong"):
         await store.load("bob", "s2")

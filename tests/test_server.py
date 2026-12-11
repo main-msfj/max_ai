@@ -23,7 +23,7 @@ from max_ai.capabilities.tools.bash import BashTool
 from max_ai.config import setting
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.core.model.session import SessionInfo
-from max_ai.server import AgentServer, Talk
+from max_ai.interface.server import AgentServer, Talk
 from max_ai.types.run_context import RunContext
 from tests.middleware.fakes import FakeClient, say
 
@@ -407,6 +407,62 @@ async def test_stopping_while_calls_wait_closes_them_and_the_conversation_goes_o
     done = told[-1]
     assert done["text"] == "fine" and done["model_calls"] == 1
     assert done["compactions"] == 0 and done["by_harness"] is False
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_turn_is_saved_once_and_a_full_conversation_takes_no_more(tmp_path, monkeypatch):
+    replies = (bash("echo one"), bash("echo two"), say("done"), say("again"))
+    served, store, told, ear = await hosted(tmp_path, *replies)
+    saves: list[int] = []
+    store.during = None
+    kept = store.save
+
+    async def counted(ctx: RunContext) -> SessionInfo:
+        saves.append(len(ctx.messages))
+        return await kept(ctx)
+
+    monkeypatch.setattr(store, "save", counted)
+    talk = await served.open("s1")
+    # 1. Two rounds of tools and an answer: one save, when the turn ended.
+    served.send(talk, "go")
+    await turn(talk)
+    assert len(saves) == 1 and told[-1]["compactions_left"] == setting.harness_session_compactions
+    # 2. The whole conversation is given as it is saved.
+    assert [m.role for m in await served.history(talk)] == [m.role for m in talk.ctx.messages]
+    # 3. At its maximum length no new message is taken, and nothing runs.
+    talk.ctx.compaction.compactions = setting.harness_session_compactions
+    with pytest.raises(ValueError, match="maximum length"):
+        served.send(talk, "more")
+    assert not talk.busy and len(saves) == 1
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_stop_during_the_last_save_still_tells_how_the_turn_ended(tmp_path):
+    served, store, told, ear = await hosted(tmp_path, say("hello"))
+    talk = await served.open("s1")
+    # The user stops while the turn is being saved: it ends by itself and says so.
+    stops: list[asyncio.Future[None]] = []
+    store.during = lambda: stops.append(asyncio.ensure_future(served.stop(talk)))
+    served.send(talk, "hi")
+    await turn(talk)
+    await asyncio.sleep(0)
+    assert told[-1]["event_type"] == "done" and not talk.busy
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_turn_that_ends_after_the_host_left_starts_no_watch(tmp_path):
+    served, _store, _told, ear = await hosted(tmp_path, say("hello"))
+    talk = await served.open("s1")
+    talk.ctx.mcp_tasks["t1"] = {}
+    served.send(talk, "hi")
+    served.leave(talk)
+    await turn(talk)
+    assert talk.watch is None
+    # Opened again, it is watched again.
+    assert (await served.open("s1")).watch is not None
     ear.cancel()
     await served.close()
 

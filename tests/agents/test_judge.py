@@ -11,10 +11,10 @@ import pytest
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.filesystem import WriteFileTool
-from max_ai.cli.app import MaxAIApp
 from max_ai.core.harness.hook import HarnessToolHook
 from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
 from max_ai.core.messages import HARNESS_SOURCE, UserMessage
+from max_ai.interface.cli.app import MaxAIApp
 from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord

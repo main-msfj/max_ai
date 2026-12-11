@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
-from max_ai.cli import app as cli
-from max_ai.cli.app import MaxAIApp, run_cli
-from max_ai.server import AgentServer
+from max_ai.interface.cli import app as cli
+from max_ai.interface.cli.app import MaxAIApp, run_cli
+from max_ai.interface.server import AgentServer
 from tests.cli.test_sessions import Agent, EchoLLM, LocalSandbox, make_agent
 
 

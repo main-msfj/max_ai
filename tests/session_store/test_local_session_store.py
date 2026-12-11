@@ -22,6 +22,19 @@ def conversation(user: str = "alice", session: str = "s1", first: str = "arma un
     ctx.plan = AgentPlan(rationale="r", steps=[{"id": 1, "description": "paso", "status": "active"}])
     return ctx
 
+def grown(ctx: RunContext) -> RunContext:
+    """``ctx`` after one more turn."""
+    ctx.messages += [UserMessage(source="alice", content="y ahora"), AssistantMessage(source="agent", content="hecho")]
+    return ctx
+
+
+def compacted(ctx: RunContext) -> RunContext:
+    """``ctx`` after a compaction that kept its last two messages, one of them edited."""
+    kept = ctx.messages[-2:]
+    ctx.window_from += len(ctx.messages) - 2
+    ctx.messages = [kept[0], kept[1].model_copy(update={"content": "hecho (edited)"})]
+    return ctx
+
 
 async def test_round_trip_keeps_the_whole_conversation(tmp_path):
     store = LocalSessionStore(tmp_path)

@@ -9,16 +9,16 @@ from textual.widgets import Static, TextArea
 from max_ai.agents import Agent
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.ask_user import AskUserTool
-from max_ai.cli.app import HelpScreen, MaxAIApp, read_inside
-from max_ai.cli.panel import PanelScreen
-from max_ai.cli.widgets import InfoPanel
 from max_ai.core.event_type import (
     ModelResponseEvent,
     ModelRetryEvent,
 )
 from max_ai.core.harness import messages as harness
 from max_ai.core.messages import AssistantMessage, ToolCall, UserMessage
-from max_ai.server import Talk
+from max_ai.interface.cli.app import HelpScreen, MaxAIApp, read_inside
+from max_ai.interface.cli.panel import PanelScreen
+from max_ai.interface.cli.widgets import InfoPanel
+from max_ai.interface.server import Talk
 from max_ai.types.completions import Usage
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
@@ -71,7 +71,8 @@ async def test_enter_during_a_model_turn_sends_to_the_inbox(tmp_path):
 async def test_a_command_during_a_turn_opens_its_window_and_the_turn_stays_busy(tmp_path):
     app = make_app(tmp_path)
     async with app.run_test() as pilot:
-        app._busy, app.talk.job = True, asyncio.get_running_loop().create_future()
+        app._busy = app._in_turn = True
+        app.talk.job = asyncio.get_running_loop().create_future()
         prompt = app.query_one(TextArea)
         # 1. A window opens over the turn; closed, the turn is still the one running.
         prompt.text = "/tools"
@@ -81,6 +82,15 @@ async def test_a_command_during_a_turn_opens_its_window_and_the_turn_stays_busy(
         await pilot.press("escape")
         await pilot.pause(0.3)
         assert not isinstance(app.screen, PanelScreen) and app._busy and app._free.is_set()
+        # A turn that ended while the window was open leaves the prompt free.
+        prompt.text = "/tools"
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        app._in_turn = False
+        await pilot.press("escape")
+        await pilot.pause(0.3)
+        assert not app._busy
+        app._busy = app._in_turn = True
         # 2. What would start another turn or leave the conversation waits for its end.
         session = app.context.session_id
         for command in ("/new", "/resume", "!ls"):
@@ -169,7 +179,7 @@ async def test_question_button_and_token_events(tmp_path):
 
 
 def test_tool_summaries_stay_on_one_short_line():
-    from max_ai.cli.blocks import tool_summary
+    from max_ai.interface.cli.blocks import tool_summary
 
     script = "cat > plan.py << 'EOF'\n" + "x = 1\n" * 200 + "EOF"
     assert tool_summary("bash", {"command": script}) == "cat > plan.py << 'EOF' … (+201 lines)"
@@ -178,7 +188,7 @@ def test_tool_summaries_stay_on_one_short_line():
 
 
 def _notes(app):
-    from max_ai.cli.blocks import NoteLine
+    from max_ai.interface.cli.blocks import NoteLine
     return [str(note.render()) for note in app.query(NoteLine)]
 
 
@@ -412,7 +422,7 @@ async def test_a_number_key_picks_the_option(tmp_path):
 async def test_other_is_typed_inside_the_question_box(tmp_path):
     from textual.widgets import Input
 
-    from max_ai.cli.blocks import QuestionForm
+    from max_ai.interface.cli.blocks import QuestionForm
 
     app = make_app(tmp_path)
     (record,), response = _question_response(("Format?", ["CSV", "JSON"]))
@@ -455,7 +465,7 @@ async def _press(pilot, *keys):
 
 @pytest.mark.asyncio
 async def test_multi_select_toggles_and_confirms_on_submit(tmp_path):
-    from max_ai.cli.blocks import OptionRow, QuestionForm
+    from max_ai.interface.cli.blocks import OptionRow, QuestionForm
 
     app = make_app(tmp_path)
     record, response = _multi_select_response()
@@ -589,8 +599,8 @@ async def test_status_shows_a_model_retry_until_the_answer_comes(tmp_path):
 
 @pytest.mark.asyncio
 async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tmp_path):
-    from max_ai.cli.blocks import NoteLine
     from max_ai.core.event_type import LoopNoticeEvent
+    from max_ai.interface.cli.blocks import NoteLine
 
     (tmp_path / "work").mkdir()
     app = make_app(tmp_path)
@@ -616,8 +626,8 @@ async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tm
         assert app._form is None and not app._busy
         assert (await box.tasks(app.context.session_id, lines=0))[0].state.value == "running"
         # A command the model leaves running: its block says so and one line gives its number.
-        from max_ai.cli.blocks import ToolBlock
         from max_ai.core.event_type import ToolCallEvent, ToolCallResponseEvent
+        from max_ai.interface.cli.blocks import ToolBlock
         from max_ai.types.tool_call import ToolResult
 
         call = {"command": "sleep 30", "description": "Wait", "background": True}
@@ -645,8 +655,8 @@ async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tm
 @pytest.mark.asyncio
 async def test_ctrl_g_sends_the_command_that_is_waited_for_to_the_background(tmp_path, monkeypatch):
     from max_ai.capabilities.tools.bash import BashTool
-    from max_ai.cli.blocks import NoteLine, ToolBlock
     from max_ai.core.event_type import ToolCallEvent, ToolCallResponseEvent
+    from max_ai.interface.cli.blocks import NoteLine, ToolBlock
     from max_ai.types.tool_call import ToolResult
 
     app = make_app(tmp_path)

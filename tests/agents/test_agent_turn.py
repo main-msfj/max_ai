@@ -12,7 +12,7 @@ from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.skills.local import LocalSkills
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.core.event_type import FatalErrorEvent
-from max_ai.core.messages import AssistantMessage, ToolCall, UserMessage
+from max_ai.core.messages import AssistantMessage, ToolCall, ToolMessage, UserMessage
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
 from tests.middleware.fakes import FakeClient, say
@@ -218,7 +218,10 @@ async def test_a_command_the_turn_waits_for_can_be_sent_to_the_background(tmp_pa
     # The turn went on, and the command is a task the model knows about.
     assert state.message is not None and state.message.text() == "it goes on"
     assert ctx.tasks == {"1": command}
-    assert ctx.tool_state.records["c1"].result.result == BashTool.SENT.format(id="1")
+    # A closed call leaves the records when the turn ends: its answer is in the messages.
+    assert ctx.tool_state.records == {}
+    answer = next(m for m in ctx.messages if isinstance(m, ToolMessage) and m.tool_call_id == "c1")
+    assert BashTool.SENT.format(id="1") in answer.text()
     box = await agent._sandbox(ctx)
     assert (await box.tasks("s1"))[0].state == "running"
     await agent.close()

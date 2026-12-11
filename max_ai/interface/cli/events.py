@@ -5,7 +5,7 @@ from datetime import datetime
 
 from rich.text import Text
 
-from ..core.event_type import CoreEvent
+from ...core.event_type import CoreEvent
 
 
 def _duration_ms(result: dict[str, t.Any]) -> int | None:

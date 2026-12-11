@@ -48,13 +48,12 @@ class SummaryCompaction(CoreCompaction[SummaryCompactionConfig]):
         client: AnyClient | None = None,
         instructions: str = "",
         threshold: float = 0.8,
-        keep: float = 0.1,
-        max_result_chars: int = 2000,
+        keep: float = 0.15,
         keep_groups: int = 2,
         counter: TokenCounter | None = None,
         max_share: float = 0.10,
     ) -> None:
-        super().__init__(threshold, keep, max_result_chars, keep_groups, counter)
+        super().__init__(threshold, keep, keep_groups, counter)
         self.client = client  # the model that summarizes; None = the agent's
         self.instructions = instructions  # what to care about, added to the task
         self.max_share = max_share  # part of the agent's window the summary may take
@@ -100,7 +99,7 @@ class SummaryCompaction(CoreCompaction[SummaryCompactionConfig]):
 
     def _to_config(self) -> SummaryCompactionConfig:
         return SummaryCompactionConfig(
-            threshold=self.threshold, keep=self.keep, max_result_chars=self.max_result_chars,
+            threshold=self.threshold, keep=self.keep,
             keep_groups=self.keep_groups, instructions=self.instructions,
             max_share=self.max_share,
             client=self.client.serialize() if self.client is not None else None,
@@ -113,5 +112,5 @@ class SummaryCompaction(CoreCompaction[SummaryCompactionConfig]):
             client = t.cast("AnyClient", ComponentBase.deserialize(config.client))
         return cls(
             client, config.instructions, config.threshold, config.keep,
-            config.max_result_chars, config.keep_groups, max_share=config.max_share,
+            config.keep_groups, max_share=config.max_share,
         )

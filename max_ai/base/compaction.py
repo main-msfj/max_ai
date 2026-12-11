@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from pydantic import BaseModel, Field
 
 from ..core.compaction.groups import group_atomic_messages, split_recent_messages
-from ..core.messages import CoreMessage, Message, ToolMessage
+from ..core.messages import CoreMessage, Message
 from ..core.model.compaction import MessageGroup
 from ..core.tokenizer import TokenCounter, default_counter
 from ..errors.middleware import StopRun
@@ -46,38 +46,34 @@ class CompactionResult(BaseModel):
 
 class WindowCompactionConfig(BaseModel):
     threshold: float = Field(default=0.8, gt=0, le=1)  # part of the room the messages may fill
-    keep: float = Field(default=0.1, gt=0, lt=1)  # part of it the newest messages keep after
-    max_result_chars: int = Field(default=2000, ge=100)  # an old tool result longer than this is cut
+    keep: float = Field(default=0.15, gt=0, lt=1)  # part of the window the newest messages keep after
     keep_groups: int = Field(default=2, gt=0)  # last exchanges never touched
 
 
 class CoreCompaction(ComponentBase[ConfigT], ABC):
     """Implement once per way of keeping what leaves: nothing, a summary.
 
-    ``compact`` does only what is needed, in order: cut the old tool results
-    that are long, then take the old messages out and ask ``reduce`` what
-    is kept of them. Messages in, messages and a summary out: it writes no
-    message of its own, and where the summary is shown is the caller's choice.
+    ``compact`` takes the old messages out and asks ``reduce`` what is kept
+    of them; no message that stays is changed. Messages in, messages and a
+    summary out: it writes no message of its own, and where the summary is
+    shown is the caller's choice.
     """
 
     component_type = "compaction"
 
-    CUT: t.ClassVar[str] = "[result cut to make room: the whole result had {total} characters]"
-
     def __init__(
         self,
         threshold: float = 0.8,
-        keep: float = 0.1,
-        max_result_chars: int = 2000,
+        keep: float = 0.15,
         keep_groups: int = 2,
         counter: TokenCounter | None = None,
     ) -> None:
         # The room is the window without the answer, the system prompt and
         # the tools. The messages may fill ``threshold`` of it (the rest is
-        # margin); after a compaction the newest that fit in ``keep`` stay.
+        # margin); after a compaction the newest that fit in ``keep`` of the
+        # window stay.
         self.threshold = threshold
         self.keep = keep
-        self.max_result_chars = max_result_chars  # an old tool result longer than this is cut
         self.keep_groups = keep_groups  # last exchanges never touched
         self.counter = counter or default_counter()
 
@@ -136,26 +132,19 @@ class CoreCompaction(ComponentBase[ConfigT], ABC):
         if not force and before <= limit:
             return result
 
-        # 1. Old tool results that are long are cut; that may be enough.
-        groups = self.groups(self.cut(messages))
-        cut = self.flat(groups)
-        result.changed = cut != messages
-        if not force and self.counter.count_messages(cut) <= limit:
-            return self.done(result, cut)
-
-        # 2. The old messages leave, whole exchanges only; the recent ones stay.
-        #    By force, at most half of what there is stays: the window was wrong.
-        budget = int(self.keep * limit)
+        # 1. The old messages leave, whole exchanges only; the newest that fit in
+        #    ``keep`` of the window stay. By force, at most half of what there is.
+        budget = int(self.keep * context.window)
         if force:
             budget = min(budget, before // 2)
         left, stay = split_recent_messages(
-            groups, max_tokens=budget, min_keep_groups=self.keep_groups
+            self.groups(messages), max_tokens=budget, min_keep_groups=self.keep_groups
         )
         old, recent = t.cast("list[Message]", left), t.cast("list[Message]", stay)
         if not old:
-            return self.done(result, recent)
+            return result
 
-        # 3. What is kept of them, while whoever asked looks at them too;
+        # 2. What is kept of them, while whoever asked looks at them too;
         #    a failure in either never stops the agent.
         reduced, looked = await asyncio.gather(
             self.reduce(old, client, summary, ctx, middleware),
@@ -189,29 +178,6 @@ class CoreCompaction(ComponentBase[ConfigT], ABC):
         """``messages`` in whole exchanges: a tool call is never apart from its answers."""
         return group_atomic_messages(t.cast("list[CoreMessage]", messages), self.counter)
 
-    @staticmethod
-    def flat(groups: list[MessageGroup]) -> list[Message]:
-        return t.cast("list[Message]", [m for group in groups for m in group.messages])
-
-    def cut(self, messages: list[Message]) -> list[Message]:
-        """``messages`` with the long tool results cut, except in the last
-        exchanges. A cut result fits in the limit, so it is never cut again."""
-        groups = self.groups(messages)
-        fresh = {id(m) for group in groups[-self.keep_groups :] for m in group.messages}
-        limit = self.max_result_chars
-        done: list[Message] = []
-        for message in messages:
-            content = message.content
-            long = isinstance(message, ToolMessage) and isinstance(content, str) and len(content) > limit
-            if long and id(message) not in fresh:
-                assert isinstance(content, str)
-                # The note takes its place inside the limit, not after it.
-                note = self.CUT.format(total=len(content))
-                head = max(0, limit - len(note) - 1)
-                message = message.model_copy(update={"content": f"{content[:head]}\n{note}"})
-            done.append(message)
-        return done
-
 
 class WindowCompaction(CoreCompaction[WindowCompactionConfig]):
     """Keeps the recent messages and drops the old ones. No model call: it
@@ -232,10 +198,9 @@ class WindowCompaction(CoreCompaction[WindowCompactionConfig]):
 
     def _to_config(self) -> WindowCompactionConfig:
         return WindowCompactionConfig(
-            threshold=self.threshold, keep=self.keep, max_result_chars=self.max_result_chars,
-            keep_groups=self.keep_groups,
+            threshold=self.threshold, keep=self.keep, keep_groups=self.keep_groups,
         )
 
     @classmethod
     def _from_config(cls, config: WindowCompactionConfig) -> t.Self:
-        return cls(config.threshold, config.keep, config.max_result_chars, config.keep_groups)
+        return cls(config.threshold, config.keep, config.keep_groups)

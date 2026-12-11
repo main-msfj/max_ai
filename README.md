@@ -18,7 +18,7 @@ pip install "maxai[cli,embeddings,tracing,mongodb,e2b]"
 
 | Extra | Adds | For |
 |---|---|---|
-| `cli` | textual | the terminal UI (`max_ai.cli.run_cli`) |
+| `cli` | textual | the terminal UI (`max_ai.interface.cli.run_cli`) |
 | `embeddings` | fastembed | local embeddings (`FastEmbedEmbedding`) |
 | `tracing` | OpenTelemetry SDK + OTLP exporter | sending traces to Langfuse or any OTLP backend |
 | `mongodb` | pymongo | `MongoDBSessionStore`, MongoDB quota store and knowledge |
@@ -681,17 +681,17 @@ them through MCP. Classes outside `max_ai` load only after
 ### CLI
 
 ```python
-from max_ai.cli import run_cli      # maxai[cli]
+from max_ai.interface.cli import run_cli      # maxai[cli]
 
 await run_cli(agent, store=LocalSessionStore("./sessions"), user_id="ana")
 ```
 
-It closes the agent when it ends. See [max_ai/cli/README.md](max_ai/cli/README.md).
+It closes the agent when it ends. See [max_ai/interface/cli/README.md](max_ai/interface/cli/README.md).
 
 ### Server (to try an agent)
 
 ```python
-from max_ai.server import serve
+from max_ai.interface.server import serve
 
 serve(agent)      # http://127.0.0.1:8000, this machine only
 ```
@@ -715,9 +715,13 @@ no route that changes permissions or settings. It answers only as `127.0.0.1` or
 | `POST /sessions/{id}/tasks/stop` `{"type", "id"}` | stop one background task |
 | `POST /sessions/{id}/background` | stop waiting for the command the turn runs |
 
-It saves the conversation after each batch of tools and each turn, and watches the
-background tasks: one that ends starts its own turn. Without a `store` it keeps
-them in `~/.max_ai/sessions/<agent name>.db`.
+It saves the conversation when each turn ends (a turn cut in the middle is lost),
+and watches the background tasks: one that ends starts its own turn. Without a
+`store` it keeps them in `~/.max_ai/sessions/<agent name>.db`. With SQLite or
+MongoDB each message is a row that is only added: a compaction moves the model's
+window and the old messages stay, so the whole conversation can still be read
+(`AgentServer.history`). After `HARNESS_SESSION_COMPACTIONS` compactions (5) a
+conversation is at its maximum length and takes no new message.
 
 Each route is a thin cover over a method of `AgentServer` (`open`, `send`, `listen`,
 `approve`, `answer`, `stop`, `tasks`...), so a host in the same process calls those

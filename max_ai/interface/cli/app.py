@@ -32,16 +32,16 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, OptionList, Static, TextArea, Tree
 
-from ..agents.agent import Agent
-from ..background import BackgroundTask, BackgroundType, BackgroundWatcher
-from ..base.sandbox import SandboxCore, TaskStatus
-from ..base.session_store import CoreSessionStore
-from ..base.tools import CoreTool
-from ..capabilities.sandbox.local import LocalSandbox
-from ..capabilities.tools.ask_user import AskUserTool
-from ..capabilities.tools.todos import WriteTodosTool
-from ..config import setting
-from ..core.event_type import (
+from ...agents.agent import Agent
+from ...background import BackgroundTask, BackgroundType, BackgroundWatcher
+from ...base.sandbox import SandboxCore, TaskStatus
+from ...base.session_store import CoreSessionStore
+from ...base.tools import CoreTool
+from ...capabilities.sandbox.local import LocalSandbox
+from ...capabilities.tools.ask_user import AskUserTool
+from ...capabilities.tools.todos import WriteTodosTool
+from ...config import setting
+from ...core.event_type import (
     CompactionEvent,
     CoreEvent,
     LoopNoticeEvent,
@@ -56,18 +56,18 @@ from ..core.event_type import (
     ToolCallEvent,
     ToolCallResponseEvent,
 )
-from ..core.harness.hook import HarnessLoopHook
-from ..core.harness.permission import Action, Permissions, UserPermissions
-from ..core.ids import short_id
-from ..core.messages import HARNESS_SOURCE, AssistantMessage
-from ..core.model.session import SessionInfo
-from ..core.tokenizer import default_counter
-from ..errors.harness import UserPermissionsError
+from ...core.harness.hook import HarnessLoopHook
+from ...core.harness.permission import Action, Permissions, UserPermissions
+from ...core.ids import short_id
+from ...core.messages import HARNESS_SOURCE, AssistantMessage, Message
+from ...core.model.session import SessionInfo
+from ...core.tokenizer import default_counter
+from ...errors.harness import UserPermissionsError
+from ...types.permission import PermissionMode
+from ...types.run_context import RunContext
+from ...types.todos import Todo
+from ...types.tool_call import ToolCallRecord, ToolResult
 from ..server import AgentServer, Sent, Talk
-from ..types.permission import PermissionMode
-from ..types.run_context import RunContext
-from ..types.todos import Todo
-from ..types.tool_call import ToolCallRecord, ToolResult
 from .activity import Activity
 from .blocks import (
     BASH,
@@ -115,7 +115,7 @@ from .theme import (
 from .widgets import CommandMenu, InfoPanel, PromptEditor, WorkspaceTree
 
 if t.TYPE_CHECKING:
-    from ..capabilities.middleware.span_store import SavedSpan
+    from ...capabilities.middleware.span_store import SavedSpan
 
 COMMANDS = {
     "/help": "show commands and shortcuts",
@@ -292,7 +292,8 @@ class MaxAIApp(App[None]):
         self.agent = agent
         self.show_thinking = show_thinking
         self.verbose = False
-        self.user_id = user_id or "user"
+        # A server given brings its user: the CLI never shows one and runs another.
+        self.user_id = server.user_id if server is not None else (user_id or "user")
         # The server runs the agent, saves the conversations and watches the background
         # tasks; the CLI shows what it tells and asks the user. Without one given
         # (a test, a host of its own), the CLI makes it.
@@ -746,11 +747,11 @@ class MaxAIApp(App[None]):
         before = self._rules()
         # 1. The editor; esc leaves them as they were.
         self._hold()  # a turn that starts now would be drawn under the editor
-        was_busy, self._busy = self._busy, True
+        self._busy = True
         try:
             after = await self.push_screen_wait(SettingsScreen(before, self.agent.policy.policy))
         finally:
-            self._busy = was_busy  # a turn may run below
+            self._busy = self._in_turn  # a turn may run below; one that ended meanwhile is over
             self._free.set()
             self._refresh_status()
         if after is None:
@@ -770,7 +771,6 @@ class MaxAIApp(App[None]):
         """One list to pick from; what was picked, or nothing when esc left it."""
         self._hold()  # a turn that starts now would close the list
         self._info().hide()  # a panel left open would take the first esc
-        was_busy = self._busy
         self._busy, self._interrupting = True, False
         try:
             answers = (await self._ask_form([question])).get(question.record_id, {})
@@ -780,7 +780,8 @@ class MaxAIApp(App[None]):
                 raise
             return ""
         finally:
-            self._busy, self._interrupting = was_busy, False  # a turn may run below
+            # A turn may run below; one that ended meanwhile is over.
+            self._busy, self._interrupting = self._in_turn, False
             self._free.set()
             self._refresh_status()
         return str(answers.get(question.text) or "").strip()
@@ -1035,8 +1036,14 @@ class MaxAIApp(App[None]):
 
     def on_unmount(self) -> None:
         self._stop_hearing()
-        # A server of the CLI's own: its spans are closed with it.
-        if self.own_server and self._activity is not None:
+        if not self.own_server:
+            return
+        # A server of the CLI's own ends with it: no turn or watch goes on, and its spans are closed.
+        for talk in self.server.talks.values():
+            for running in (talk.watch, talk.job):
+                if running is not None:
+                    running.cancel()
+        if self._activity is not None:
             self._activity.close()
 
     # -------- WHAT THE SERVER TELLS ---------------------------------------------------
@@ -1049,6 +1056,12 @@ class MaxAIApp(App[None]):
         ear, self._ear = self._ear, None
         if ear is not None:
             ear.cancel()
+
+    async def _hear_held(self) -> None:
+        """Listen to the conversation now, and draw what it tells once the caller frees it."""
+        self._hold()
+        self._hear()
+        await asyncio.sleep(0)  # the listener takes its place before anything else runs
 
     def _hold(self) -> None:
         """A window or a list opens: what the server tells is drawn once it closes."""
@@ -1138,9 +1151,14 @@ class MaxAIApp(App[None]):
         self._refresh_status()
 
     def _start_turn(self, task: str) -> None:
+        # The server takes no message in a conversation at its maximum length.
+        try:
+            self.server.send(self.talk, task)
+        except ValueError as error:
+            self.call_later(self._write_system, str(error), WARNING)
+            return
         self._begin_busy()
         self._in_turn = True
-        self.server.send(self.talk, task)
 
     async def on_prompt_editor_submitted(self, event: PromptEditor.Submitted) -> None:
         await self.action_submit_prompt()
@@ -1249,11 +1267,11 @@ class MaxAIApp(App[None]):
         """A window over the chat until it is closed: what was picked in it, if anything."""
         self._hold()  # a turn that starts now would be drawn under the window
         self._info().hide()  # a panel left open would take the first esc
-        was_busy, self._busy = self._busy, True
+        self._busy = True
         try:
             return await self.push_screen_wait(screen)
         finally:
-            self._busy = was_busy  # a turn may run below
+            self._busy = self._in_turn  # a turn may run below; one that ended meanwhile is over
             self._free.set()
             self._refresh_status()
 
@@ -1878,6 +1896,11 @@ class MaxAIApp(App[None]):
         closed = NoteLine(line)
         closed.styles.margin = (1, 0, 0, 0)
         await self._mount(closed, on_rail=False)
+        # 4. The conversation is near its maximum length, or at it.
+        if done["compactions"] and done["compactions_left"] == 1:
+            await self._write_system(self.NEAR_FULL, style=WARNING)
+        elif done["compactions"] and done["compactions_left"] == 0:
+            await self._write_system(AgentServer.FULL, style=WARNING)
         self._summary = (closed, line)
 
     # -------- APPROVALS AND QUESTIONS -------------------------------------------------
@@ -2028,7 +2051,8 @@ class MaxAIApp(App[None]):
         return f"Session {sid} · saved after every turn · resume it with /resume or --session {sid}"
 
     async def _is_saved(self, session_id: str) -> bool:
-        return any(info.session_id == session_id for info in await self.server.sessions())
+        """Asked of the store by its id: the list of sessions gives only the newest."""
+        return await self.store.load(self.user_id, session_id) is not None
 
     async def _open_session_on_start(self) -> None:
         """Open in the server the conversation of this start: the one asked
@@ -2042,46 +2066,86 @@ class MaxAIApp(App[None]):
             self._hear()
             return
         self.context = self.talk.ctx
-        if saved:
-            await self._replay(self.context)
-            await self._write_system(f"Resumed session {sid}.")
-            self._refresh_workspace()
-        elif sid is not None:
-            await self._write_system(f"No saved session {sid}: starting a new one with that id.")
-        # Calls that waited when it was left are asked now: the server tells them first.
-        self._hear()
+        # Heard from now and drawn after the replay: what a task that ends meanwhile
+        # starts is not lost. Calls that waited when it was left are told first.
+        await self._hear_held()
+        try:
+            if saved:
+                await self._replay(self.context)
+                await self._write_system(f"Resumed session {sid}.")
+                self._refresh_workspace()
+            elif sid is not None:
+                await self._write_system(f"No saved session {sid}: starting a new one with that id.")
+        finally:
+            self._free.set()
 
     async def _switch_to(self, session_id: str, note: str) -> None:
         """Show that conversation as the current one: clear and redraw it,
         say ``note``, and follow it. The one left is watched no more."""
+        # 1. A turn began meanwhile (a background task ended): it is not left half drawn.
+        if self.talk.busy:
+            await self._write_system(self.TURN_RUNS.format(command="that"))
+            return
+        # 2. The one asked for is opened first: if it cannot be, the current one stays.
+        try:
+            talk = await self.server.open(session_id)
+        except Exception as error:  # noqa: BLE001 — the store failed: nothing is switched
+            await self._write_system(f"Could not open session {session_id}: {error}", style=ERROR)
+            return
         self._stop_hearing()
         self.server.leave(self.talk)
-        # The panel follows the session's folder: a file of the last one, open or
-        # on its way, and its list to pick from go before anything is awaited.
+        # 3. The panel follows the session's folder: a file of the last one, open or
+        #    on its way, and its list to pick from go before anything is awaited.
         self._close_preview()
         self.query_one("#workspace-files", WorkspaceTree).clear()
-        self.talk = await self.server.open(session_id)
-        self.context = self.talk.ctx
-        await self._transcript().remove_children()
-        self._rail = self._summary = None
-        self._tools.clear()
-        self._todos = None
-        await self._replay(self.context)
-        self._refresh_usage()
-        self._refresh_workspace()
-        await self._write_system(note)
-        self._hear()
+        self.talk, self.context = talk, talk.ctx
+        # 4. Heard from now and drawn after the replay: nothing it tells meanwhile is lost.
+        await self._hear_held()
+        try:
+            await self._transcript().remove_children()
+            self._rail = self._summary = None
+            self._tools.clear()
+            self._todos = None
+            await self._replay(self.context)
+            self._refresh_usage()
+            self._refresh_workspace()
+            await self._write_system(note)
+        finally:
+            self._free.set()
+
+    NEAR_FULL: t.ClassVar[str] = (
+        "This conversation is near its maximum length: one more compaction ends it. "
+        "Start a new session soon (/new)."
+    )
+    REPLAY_TURNS: t.ClassVar[int] = 60  # turns of a saved conversation drawn again
+
+    @classmethod
+    def _last_turns(cls, messages: list[Message]) -> tuple[list[Message], int]:
+        """The last turns of ``messages`` and how many earlier ones are left
+        out. A turn begins at a message the user wrote."""
+        starts = [
+            n for n, message in enumerate(messages)
+            if message.role == "user" and message.source != HARNESS_SOURCE
+        ]
+        left_out = max(0, len(starts) - cls.REPLAY_TURNS)
+        return (messages[starts[left_out]:] if left_out else messages), left_out
 
     async def _replay(self, ctx: RunContext) -> None:
-        """Redraw a saved conversation from its messages (no model calls)."""
-        if ctx.summary is not None:
+        """Redraw a saved conversation from its messages (no model calls):
+        the whole of it as the server keeps it, not only the model's window."""
+        # 1. The last turns; the summary only when the store kept nothing before the window.
+        whole = await self.server.history(self.talk)
+        messages, left_out = self._last_turns(whole)
+        if left_out:
+            await self._write_system(f"{left_out} earlier turn{'s' if left_out != 1 else ''} not shown.")
+        elif ctx.summary is not None and len(whole) <= len(ctx.messages):
             block = PastSummaryBlock(ctx.summary.text())
             await self._mount(block)
             block.collapse()
-        # What the agent said after each message of the user is drawn on a rail.
+        # 2. What the agent said after each message of the user is drawn on a rail.
         self._in_turn = True
         try:
-            for message in ctx.messages:
+            for message in messages:
                 if message.source == HARNESS_SOURCE or message.role in ("system", "tool"):
                     continue
                 if message.role == "user":

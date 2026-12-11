@@ -15,7 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Static, TextArea
 from textual.widgets.text_area import TextAreaTheme
 
-from ..core.harness.permission import PermissionPolicy, Permissions
+from ...core.harness.permission import PermissionPolicy, Permissions
 from .theme import CODE, DIM, ELEMENT, ERROR, MUTED, PANEL, PRIMARY, TEXT
 
 Rules = dict[str, list[str]]

@@ -6,10 +6,10 @@ import asyncio
 
 from max_ai.background import BackgroundType, BackgroundWatcher
 from max_ai.base.sandbox import TaskStatus
-from max_ai.cli.app import MaxAIApp
-from max_ai.cli.blocks import AssistantBlock, NoteLine
-from max_ai.cli.widgets import InfoPanel
 from max_ai.config import setting
+from max_ai.interface.cli.app import MaxAIApp
+from max_ai.interface.cli.blocks import AssistantBlock, NoteLine
+from max_ai.interface.cli.widgets import InfoPanel
 from tests.cli.test_sessions import idle, make_agent, say
 
 

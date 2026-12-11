@@ -17,7 +17,7 @@ from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.skills import LocalSkills
 from max_ai.capabilities.tools.bash import BashTool
-from max_ai.cli import run_cli
+from max_ai.interface.cli import run_cli
 from max_ai.types.tools import ToolApprovalMode
 
 HERE = Path(__file__).parent

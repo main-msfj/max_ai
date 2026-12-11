@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 from textual.widgets import Static, TextArea
 
-from max_ai.cli import app as cli_app
-from max_ai.cli.app import MaxAIApp
-from max_ai.cli.blocks import NoteLine
-from max_ai.cli.settings import SettingsScreen
 from max_ai.core.harness.permission import AgentPolicy
+from max_ai.interface.cli import app as cli_app
+from max_ai.interface.cli.app import MaxAIApp
+from max_ai.interface.cli.blocks import NoteLine
+from max_ai.interface.cli.settings import SettingsScreen
 from tests.cli.test_sessions import make_agent
 
 

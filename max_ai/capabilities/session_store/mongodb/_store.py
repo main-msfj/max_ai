@@ -1,12 +1,14 @@
-"""Sessions in MongoDB: one document per ``(user_id, session_id)``."""
+"""Sessions in MongoDB: one document per conversation and one per message."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import typing as t
 
 from ....base.session_store import CoreSessionStore
+from ....core.messages import CoreMessage, Message
 from ....core.model.session import SessionInfo
 from ....types.run_context import RunContext
 from ._model import MongoDBSessionStoreConfig
@@ -18,12 +20,16 @@ _INFO_FIELDS = {"_id": 0, "user_id": 1, "session_id": 1, "title": 1,
 
 class MongoDBSessionStore(CoreSessionStore):
     """Any number of processes or serverless invocations can save and resume
-    the same user's sessions. Each document holds the listing fields plus the
-    whole ``RunContext`` as a JSON string (tool arguments and schemas may use
-    keys such as ``$ref`` that MongoDB won't store as field names). A
-    document is capped at 16MB by MongoDB; compaction keeps contexts far
-    below that. PyMongo is an optional dependency.
+    the same user's sessions. The messages are documents of their own
+    (collection ``<collection>_messages``) that are only added: a compaction
+    moves the window (``window_from``) and the old ones stay. The session's
+    document holds the listing fields and the rest of the ``RunContext``,
+    small and written whole. Both go as JSON strings (tool arguments and
+    schemas may use keys such as ``$ref`` that MongoDB won't store as field
+    names). PyMongo is an optional dependency.
     """
+
+    NOT_STATE: t.ClassVar[set[str]] = {"messages", "run_id", "context"}  # documents of their own, or of one run
 
     component_schema = MongoDBSessionStoreConfig
     component_provider_override = "max_ai.capabilities.session_store.mongodb.MongoDBSessionStore"
@@ -43,6 +49,7 @@ class MongoDBSessionStore(CoreSessionStore):
         self._mongo_lock = asyncio.Lock()
         self._mongo_client: t.Any = None
         self._collection: t.Any = None
+        self._messages: t.Any = None
 
     def _to_config(self) -> MongoDBSessionStoreConfig:
         return self.config.model_copy()
@@ -75,29 +82,68 @@ class MongoDBSessionStore(CoreSessionStore):
                 await collection.create_index(
                     [("user_id", 1), ("updated_at", -1)], name="session_recent",
                 )
+                messages = client[self.config.database][f"{self.config.collection}_messages"]
+                await messages.create_index(
+                    [("user_id", 1), ("session_id", 1), ("seq", 1)], unique=True, name="message_place",
+                )
             except BaseException:
                 await client.close()
                 raise
-            self._mongo_client, self._collection = client, collection
+            self._mongo_client, self._collection, self._messages = client, collection, messages
 
     async def disconnect(self) -> None:
         async with self._mongo_lock:
-            client, self._mongo_client, self._collection = self._mongo_client, None, None
+            client, self._mongo_client = self._mongo_client, None
+            self._collection = self._messages = None
             if client is not None:
                 await client.close()
 
     # -------- BACKEND HOOKS -----------------------------------------------------------
+    async def _read(self, key: dict[str, str], start: int, end: int) -> list[Message]:
+        """The messages of the conversation from ``start`` to before ``end``, in order."""
+        cursor = self._messages.find(
+            {**key, "seq": {"$gte": start, "$lt": end}}, {"_id": 0, "message": 1}
+        ).sort("seq", 1)
+        return [
+            t.cast("Message", CoreMessage.parse_msg(json.loads(doc["message"]))) async for doc in cursor
+        ]
+
     async def _load(self, user_id: str, session_id: str) -> RunContext | None:
-        doc = await self._collection.find_one(
-            {"user_id": user_id, "session_id": session_id}, {"_id": 0, "context": 1},
-        )
-        return None if doc is None else RunContext.model_validate_json(doc["context"])
+        key = {"user_id": user_id, "session_id": session_id}
+        # 1. The state.
+        doc = await self._collection.find_one(key, {"_id": 0, "state": 1, "message_count": 1})
+        if doc is None:
+            return None
+        ctx = RunContext.model_validate_json(doc["state"])
+        # 2. The messages of its window. One past the count is of a save that was cut.
+        ctx.messages = await self._read(key, ctx.window_from, doc["message_count"])
+        return ctx
+
+    async def _history(self, user_id: str, session_id: str) -> list[Message]:
+        key = {"user_id": user_id, "session_id": session_id}
+        doc = await self._collection.find_one(key, {"_id": 0, "message_count": 1})
+        return [] if doc is None else await self._read(key, 0, doc["message_count"])
 
     async def _save(self, ctx: RunContext, info: SessionInfo) -> None:
+        key = {"user_id": info.user_id, "session_id": info.session_id}
+        # 1. At the last save: where the window began, and how many messages there were.
+        was = await self._collection.find_one(key, {"_id": 0, "window_from": 1, "message_count": 1})
+        # 2. Only the new messages are added. A compaction moved the window: the few
+        #    it kept are written again (a provider's signed thinking left them).
+        first = ctx.window_from
+        if was is not None and was["window_from"] == ctx.window_from:
+            first = was["message_count"]
+        await self._messages.delete_many({**key, "seq": {"$gte": first}})
+        new = [
+            {**key, "seq": first + n, "message": message.model_dump_json()}
+            for n, message in enumerate(ctx.messages[first - ctx.window_from :])
+        ]
+        if new:
+            await self._messages.insert_many(new)
+        # 3. The state last, whole: a save cut before it leaves the conversation as it was.
+        state = ctx.model_dump_json(exclude=self.NOT_STATE)
         await self._collection.replace_one(
-            {"user_id": info.user_id, "session_id": info.session_id},
-            {**info.model_dump(), "context": ctx.model_dump_json()},
-            upsert=True,
+            key, {**info.model_dump(), "window_from": ctx.window_from, "state": state}, upsert=True,
         )
 
     async def _list(self, user_id: str) -> t.Iterable[SessionInfo]:
@@ -105,5 +151,7 @@ class MongoDBSessionStore(CoreSessionStore):
         return [SessionInfo.model_validate(doc) async for doc in cursor]
 
     async def _delete(self, user_id: str, session_id: str) -> bool:
-        result = await self._collection.delete_one({"user_id": user_id, "session_id": session_id})
+        key = {"user_id": user_id, "session_id": session_id}
+        await self._messages.delete_many(key)
+        result = await self._collection.delete_one(key)
         return result.deleted_count > 0

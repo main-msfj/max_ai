@@ -15,7 +15,7 @@ from textual.message import Message
 from textual.widgets import Input, Markdown, Static
 from textual.widgets._markdown import MarkdownFence, MarkdownStream
 
-from ..core.tool.display import (  # noqa: F401 — the CLI's app imports them from here
+from ...core.tool.display import (  # noqa: F401 — the CLI's app imports them from here
     BASH,
     _first_line,  # pyright: ignore[reportPrivateUsage]
     changes,
@@ -26,8 +26,8 @@ from ..core.tool.display import (  # noqa: F401 — the CLI's app imports them f
     tool_label,
     tool_summary,
 )
-from ..types.todos import Todo
-from ..types.tool_call import ToolResult
+from ...types.todos import Todo
+from ...types.tool_call import ToolResult
 from .theme import (
     BACKGROUND,
     BORDER,
@@ -418,9 +418,7 @@ class CompactionBlock(FoldBlock):
             return header
         event = self.event
         kept = _plural(event.kept_message_count, "message")
-        if event.pruned_only:
-            header.append("Compacted · old tool output trimmed, no message removed", style=f"bold {TEXT}")
-        elif event.summary:
+        if event.summary:
             header.append(f"Compacted · {kept} kept, the rest → summary", style=f"bold {TEXT}")
         else:
             header.append(f"Window slid · {kept} kept", style=f"bold {TEXT}")

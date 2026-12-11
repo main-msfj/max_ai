@@ -70,17 +70,14 @@ async def test_a_conversation_that_fits_is_left_alone():
     assert not result.changed and result.messages == messages
 
 
-async def test_cutting_the_old_long_results_can_be_enough():
-    messages = conversation(3, size=250)
-    window = SlidingWindowCompaction(max_result_chars=200)
-    result = await window.compact(messages, Model())
-    assert result.changed and result.removed == 0 and len(result.messages) == len(messages)
-    assert "[result cut to make room:" in result.messages[2].content
-    assert "result cut" not in result.messages[-2].content  # the last exchanges are not touched
-    assert result.tokens_after < result.tokens_before
-    # A cut result fits in the limit and says how long it was: cutting again changes nothing.
-    assert len(result.messages[2].content) == 200 and "had 1750 characters" in result.messages[2].content
-    assert window.cut(result.messages) == result.messages
+async def test_the_newest_messages_keep_a_share_of_the_window_and_none_is_changed():
+    messages = conversation(8)
+    small, large = SlidingWindowCompaction(keep=0.05), SlidingWindowCompaction(keep=0.4)
+    model = Model(window=12_000)
+    few, many = await small.compact(messages, model), await large.compact(messages, model)
+    assert 0 < len(few.messages) < len(many.messages) < len(messages)
+    # What stays is the end of the conversation, message by message the same.
+    assert many.messages == messages[-len(many.messages):]
 
 
 async def test_old_exchanges_leave_whole_and_no_message_is_written():

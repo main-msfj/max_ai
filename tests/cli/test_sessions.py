@@ -13,9 +13,9 @@ from max_ai.agents import Agent
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store import LocalSessionStore, SQLiteSessionStore
-from max_ai.cli.app import MaxAIApp
-from max_ai.cli.blocks import AssistantBlock, PastSummaryBlock, QuestionForm, UserBlock
 from max_ai.core.messages import AssistantMessage, UserMessage
+from max_ai.interface.cli.app import MaxAIApp
+from max_ai.interface.cli.blocks import AssistantBlock, PastSummaryBlock, QuestionForm, UserBlock
 from max_ai.types.completions import LLMChunk, Usage
 from max_ai.types.run_context import RunContext
 from max_ai.types.summary import Summary
@@ -181,3 +181,21 @@ async def test_without_a_store_the_conversation_is_kept_in_the_agents_own_file(t
             await say(app, pilot, "hola")
             saved = await app.server.sessions()
             assert [info.session_id for info in saved] == [app.context.session_id]
+
+
+def test_a_long_conversation_is_drawn_from_its_last_turns():
+    from max_ai.core.messages import HARNESS_SOURCE, AssistantMessage, UserMessage
+    from max_ai.interface.cli.app import MaxAIApp
+
+    turns = MaxAIApp.REPLAY_TURNS + 5
+    messages = []
+    for n in range(turns):
+        messages += [
+            UserMessage(source="u", content=f"ask {n}"),
+            UserMessage(source=HARNESS_SOURCE, content="a note of the harness is not a turn"),
+            AssistantMessage(source="a", content=f"answer {n}"),
+        ]
+    shown, left_out = MaxAIApp._last_turns(messages)
+    assert left_out == 5 and shown[0].text() == "ask 5" and len(shown) == MaxAIApp.REPLAY_TURNS * 3
+    # A short one is drawn whole.
+    assert MaxAIApp._last_turns(messages[:9]) == (messages[:9], 0)
