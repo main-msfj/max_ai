@@ -709,7 +709,7 @@ no route that changes permissions or settings. It answers only as `127.0.0.1` or
 | `GET /sessions/{id}/events` | what happens, as it happens (SSE): every event, then `waiting`, `done`, `stopped` or `failed` |
 | `POST /sessions/{id}/approve` `{"call_id", "approve"}` | approve or deny one call, this once |
 | `POST /sessions/{id}/answer` `{"call_id", "answers"}` | answer a question (`{"accept", "comment"}` for a plan) |
-| `POST /sessions/{id}/stop` | stop the turn that runs |
+| `POST /sessions/{id}/stop` | stop the turn that runs, or give up the calls that wait |
 | `GET /sessions/{id}/spans` | the turns, newest first, each with its spans (needs `TracingMiddleware`) |
 | `GET /sessions/{id}/tasks` | its background tasks and how each is now |
 | `POST /sessions/{id}/tasks/stop` `{"type", "id"}` | stop one background task |

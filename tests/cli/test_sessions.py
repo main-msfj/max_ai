@@ -174,13 +174,10 @@ async def test_a_compacted_session_shows_its_summary_on_resume(tmp_path):
             assert "summarized" in block._header().plain and "armar un scraper" in block.summary
 
 
-async def test_without_a_store_nothing_is_saved(tmp_path):
+async def test_without_a_store_the_conversation_is_kept_in_the_agents_own_file(tmp_path):
     async with make_agent(tmp_path) as agent:
         app = MaxAIApp(agent, user_id="marvin")
         async with app.run_test() as pilot:
             await say(app, pilot, "hola")
-            app.query_one("#prompt").text = "/resume"
-            await pilot.press("enter")
-            await pilot.pause(0.2)
-            notes = " ".join(str(n.render()) for n in app.query("NoteLine"))
-            assert "No session store configured" in notes
+            saved = await app.server.sessions()
+            assert [info.session_id for info in saved] == [app.context.session_id]

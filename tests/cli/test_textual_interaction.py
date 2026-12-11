@@ -7,7 +7,6 @@ import pytest
 from textual.widgets import Static, TextArea
 
 from max_ai.agents import Agent
-from max_ai.base.loop import LoopState
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.ask_user import AskUserTool
 from max_ai.cli.app import HelpScreen, MaxAIApp, read_inside
@@ -19,6 +18,7 @@ from max_ai.core.event_type import (
 )
 from max_ai.core.harness import messages as harness
 from max_ai.core.messages import AssistantMessage, ToolCall, UserMessage
+from max_ai.server import Talk
 from max_ai.types.completions import Usage
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
@@ -26,8 +26,11 @@ from tests.cli.test_sessions import EchoLLM
 
 
 async def _resolve(app, ctx):
-    """The calls of ``ctx`` wait for the user: the app asks them."""
+    """The calls of ``ctx`` wait for the user: the app asks them. Only the
+    asking is tried: the server starts no turn when the last one is answered."""
+    app.talk = Talk(ctx)
     app.context = ctx
+    app.server._go_on = lambda talk: None
     return await app._resolve_requests()
 
 
@@ -40,7 +43,7 @@ def make_app(tmp_path, tools=()):
 async def test_enter_submits_and_busy_draft_is_preserved(tmp_path):
     app = make_app(tmp_path)
     tasks = []
-    app._run_turn = tasks.append
+    app.server.send = lambda talk, text: tasks.append(text)
     async with app.run_test() as pilot:
         prompt = app.query_one(TextArea)
         prompt.text = "hello"
@@ -57,34 +60,35 @@ async def test_enter_submits_and_busy_draft_is_preserved(tmp_path):
 async def test_enter_during_a_model_turn_sends_to_the_inbox(tmp_path):
     app = make_app(tmp_path)
     async with app.run_test() as pilot:
-        app._busy, app._job = True, object()
+        app._busy, app.talk.job = True, asyncio.get_running_loop().create_future()
         prompt = app.query_one(TextArea)
         prompt.text = "also this"
         await pilot.press("enter")
         assert app.context.inbox == ["also this"] and prompt.text == ""
-        prompt.text = "/help"
-        await pilot.press("enter")
-        assert app.context.inbox == ["also this"] and prompt.text == "/help"
 
 
 @pytest.mark.asyncio
-async def test_messages_left_in_the_inbox_start_the_next_turn(tmp_path):
+async def test_a_command_during_a_turn_opens_its_window_and_the_turn_stays_busy(tmp_path):
     app = make_app(tmp_path)
-    tasks = []
-
-    async def run_once(task, begun=None):
-        tasks.append(task)
-        # The first run ends with messages still in the inbox; the second reads them.
-        if len(tasks) == 1:
-            app.context.inbox += ["one", "two"]
-        else:
-            app.context.inbox.clear()
-        return LoopState(finish_reason="stop")
-
-    app._run_once = run_once
-    async with app.run_test():
-        await app._run_turn("first").wait()
-    assert tasks == ["first", None]
+    async with app.run_test() as pilot:
+        app._busy, app.talk.job = True, asyncio.get_running_loop().create_future()
+        prompt = app.query_one(TextArea)
+        # 1. A window opens over the turn; closed, the turn is still the one running.
+        prompt.text = "/tools"
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        assert isinstance(app.screen, PanelScreen) and prompt.text == "" and not app._free.is_set()
+        await pilot.press("escape")
+        await pilot.pause(0.3)
+        assert not isinstance(app.screen, PanelScreen) and app._busy and app._free.is_set()
+        # 2. What would start another turn or leave the conversation waits for its end.
+        session = app.context.session_id
+        for command in ("/new", "/resume", "!ls"):
+            prompt.text = command
+            await pilot.press("enter")
+            await pilot.pause()
+        assert app.context.session_id == session and app.context.inbox == []
+        assert sum("A turn is running" in note for note in _notes(app)) == 3
 
 
 @pytest.mark.asyncio
@@ -374,7 +378,7 @@ async def test_a_session_switch_drops_a_preview_still_loading(tmp_path):
         app._read_file, app._replay = slow_read, slow_replay
         app._open_file("old.py")
         await pilot.pause(0.05)
-        switch = asyncio.create_task(app._switch_to(RunContext(session_id="other")))
+        switch = asyncio.create_task(app._switch_to("other", "Another conversation."))
         await pilot.pause(0.4)  # the read would be done; the redraw is not
         assert not app.query_one("#preview").display
         await switch
@@ -516,7 +520,7 @@ async def test_esc_keeps_what_the_turn_already_did(tmp_path):
 
     app.agent.run_stream_events = run_stream_events
     async with app.run_test() as pilot:
-        app._run_turn("hola")
+        app._start_turn("hola")
         await asyncio.wait_for(started.wait(), 2)
         await pilot.press("escape")
         while app._busy:

@@ -237,15 +237,17 @@ async def test_a_tool_is_its_title_alone_until_verbose_and_the_lines_of_a_turn_a
         await pilot.pause(0.1)
         assert "● stop_task · auto-approved" in lines() and not any("iteration" in line for line in lines())
         # Done counts the model calls, and in verbose says their limit.
-        from max_ai.base.loop import LoopState
-
-        await app._write_turn_summary(LoopState(iteration=2))
+        await app._write_turn_summary({
+            "event_type": "done", "finish_reason": "stop", "text": "", "usage": {},
+            "model_calls": 2, "compactions": 0, "by_harness": False,
+        })
         await pilot.pause(0.1)
         assert any("· 2 model calls of 50" in line for line in lines())
         # 4. A rule that is kept is said short: the rule itself is not shown.
         again = ToolCallRecord(id="c4", tool_name="bash", parameters=call)
         app.context.tool_state.add(again)
         kept: list[str] = []
+        app.server._go_on = lambda talk: None  # only the approval is tried: no turn goes on
         await app._apply_approval(again, 1, kept)
         await pilot.pause(0.1)
         assert "○ bash: always allowed · change it in /settings" in lines()
@@ -290,6 +292,7 @@ async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_whil
         # 3. A resumed conversation: approved before its block is drawn, the key is offered too.
         resumed = ToolCallRecord(id="c2", tool_name="bash", parameters=call)
         app.context.tool_state.add(resumed)
+        app.server._go_on = lambda talk: None  # only the approval is tried: no turn goes on
         await app._apply_approval(resumed, 0, [])
         await app._write_event(ToolCallEvent(source="t", tool_call_id="c2", tool_name="bash", parameters=call))
         await pilot.pause(0.1)
@@ -299,7 +302,7 @@ async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_whil
         await pilot.pause(0.1)
         assert sum("send to" in line for line in lines()) == 1
         # 5. Esc stops the turn: no line goes on offering a key that does nothing.
-        await app._close_interrupted()
+        await app._draw_interrupted()
         await pilot.pause(0.1)
         assert not any("send to" in line for line in lines())
         assert "○ bash: approved once" in lines() and app._approved == {} and app._own_lines == set()

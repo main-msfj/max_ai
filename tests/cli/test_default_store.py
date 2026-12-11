@@ -7,6 +7,7 @@ import os
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.cli import app as cli
 from max_ai.cli.app import MaxAIApp, run_cli
+from max_ai.server import AgentServer
 from tests.cli.test_sessions import Agent, EchoLLM, LocalSandbox, make_agent
 
 
@@ -28,6 +29,10 @@ async def test_without_a_store_the_conversations_go_to_a_file_of_the_agent(tmp_p
             assert isinstance(store, SQLiteSessionStore)
             assert store.path == tmp_path / "home" / "sessions" / f"{agent.name}.db"
             assert seen[0]._activity is not None
+            # The server runs the agent for the CLI: the spans shown are the ones it keeps.
+            served = seen[0].server
+            assert served is not None and served.store is store
+            assert seen[0]._activity.kept is served.kept
             # Only the user reads them, whatever the umask: the folder and the file.
             assert store.path.parent.stat().st_mode & 0o777 == 0o700
             assert store.path.stat().st_mode & 0o777 == 0o600
@@ -42,8 +47,8 @@ async def test_without_a_store_the_conversations_go_to_a_file_of_the_agent(tmp_p
 
 def test_the_name_of_the_file_has_only_plain_characters(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.setting, "max_ai_home", tmp_path)
-    assert MaxAIApp.sessions_file("my agent/../x").name == "my_agent_.._x.db"
-    assert MaxAIApp.sessions_file("../").name == "agent.db"
+    assert AgentServer.own_store("my agent/../x").path.name == "my_agent_.._x.db"
+    assert AgentServer.own_store("../").path.name == "agent.db"
 
 
 def test_cli_starts_the_interface_from_a_plain_script(tmp_path, monkeypatch):

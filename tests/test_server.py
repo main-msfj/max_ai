@@ -376,3 +376,63 @@ async def test_who_writes_on_hearing_done_leaves_one_turn_running(tmp_path):
     quick.cancel()
     ear.cancel()
     await served.close()
+
+
+async def test_stopping_while_calls_wait_closes_them_and_the_conversation_goes_on(tmp_path):
+    (tmp_path / "work").mkdir()
+    agent = Agent("a", "d", "i", FakeClient(bash("echo hi"), say("fine")), toolset=[BashTool()],
+                  sandbox=LocalSandbox(str(tmp_path / "work")))
+    served = AgentServer(agent, SQLiteSessionStore(tmp_path / "s.db"))
+    talk = await served.open("s1")
+    told: list[t.Any] = []
+
+    async def listen() -> None:
+        async for said in served.listen(talk):
+            told.append(said)
+
+    ear = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    served.send(talk, "run it")
+    await turn(talk)
+    assert told[-1]["event_type"] == "waiting"
+    # No turn runs: the call that waits is given up, told and saved.
+    await served.stop(talk)
+    await asyncio.sleep(0)
+    assert told[-1] == {"event_type": "stopped"} and served.waiting(talk.ctx) == []
+    saved = await served.store.load("user", "s1")
+    assert saved is not None and "interrupted" in saved.messages[-1].text().lower()
+    # The next message is answered as any other.
+    served.send(talk, "never mind")
+    await turn(talk)
+    done = told[-1]
+    assert done["text"] == "fine" and done["model_calls"] == 1
+    assert done["compactions"] == 0 and done["by_harness"] is False
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_saved_conversation_that_expects_tasks_is_watched_when_opened(tmp_path):
+    served, store, _told, ear = await hosted(tmp_path)
+    ctx = RunContext(user_id=served.user_id, session_id="s3")
+    ctx.mcp_tasks["t1"] = {}
+    await store.save(ctx)
+    talk = await served.open("s3")
+    assert talk.watch is not None
+    # Opened again: the same watch, not a second one.
+    watch = talk.watch
+    assert (await served.open("s3")).watch is watch
+    served.leave(talk)
+    ear.cancel()
+    await served.close()
+
+
+async def test_a_conversation_the_host_left_is_watched_no_more(tmp_path):
+    served, _store, _told, ear = await hosted(tmp_path)
+    talk = await served.open("s1")
+    talk.watch = asyncio.create_task(asyncio.sleep(60))
+    watch = talk.watch
+    served.leave(talk)
+    await asyncio.sleep(0)
+    assert watch.cancelled() and talk.watch is None and "s1" not in served.talks
+    ear.cancel()
+    await served.close()

@@ -146,7 +146,11 @@ class AgentServer:
             ctx = await self.store.load(self.user_id, session_id)
             # Two requests may load at once: the first to finish is the one kept.
             self.talks.setdefault(session_id, Talk(ctx or RunContext(user_id=self.user_id, session_id=session_id)))
-        return self.talks[session_id]
+        talk = self.talks[session_id]
+        # Opened while background tasks run: watched from now, not from the next turn.
+        if BackgroundWatcher.expected(talk.ctx) and talk.watch is None and not talk.busy:
+            talk.watch = asyncio.create_task(self._watch(talk))
+        return talk
 
     async def sessions(self) -> list[SessionInfo]:
         """The saved conversations of the user, the newest first."""
@@ -213,11 +217,31 @@ class AgentServer:
         self._go_on(talk)
 
     async def stop(self, talk: Talk) -> None:
-        """Stop the turn that runs. What it did stays in the conversation."""
+        """Stop the turn that runs, or give up the calls that wait for the user.
+        What was done stays in the conversation."""
+        # 1. A turn runs: it is cancelled, and it closes its own calls.
         if talk.job is not None and talk.busy:
             talk.job.cancel()
             with suppress(asyncio.CancelledError):
                 await talk.job
+            return
+        # 2. None runs but calls wait: closed as those of a stopped turn, and saved.
+        if self.waiting(talk.ctx):
+            ToolDispatcher.close_interrupted(talk.ctx)
+            talk.ctx.messages.append(UserMessage(
+                source=HARNESS_SOURCE, content=f"{HARNESS_TAG} {harness.TURN_INTERRUPTED}"
+            ))
+            await self.store.save(talk.ctx)
+            talk.tell({"event_type": "stopped"})
+
+    def leave(self, talk: Talk) -> None:
+        """The host shows another conversation: this one is watched no more.
+        It stays saved."""
+        if talk.watch is not None:
+            talk.watch.cancel()
+            talk.watch = None
+        if not talk.busy:
+            self.talks.pop(str(talk.ctx.session_id), None)
 
     async def tasks(self, talk: Talk) -> list[BackgroundTask]:
         """How each background task of the conversation is now."""
@@ -377,9 +401,13 @@ class AgentServer:
                 if state.finish_reason == ReactLoop.WAITING:
                     ended = {"event_type": "waiting", "calls": self.waiting(ctx)}
                 else:
+                    message = state.message
                     ended = {
                         "event_type": "done", "finish_reason": state.finish_reason,
                         "text": state.text, "usage": state.usage.model_dump(mode="json"),
+                        "model_calls": state.iteration, "compactions": state.compactions,
+                        # The harness answered in the model's place: nothing streamed it.
+                        "by_harness": message is not None and message.source == HARNESS_SOURCE,
                     }
                 return
         except asyncio.CancelledError:
@@ -417,7 +445,10 @@ class AgentServer:
             async for task in BackgroundWatcher(self.agent).watch(talk.ctx):
                 # 1. Still running at the last look: said, and nobody asks again.
                 if task.state is TaskStatus.RUNNING:
-                    talk.tell({"event_type": "task_running", "id": task.id, "name": task.name})
+                    talk.tell({
+                        "event_type": "task_running", "type": task.type.value,
+                        "id": task.id, "name": task.name,
+                    })
                     continue
                 # 2. Stopped by the user: no turn for it, the next message tells the model.
                 if (task.type, task.id) in talk.stopped:

@@ -4,16 +4,11 @@ the spans the tracing middleware keeps in the session file."""
 from __future__ import annotations
 
 import json
-import sqlite3
 import typing as t
 from datetime import datetime
 
 from rich.text import Text
 
-from ..agents.agent import Agent
-from ..base.session_store import CoreSessionStore
-from ..capabilities.middleware import TracingMiddleware
-from ..capabilities.session_store.sqlite import SQLiteSessionStore
 from .panel import Entry
 from .theme import CODE, ERROR, MUTED, PRIMARY, TEXT, WARNING
 
@@ -21,6 +16,7 @@ if t.TYPE_CHECKING:
     from opentelemetry.sdk.trace import SpanProcessor
 
     from ..capabilities.middleware.span_store import SavedSpan, SQLiteSpanExporter
+    from ..server import AgentServer
 
 
 class Activity:
@@ -34,22 +30,11 @@ class Activity:
         self.writer = writer
 
     @classmethod
-    def open(cls, agent: Agent, store: CoreSessionStore | None) -> Activity | None:
-        """Keep the spans of ``agent`` in the file of ``store``. None when
-        there is no such file, it cannot be opened, or the OpenTelemetry SDK is not installed."""
-        tracing = next((item for item in agent.middlewares if isinstance(item, TracingMiddleware)), None)
-        if tracing is None or not isinstance(store, SQLiteSessionStore):
+    def of(cls, server: AgentServer) -> Activity | None:
+        """The spans a started ``server`` keeps. None when it keeps none."""
+        if server.kept is None or server.writer is None:
             return None
-        try:
-            from ..capabilities.middleware.span_store import SQLiteSpanExporter
-        except ImportError:
-            return None
-        # A file that cannot be opened leaves the CLI without /activity, not closed.
-        try:
-            kept = SQLiteSpanExporter(store.path)
-        except (sqlite3.Error, OSError):
-            return None
-        return cls(kept, tracing.export_to(kept))
+        return cls(server.kept, server.writer)
 
     def close(self) -> None:
         self.writer.shutdown()
