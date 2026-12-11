@@ -45,6 +45,8 @@ def workspace(sandbox):
 class Approves(ToolHook):
     """Stands for the harness saying yes to every command."""
 
+    max_result_chars = 400_000  # above the tool's own cut: these tests see only that one
+
     async def permission(self, tool, record, tool_ctx):
         return True
 
@@ -118,14 +120,26 @@ async def test_leaving_the_allowed_folders_sends_it_back(sandbox, ctx, workspace
 
 
 async def test_a_long_output_is_cut_in_the_middle_and_kept_in_a_file(sandbox, ctx):
-    result = await bash(sandbox, ctx, "echo START; seq 1 20000; echo END")
+    result = await bash(sandbox, ctx, "echo START; seq 1 50000; echo END")
     lines = result.result.splitlines()
-    assert lines[1] == "START" and lines[-1] == "END" and len(result.result) < 31_000
+    assert lines[1] == "START" and lines[-1] == "END" and len(result.result) < 201_000
     note = next(line for line in lines if "bytes cut" in line)
     log = Path(note.split("is in ")[1].removesuffix(" ...]"))
-    assert log.read_text().count("\n") == 20_002
+    assert log.read_text().count("\n") == 50_002
     short = await bash(sandbox, ctx, "echo hi")
     assert short.success and len(list(log.parent.iterdir())) == 1  # a short one leaves no file
+
+
+async def test_an_output_too_long_to_show_is_cut_once_by_the_harness_with_its_lines(sandbox, ctx):
+    class Short(Approves):
+        max_result_chars = 8_000
+
+    result = await bash(sandbox, ctx, "seq 1 5000", hook=Short())
+    # The tool gave it whole: the only cut is the harness's, with the line numbers.
+    assert result.result.startswith("[lines 1 to ") and "bytes cut" not in result.result
+    note = result.result.splitlines()[-1]
+    saved = Path(note.split("saved whole at ")[1].split(". To read")[0])
+    assert saved.read_text().splitlines()[-1] == "5000" and f'read_file("{saved}", offset=' in note
 
 
 async def test_a_command_that_takes_too_long_is_stopped(sandbox, ctx):

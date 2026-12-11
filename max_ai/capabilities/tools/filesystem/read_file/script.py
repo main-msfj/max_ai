@@ -76,16 +76,25 @@ def read(request: dict[str, Any]) -> dict[str, Any]:
     # 2. Turn the file into lines: by its extension, or as plain text.
     lines = READERS.get(os.path.splitext(file)[1].lower(), text)(file)
 
-    # 3. Give back only the lines asked for, numbered and cut to the width.
+    # 3. Give back the lines asked for, numbered and cut to the width, until the
+    #    characters allowed are full: always whole lines, and at least one.
     first: int = request["first"]
-    last: int = first + request["limit"] - 1
-    wanted = lines[first - 1:last]
-    numbered = [f"{first + i:>6}\t{line[:request['width']]}" for i, line in enumerate(wanted)]
+    room: int = request["chars"]
+    numbered: list[str] = []
+    for number, line in enumerate(lines[first - 1:first - 1 + request["limit"]], first):
+        shown = f"{number:>6}\t{line[:request['width']]}"
+        if numbered and len(shown) + 1 > room:
+            break
+        numbered.append(shown)
+        room -= len(shown) + 1
 
     # 4. The hash of the whole file: what the model has now seen.
     with open(file, "rb") as handle:
         seen = hashlib.sha256(handle.read()).hexdigest()
-    return {"total": len(lines), "lines": "\n".join(numbered), "sha256": seen}
+    return {
+        "total": len(lines), "last": first + len(numbered) - 1,
+        "lines": "\n".join(numbered), "sha256": seen,
+    }
 
 
 def main() -> None:

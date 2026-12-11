@@ -268,7 +268,8 @@ class ToolDispatcher:
         if isinstance(tool, ToolResult):
             return tool
         tool_ctx = ToolContext(
-            ctx, self.sandbox, emit, dict(self.deps), cancellation_token, self.skills
+            ctx, self.sandbox, emit, dict(self.deps), cancellation_token, self.skills,
+            self.hook.max_result_chars,
         )
 
         # 1. before: the hook may stop the call here.

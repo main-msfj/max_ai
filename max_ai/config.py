@@ -46,11 +46,26 @@ class Settings(BaseSettings):
         validation_alias="HARNESS_PARALLEL_TOOLS",
         description="Read-only calls of one reply that may run at once.",
     )
-    harness_tool_result_chars: int = Field(
-        default=40_000,
-        ge=1_000,
-        validation_alias="HARNESS_TOOL_RESULT_CHARS",
-        description="A tool result longer than this is saved to a file and shown cut.",
+    harness_tool_result_share: float = Field(
+        default=0.015,
+        gt=0,
+        lt=0.5,
+        validation_alias="HARNESS_TOOL_RESULT_SHARE",
+        description="Share of the model's context window one tool result may take; "
+        "a longer one is saved to a file and shown cut.",
+    )
+    harness_tool_result_line_chars: int = Field(
+        default=200,
+        ge=40,
+        le=2_000,  # read_file shows no more of a line
+        validation_alias="HARNESS_TOOL_RESULT_LINE_CHARS",
+        description="Longest line in the saved copy of a long tool result.",
+    )
+    harness_read_file_lines: int = Field(
+        default=250,
+        ge=1,
+        validation_alias="HARNESS_READ_FILE_LINES",
+        description="Lines read_file gives in one call at most.",
     )
     harness_tool_description_max_tokens: int = Field(default=100, ge=1)
     harness_tools_max_tokens: int = Field(

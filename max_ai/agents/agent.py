@@ -587,7 +587,10 @@ class Agent(ComponentBase[AgentSpec]):
         # a sandbox that isolates (Docker, E2B).
         isolated = box is not None and box.isolated
         skills = [str(box.layout.skills / name) for name in loaded] if box is not None and isolated else []
-        hook = HarnessToolHook(agent=self.name, policy=self.policy, skills=skills, isolated=isolated)
+        hook = HarnessToolHook(
+            agent=self.name, policy=self.policy, skills=skills, isolated=isolated,
+            context_window=self.client.config.max_context_window,
+        )
         return ToolDispatcher(
             registry, box, hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,

@@ -8,7 +8,7 @@ import pytest
 
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.filesystem import ReadFileTool
-from max_ai.core.tool import ToolDispatcher, ToolRegistry
+from max_ai.core.tool import ToolDispatcher, ToolHook, ToolRegistry
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
 
@@ -36,10 +36,13 @@ async def sandbox(tmp_path):
     return bound
 
 
-async def read(sandbox, loaded=(), **parameters):
+async def read(sandbox, loaded=(), max_lines=250, max_chars=8_000, **parameters):
     record = ToolCallRecord(tool_name="read_file", parameters=parameters)
     ctx = CTX[0]
-    dispatcher = ToolDispatcher(ToolRegistry([ReadFileTool()]), sandbox, skills=loaded)
+    hook = ToolHook()
+    hook.max_result_chars = max_chars  # what the tool learns from its ToolContext
+    tools = ToolRegistry([ReadFileTool(max_lines=max_lines)])
+    dispatcher = ToolDispatcher(tools, sandbox, hook=hook, skills=loaded)
     return await dispatcher.dispatch(record, ctx)
 
 
@@ -56,6 +59,33 @@ async def test_a_long_file_is_read_in_parts(sandbox):
     assert lines[0] == "    11\tline 11" and lines[4] == "    15\tline 15"
     assert lines[5] == "[lines 11-15 of 30; continue with offset=16]"
     assert (await read(sandbox, path="long.txt", offset=99)).result == "long.txt has 30 lines."
+
+
+async def test_a_read_stops_at_the_lines_allowed(sandbox):
+    result = await read(sandbox, max_lines=10, path="long.txt", limit=50)
+    lines = result.result.splitlines()
+    assert lines[-2] == "    10\tline 10"
+    assert lines[-1] == "[lines 1-10 of 30; continue with offset=11]"
+
+
+async def test_a_read_stops_on_a_whole_line_when_the_characters_are_full(sandbox):
+    wide = "".join(f"{'x' * 99}\n" for _ in range(100)).encode()  # 100 lines of 99
+    await sandbox.upload_file("s1", "wide.txt", wide)
+    # 600 characters, 100 kept for the footer: 4 lines of 6 + 1 + 99 + 1 = 107.
+    result = await read(sandbox, max_chars=600, path="wide.txt")
+    lines = result.result.splitlines()
+    assert len(lines) == 5 and lines[3].startswith("     4\t")
+    assert lines[-1] == "[lines 1-4 of 100; continue with offset=5]"
+    assert len(result.result) <= 600
+
+
+async def test_a_read_is_never_longer_than_the_result_allowed(sandbox):
+    wide = "".join(f"{'y' * 3000}\n" for _ in range(50)).encode()
+    await sandbox.upload_file("s1", "wider.txt", wide)
+    for start in (1, 7, 49):
+        result = await read(sandbox, max_chars=5_760, path="wider.txt", offset=start)
+        assert result.success and len(result.result) <= 5_760
+        assert f"continue with offset={start + 2}" in result.result or start == 49
 
 
 async def test_an_absolute_path_inside_the_session_folders_works(sandbox):
@@ -123,3 +153,9 @@ async def test_only_the_files_of_a_loaded_skill_are_read(sandbox):
     assert not (await read(sandbox, loaded=("pdf",), path="link.md")).success
     # Without skills, nothing in the folder is read.
     assert not (await read(sandbox, path=mine)).success
+
+
+async def test_a_first_line_wider_than_the_room_is_cut_to_fit(sandbox):
+    await sandbox.upload_file("s1", "wide.txt", ("x" * 3_000 + "\nnext\n").encode())
+    result = await read(sandbox, path="wide.txt", max_chars=600)
+    assert len(result.result) <= 600 and "continue with offset=2" in result.result
