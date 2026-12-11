@@ -289,21 +289,23 @@ async def test_a_failure_looking_at_them_does_not_stop_the_summary_nor_the_other
 async def test_at_compaction_what_the_user_said_goes_to_the_memory(tmp_path, monkeypatch):
     from pathlib import Path
 
-    from max_ai.capabilities.memory import Memory
+    from max_ai.capabilities.memory import LocalMemory
     from max_ai.capabilities.sandbox.local import LocalSandbox
     from max_ai.config import setting
     from max_ai.core.harness.hook import HarnessLoopHook
 
-    sandbox = LocalSandbox(root=str(tmp_path)).bind("u")
+    (tmp_path / "box").mkdir()
+    sandbox = LocalSandbox(root=str(tmp_path / "box")).bind("u")
     await sandbox.prepare()
+    memory = LocalMemory(tmp_path / "memory")
     fact = (
         '{"facts": [{"name": "uses-uv", "type": "user", '
         '"description": "Installs packages with uv, never pip", "content": "Uses uv."}]}'
     )
 
-    async def run(keeper, memory=None):
+    async def run(keeper):
         ctx = RunContext(user_id="u", session_id="s", messages=conversation(8))
-        hook = HarnessLoopHook(memory=memory or Memory(), sandbox=sandbox, keeper=keeper)
+        hook = HarnessLoopHook(memory=memory, sandbox=sandbox, keeper=keeper)
         model = Model(Summary(goal="build fizz"), "all done")
         loop = ReactLoop(compaction=SummaryCompaction())
         async for _ in loop.run(ctx, "p", model, ToolDispatcher(ToolRegistry([])), hook=hook, state=LoopState()):
@@ -315,10 +317,10 @@ async def test_at_compaction_what_the_user_said_goes_to_the_memory(tmp_path, mon
     ctx = await run(keeper)
     asked = keeper.asked[0][0][0].content
     assert "question 0" in asked and "line 0" not in asked and "answer 0" not in asked
-    saved = Path(str(sandbox.layout.memory), "uses-uv.md")
+    saved = Path(tmp_path, "memory", "u", "uses-uv.md")
     assert "Installs packages with uv, never pip" in saved.read_text()
     # 2. The model sees the new fact at once: the index is read again after compacting.
-    assert "uses-uv.md" in (ctx.memory_index or "") and ctx.summary == Summary(goal="build fizz")
+    assert "- uses-uv (user)" in (ctx.memory_index or "") and ctx.summary == Summary(goal="build fizz")
 
     # 3. A keeper that fails changes nothing for the turn.
     broken = await run(Model(RuntimeError("down")))

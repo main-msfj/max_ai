@@ -67,7 +67,7 @@ to continue it.
 
 ```python
 from max_ai import Agent, OpenRouterChatCompletionClient
-from max_ai.capabilities.memory import Memory
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.sandbox.docker import DockerSandbox
 from max_ai.capabilities.skills import GitHubSkills
 from max_ai.capabilities.tools import BashTool
@@ -80,7 +80,7 @@ agent = Agent(
     toolset=[BashTool()],                       # skills need bash
     sandbox=DockerSandbox(networks=["pypi.org", "files.pythonhosted.org"]),
     skills=GitHubSkills("org/agent-skills", ["create-report"]),  # GITHUB_TOKEN for private repos
-    memory=Memory(),
+    memory=LocalMemory("./memory"),             # one .md per fact, on the host
 )
 ```
 
@@ -128,7 +128,7 @@ application decides where that context is stored.
                      ▼                         ▼
           ┌────────────────────────────────────────────────┐
           │ Sandbox, one per user: Local · Docker · E2B    │
-          │ .agent/  setting.json · skills/ · memory/      │
+          │ .agent/  setting.json · skills/ · tasks/       │
           │          workspace/<session>/ · tmp/<session>/ │
           └────────────────────────────────────────────────┘
 ```
@@ -142,7 +142,7 @@ application decides where that context is stored.
 | `ReactLoop` | `capabilities/loop/react/` | moves the turn; a `LoopHook` decides at each step (stop, note, refuse) |
 | `CoreLLMClient` | `capabilities/clients/` | one family per API format; every one gives back the same `LLMResponse` |
 | `ToolDispatcher` | `core/tool/` | checks, asks permission, runs and closes each tool call |
-| Sandbox | `capabilities/sandbox/` | where commands, files, skills and memory live, apart for each user |
+| Sandbox | `capabilities/sandbox/` | where commands, files and skills live, apart for each user |
 
 ### One turn
 
@@ -237,7 +237,7 @@ Agent(
 | `mcp` | `StdioMCPServerConfig` / `HTTPServerConfig` | tools from MCP servers |
 | `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox` |
 | `skills` | `SkillsCore` | `LocalSkills`, `GitHubSkills`; needs a sandbox and `BashTool()` |
-| `memory` | `Memory` | Markdown files in the sandbox; needs a sandbox |
+| `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; needs no sandbox |
 | `reasoning` | `CoreLoop` | default `ReactLoop(compaction=SummaryCompaction(...))` |
 | `middlewares` | list of `CoreMiddleware` | `LoggingMiddleware`, `BudgetMiddleware`, `TracingMiddleware` |
 | `output_format` | pydantic `BaseModel` class | structured final answer in `state.message.structured_output` |
@@ -274,7 +274,7 @@ with `record.store_result(AskUserTool.answer(record, answers))` and run with
 without running.
 
 The constructor checks every piece and raises a clear error: wrong types,
-skills or memory without a sandbox, skills without `BashTool()`, bash without a
+skills without a sandbox, skills without `BashTool()`, bash without a
 sandbox, and the harness token limits below.
 
 ## The harness
@@ -482,9 +482,9 @@ process, not in the sandbox.
 
 ### Sandbox
 
-Commands, file tools, skills and memory live in the user's sandbox, in an
+Commands, file tools and skills live in the user's sandbox, in an
 `.agent/` folder with `setting.json`, `skills/`, `workspace/<session>/`,
-`tmp/<session>/`, `memory/` and `tasks/<session>/`.
+`tmp/<session>/` and `tasks/<session>/`.
 
 ```python
 from max_ai.capabilities.sandbox.local import LocalSandbox
@@ -508,7 +508,7 @@ Security:
 - **`DockerSandbox`** runs one container per user (`docker-sandbox-<user_id>`)
   with a volume of the same name. The model's commands run as uid 1000 with
   `--cap-drop ALL`, `no-new-privileges` and a read-only root filesystem; they can
-  write only the workspace, tmp, memory and tasks, not `setting.json` or the skills,
+  write only the workspace, tmp and tasks, not `setting.json` or the skills,
   and cannot read `setting.json`: only the harness reads it.
   With no `networks` there is no network; `networks=[...]` is an allowlist of
   domains reached through a proxy (HTTP(S) clients that honour `HTTPS_PROXY`).
@@ -620,12 +620,19 @@ commands. Check each skill's license.
 
 ### Memory
 
-`Memory()` keeps one Markdown file per fact in `.agent/memory/`. An index of
-the files (one line each, up to 200) is shown in the system prompt. The memory
-has no tool of its own: the model saves a fact by writing `<name>.md` there
-with `write_file`, changes one by writing or editing its file, and reads one
-with `read_file`. A file written there must be a fact: in the folder itself,
-with its header (`name`, `description` of one line, `type`) and at most 100 kB.
+The memory lives on the host, not in the sandbox. `LocalMemory(path)` keeps one
+Markdown file per fact in `<path>/<user_id>/<name>.md`, which the user can read
+and edit by hand. An index of the facts (one line each, up to 200) is shown in
+the system prompt: it is read when a session opens and again after a compaction.
+
+The model has three tools: `read_memory(name)`, `update_memory(name, type,
+description, content)`, which always takes the whole fact and replaces the one
+with that name, and `delete_memory(name)`, which asks the user first. A fact
+has a name of letters, digits and hyphens, a `type` the model chooses, a
+`description` of one line (150 characters) and its `content`.
+
+For another storage, inherit from `CoreMemory` and write `_list`, `_get`,
+`_put` and `_remove`.
 
 ### Compaction
 
@@ -797,8 +804,8 @@ max_ai/
     compaction/     SummaryCompaction, SlidingWindowCompaction
     sandbox/        local, docker, e2b
     skills/         local, github
-    memory/         Memory (Markdown files in the sandbox)
-    tools/          bash, tasks, files, ask_user, todos, worktree, search/call_tool, read_skill
+    memory/         LocalMemory (Markdown files on the host)
+    tools/          bash, tasks, files, memory, ask_user, todos, worktree, search/call_tool, read_skill
     stacks/         prompt layers
     mcp/            MCP client
     middleware/     logging, budget, tracing
@@ -847,7 +854,7 @@ Planned, not started; order inside a group is not a commitment.
   call open and tells the result when it comes (lost if the program closes).
 - **Sandbox on first use:** today a turn starts the user's sandbox before the
   model is called, even for a greeting. Start it at the first tool that needs
-  it; the open question is the memory index, which lives inside it. Measure
+  it; the memory no longer needs it. Measure
   the first message on Docker and E2B before building.
 
 **Later**

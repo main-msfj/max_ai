@@ -1,5 +1,6 @@
-"""The user's memory, kept as files in the sandbox."""
+"""The user's memory, kept on the host."""
 
-from ._memory import Memory
+from ...base.memory import CoreMemory, Fact
+from ._local import LocalMemory
 
-__all__ = ["Memory"]
+__all__ = ["CoreMemory", "Fact", "LocalMemory"]

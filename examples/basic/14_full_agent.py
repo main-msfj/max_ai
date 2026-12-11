@@ -9,7 +9,7 @@ from max_ai.agents import Agent
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
 from max_ai.capabilities.compaction import SummaryCompaction
 from max_ai.capabilities.loop.react import ReactLoop
-from max_ai.capabilities.memory import Memory
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware import LoggingMiddleware
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store import LocalSessionStore
@@ -37,7 +37,7 @@ async def main() -> None:
         instructions="Help the user. Use your tools and what you remember of them.",
         client=OpenAIChatCompletionClient(model="gpt-5.4-nano"),
         toolset=[interest],
-        memory=Memory(),
+        memory=LocalMemory(LOCAL / "memory"),
         sandbox=LocalSandbox(root=str(LOCAL / "box")),
         # When the conversation fills the window, the old part becomes a summary.
         reasoning=ReactLoop(compaction=SummaryCompaction()),

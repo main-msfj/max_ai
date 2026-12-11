@@ -56,7 +56,7 @@ class DockerSandbox(SandboxCore):
     where anyone can write (github.com) is also a way out for the user's files.
 
     The model's commands run as a user without privileges: they write the
-    workspace, the memory and tmp, never ``setting.json`` or the skills,
+    workspace and tmp, never ``setting.json`` or the skills,
     and nothing outside the volume (``pip install`` goes to the user's
     folder; system packages must come in the image). ``memory``, ``cpus``
     and ``processes`` are the most a container may use.
@@ -150,7 +150,7 @@ class DockerSandbox(SandboxCore):
 
     async def prepare(self) -> None:
         """Create ``.agent/`` as the harness's user; the model's user may
-        write only the workspace, the memory, tmp and the tasks."""
+        write only the workspace, tmp and the tasks."""
         layout = self.layout
         # 1. The volume must be root's: else the model could swap ``.agent/`` whole.
         owner = await self.execute_command(f"stat -c %u {HOME}", harness=True)
@@ -163,7 +163,7 @@ class DockerSandbox(SandboxCore):
         await self._run(
             "create", **layout.skeleton(),
             open=[
-                str(layout.workspace), str(layout.tmp), str(layout.memory), str(layout.tasks),
+                str(layout.workspace), str(layout.tmp), str(layout.tasks),
             ],
         )
 

@@ -53,7 +53,7 @@ class E2BSandbox(SandboxCore):
     created: ``remove()`` it to change them.
 
     The model's commands run as a user without sudo: they write the
-    workspace, the memory and tmp, never ``setting.json`` or the skills.
+    workspace and tmp, never ``setting.json`` or the skills.
 
     The machine is paused after ``harness_sandbox_idle_seconds`` without a
     command (or the time ``keep()`` was given), and by ``close()``; the next
@@ -163,12 +163,12 @@ class E2BSandbox(SandboxCore):
 
     async def prepare(self) -> None:
         """Create ``.agent/`` as root; the model's user may write only the
-        workspace, the memory, tmp and the tasks."""
+        workspace, tmp and the tasks."""
         layout = self.layout
         await self._run(
             "create", **layout.skeleton(),
             open=[
-                str(layout.workspace), str(layout.tmp), str(layout.memory), str(layout.tasks),
+                str(layout.workspace), str(layout.tmp), str(layout.tasks),
             ],
         )
 

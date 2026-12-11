@@ -20,9 +20,9 @@ from .tools_layer import ToolsLayer
 from .workspace_layer import WorkspaceLayer
 
 if t.TYPE_CHECKING:
+    from ...base.memory import CoreMemory
     from ...base.sandbox import SandboxCore
     from ...base.skills import SkillsCore
-    from ..memory import Memory
 
 
 class NativePrompt:
@@ -54,7 +54,7 @@ class NativePrompt:
         session: str,
         sandbox: SandboxCore | None = None,  # already bound to the user
         skills: SkillsCore | None = None,
-        memory: Memory | None = None,
+        memory: CoreMemory | None = None,
         memory_index: str = "",  # as the model saw it when the session opened
         knowledge: bool = False,
         remote_agents: t.Sequence[str] = (),  # the names of their tools
@@ -83,9 +83,9 @@ class NativePrompt:
             ]
 
         # 3. The memory, with its index.
-        if sandbox is not None and memory is not None:
+        if memory is not None:
             layers.append(MemoryFilesLayer())
-            variables["memory"] = memory.block(sandbox, memory_index)
+            variables["memory"] = memory.block(memory_index)
 
         # 4. Knowledge to search.
         if knowledge:

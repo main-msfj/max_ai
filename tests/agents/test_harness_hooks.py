@@ -4,7 +4,7 @@ from max_ai.base.loop import LoopState
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.mcp import MCPClientManager
 from max_ai.capabilities.mcp.task import MCPTask
-from max_ai.capabilities.memory import Memory
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.core.harness.hook import HarnessLoopHook
 from max_ai.types.run_context import RunContext
@@ -21,14 +21,13 @@ def tool_ctx(tmp_path):
 
 
 async def test_the_loop_hook_renews_the_memory_index_after_a_compaction(tmp_path):
-    class Fake(Memory):
-        async def index(self, sandbox):
-            return "- fact.md: likes tea"
-
+    # No sandbox is needed: the memory is on the host.
+    (tmp_path / "u").mkdir()
+    (tmp_path / "u" / "fact.md").write_text("---\ndescription: likes tea\ntype: user\n---\nTea.\n")
     ctx, state = RunContext(user_id="u", session_id="s"), LoopState()
-    hook = HarnessLoopHook(memory=Fake(), sandbox=LocalSandbox(str(tmp_path)))
+    hook = HarnessLoopHook(memory=LocalMemory(tmp_path))
     await hook.after_compact(ctx, state)
-    assert ctx.memory_index == "- fact.md: likes tea"
+    assert ctx.memory_index == "- fact (user): likes tea"
     assert await HarnessLoopHook().notes(ctx, state) == []
 
 

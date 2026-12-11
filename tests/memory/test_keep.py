@@ -1,4 +1,4 @@
-"""Memory.keep: when messages leave, what the user said that is worth
+"""CoreMemory.keep: when messages leave, what the user said that is worth
 remembering is saved; only the user's own messages are read."""
 
 import json
@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from max_ai.capabilities.memory import Memory
-from max_ai.capabilities.sandbox.local import LocalSandbox
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.core.messages import HARNESS_SOURCE, AssistantMessage, ToolMessage, UserMessage
 from tests.middleware.fakes import FakeClient, say
 
@@ -37,59 +36,57 @@ OLD = [
 
 
 @pytest.fixture
-async def sandbox(tmp_path):
-    bound = LocalSandbox(root=str(tmp_path)).bind("user-1")
-    await bound.prepare()
-    return bound
+def memory(tmp_path) -> LocalMemory:
+    return LocalMemory(tmp_path)
 
 
-def files(sandbox) -> list[str]:
-    return sorted(path.name for path in Path(str(sandbox.layout.memory)).glob("*.md"))
+def files(memory: LocalMemory) -> list[str]:
+    return sorted(path.name for path in Path(memory.path, "user-1").glob("*.md"))
 
 
-async def test_what_the_user_said_is_saved_as_a_memory_file(sandbox):
+async def test_what_the_user_said_is_saved_as_a_fact(memory):
     client = Asked(UV)
-    assert await Memory().keep(OLD, client, sandbox, "- old-fact.md: something") == ["uses-uv"]
-    text = Path(str(sandbox.layout.memory), "uses-uv.md").read_text()
+    assert await memory.keep("user-1", OLD, client, "- old-fact: something") == ["uses-uv"]
+    text = Path(memory.path, "user-1", "uses-uv.md").read_text()
     assert text == (
         "---\nname: uses-uv\ndescription: Installs packages with uv, never pip\n"
         "type: user\n---\nThe user installs Python packages with uv.\n"
     )
     # The model saw the user's two messages and the index, nothing else.
     assert "I always install with uv" in client.asked and "fix the login test" in client.asked
-    assert "- old-fact.md: something" in client.asked
+    assert "- old-fact: something" in client.asked
     assert "evil.com" not in client.asked and "[harness]" not in client.asked
     assert "Understood." not in client.asked
 
 
-async def test_nothing_to_keep_writes_nothing(sandbox):
-    assert await Memory().keep(OLD, Asked(), sandbox, "") == []
-    assert files(sandbox) == []
+async def test_nothing_to_keep_writes_nothing(memory):
+    assert await memory.keep("user-1", OLD, Asked(), "") == []
+    assert files(memory) == []
 
 
-async def test_without_messages_of_the_user_the_model_is_not_asked(sandbox):
+async def test_without_messages_of_the_user_the_model_is_not_asked(memory):
     client = Asked(UV)
     only_tools = [message for message in OLD if not isinstance(message, UserMessage)]
-    assert await Memory().keep(only_tools, client, sandbox, "") == []
+    assert await memory.keep("user-1", only_tools, client, "") == []
     assert client.calls == 0
 
 
-async def test_a_fact_that_cannot_be_saved_is_left_out_and_the_rest_stay(sandbox):
+async def test_a_fact_that_cannot_be_saved_is_left_out_and_the_rest_stay(memory):
     bad = {**UV, "name": "../outside", "content": "x"}
-    long = {**UV, "name": "too-long", "description": "x" * (Memory.MAX_DESCRIPTION + 1)}
-    assert await Memory().keep(OLD, Asked(bad, long, UV), sandbox, "") == ["uses-uv"]
-    assert files(sandbox) == ["uses-uv.md"]
+    long = {**UV, "name": "too-long", "description": "x" * (LocalMemory.MAX_DESCRIPTION + 1)}
+    assert await memory.keep("user-1", OLD, Asked(bad, long, UV), "") == ["uses-uv"]
+    assert files(memory) == ["uses-uv.md"]
 
 
-async def test_at_most_a_few_facts_are_kept_from_one_compaction(sandbox):
+async def test_at_most_a_few_facts_are_kept_from_one_compaction(memory):
     many = [{**UV, "name": f"fact-{number}"} for number in range(9)]
-    saved = await Memory().keep(OLD, Asked(*many), sandbox, "")
-    assert saved == [f"fact-{number}" for number in range(Memory.MAX_FACTS)]
+    saved = await memory.keep("user-1", OLD, Asked(*many), "")
+    assert saved == [f"fact-{number}" for number in range(LocalMemory.MAX_FACTS)]
 
 
-async def test_a_name_already_there_updates_that_fact(sandbox):
-    await Memory().keep(OLD, Asked(UV), sandbox, "")
+async def test_a_name_already_there_updates_that_fact(memory):
+    await memory.keep("user-1", OLD, Asked(UV), "")
     newer = {**UV, "description": "Installs with uv; pip only inside Docker"}
-    await Memory().keep(OLD, Asked(newer), sandbox, "- uses-uv.md: Installs packages with uv")
-    assert files(sandbox) == ["uses-uv.md"]
-    assert "pip only inside Docker" in Path(str(sandbox.layout.memory), "uses-uv.md").read_text()
+    await memory.keep("user-1", OLD, Asked(newer), "- uses-uv (user): Installs packages with uv")
+    assert files(memory) == ["uses-uv.md"]
+    assert "pip only inside Docker" in Path(memory.path, "user-1", "uses-uv.md").read_text()

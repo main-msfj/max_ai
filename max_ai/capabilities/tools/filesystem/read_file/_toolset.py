@@ -16,7 +16,7 @@ SCRIPT = Path(__file__).with_name("script.py").read_text()  # sent to the sandbo
 
 
 class ReadFileTool(CoreTool):
-    """Reads lines of a file inside the session's workspace, tmp, memory or loaded skills."""
+    """Reads lines of a file inside the session's workspace, tmp or loaded skills."""
 
     TOOL_NAME: t.ClassVar[str] = "read_file"
     DESCRIPTION: t.ClassVar[str] = (
@@ -67,7 +67,7 @@ class ReadFileTool(CoreTool):
         first = tool_request.parameters.get("offset", 1)
         limit = min(tool_request.parameters.get("limit", self.max_lines), self.max_lines)
 
-        # 1. Where this session may read: its workspace, its tmp, the memory and
+        # 1. Where this session may read: its workspace, its tmp and
         #    the folders of the skills loaded for this agent, no other skill.
         sandbox = tool_ctx.sandbox
         if sandbox is None:
@@ -80,7 +80,7 @@ class ReadFileTool(CoreTool):
             "width": min(self.MAX_LINE_CHARS, chars - self.NUMBER_CHARS),
             "chars": chars,
             "allowed": [
-                paths["workspace"], paths["tmp"], str(sandbox.layout.memory),
+                paths["workspace"], paths["tmp"],
                 *(str(sandbox.layout.skills / name) for name in tool_ctx.skills),
             ],
         }

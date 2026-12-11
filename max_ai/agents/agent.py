@@ -19,6 +19,7 @@ from ..base.component import ComponentBase
 from ..base.knowledge import CoreKnowledgeRegistry
 from ..base.layer import CoreLayer
 from ..base.loop import CoreLoop, LoopState, Stop
+from ..base.memory import CoreMemory
 from ..base.middleware import CoreMiddleware
 from ..base.sandbox import SandboxCore, TaskStatus
 from ..base.skills import SkillsCore
@@ -32,7 +33,6 @@ from ..capabilities.mcp._model import (
     StdioMCPServerConfig,
     serialize_mcp_servers,
 )
-from ..capabilities.memory import Memory
 from ..capabilities.stacks import NativePrompt
 from ..config import setting
 from ..core.event_type import CoreEvent, FatalErrorEvent, ModelStreamChunkEvent
@@ -77,7 +77,7 @@ class Agent(ComponentBase[AgentSpec]):
     PIECES: t.ClassVar[tuple[tuple[str, type, bool], ...]] = (
         ("client", CoreLLMClient, False),
         ("reasoning", CoreLoop, False),
-        ("memory", Memory, True),
+        ("memory", CoreMemory, True),
         ("skills", SkillsCore, True),
         ("sandbox", SandboxCore, True),
     )
@@ -101,7 +101,7 @@ class Agent(ComponentBase[AgentSpec]):
         toolset: Sequence[CoreTool] | None = None,
         mcp: Sequence[ServerConfig] | None = None,
         a2a: Sequence[A2AAgentConfig] | None = None,
-        memory: Memory | None = None,
+        memory: CoreMemory | None = None,
         knowledge: Sequence[CoreKnowledgeRegistry] | None = None,
         skills: SkillsCore | None = None,
         reasoning: AnyLoop | None = None,

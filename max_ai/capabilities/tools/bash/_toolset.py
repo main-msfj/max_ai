@@ -135,7 +135,7 @@ class BashTool(CoreTool):
                 tool_request.id, self.STARTED.format(id=task_id), metadata={"task_id": task_id}
             )
         layout = sandbox.layout
-        allowed = [paths["workspace"], paths["tmp"], str(layout.skills), str(layout.memory)]
+        allowed = [paths["workspace"], paths["tmp"], str(layout.skills)]
         log = f"{paths['tmp']}/tool_results/{short_id()}.log"
         # The last files the model read, with the hash it saw of each.
         seen = dict(list(ctx.files_seen.items())[-self.MAX_SEEN:])

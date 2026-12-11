@@ -13,7 +13,7 @@ from max_ai.base import Secret, component
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
 from max_ai.capabilities.loop import ReactLoop
 from max_ai.capabilities.mcp import HTTPServerConfig
-from max_ai.capabilities.memory import Memory
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware import BudgetMiddleware
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.decorator import tool
@@ -44,7 +44,7 @@ def full_agent(tmp_path, **extra) -> Agent:
     return Agent(
         "billing", "d", "i", OpenAIChatCompletionClient(model="gpt-4o-mini"),
         sandbox=LocalSandbox(str(tmp_path / "work")),
-        memory=Memory(),
+        memory=LocalMemory(tmp_path / "memory"),
         reasoning=ReactLoop(max_iterations=12),
         middlewares=[BudgetMiddleware(max_tokens=5000)],
         output_format=Invoice,

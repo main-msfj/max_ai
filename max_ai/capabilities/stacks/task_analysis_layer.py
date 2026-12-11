@@ -47,4 +47,4 @@ class TaskAnalysisLayer(Component[StackConfig], CoreLayer):
         return self._load_file(self._DEFAULT_TEMPLATE_PATH / f"{self.name}.j2")
 
     def _optional_variables(self) -> set[str]:
-        return {"memory", "write_tool"}
+        return {"memory", "memory_tool"}

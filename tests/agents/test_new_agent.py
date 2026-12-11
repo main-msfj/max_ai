@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from max_ai.agents.agent import Agent
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.loop import ReactLoop
-from max_ai.capabilities.memory import Memory
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.decorator import tool as as_tool
 
@@ -22,9 +22,9 @@ def agent(**pieces):
 
 
 def test_an_agent_takes_its_pieces_and_the_loop_has_a_default(tmp_path):
-    made = agent(memory=Memory(), sandbox=LocalSandbox(str(tmp_path)))
+    made = agent(memory=LocalMemory(tmp_path / "memory"), sandbox=LocalSandbox(str(tmp_path)))
     assert isinstance(made.reasoning, ReactLoop)
-    assert made.toolset == [] and isinstance(made.memory, Memory)
+    assert made.toolset == [] and isinstance(made.memory, LocalMemory)
     assert agent().sandbox is None
 
 
@@ -35,7 +35,7 @@ def test_an_agent_takes_its_pieces_and_the_loop_has_a_default(tmp_path):
         ("reasoning", object(), "reasoning must be a CoreLoop"),
         ("toolset", [len], "toolset must be a CoreTool"),
         ("mcp", [{"url": "x"}], "mcp must be a MCPServerConfig; got dict"),
-        ("memory", True, "memory must be a Memory; got bool"),
+        ("memory", True, "memory must be a CoreMemory; got bool"),
         ("skills", "skills/", "skills must be a SkillsCore"),
         ("sandbox", "/tmp", "sandbox must be a SandboxCore"),
         ("prompt_layers", ["Be nice"], "prompt_layers must be a CoreLayer"),
@@ -57,7 +57,7 @@ def test_an_agent_without_a_name_is_refused():
 def test_an_agent_is_stored_and_built_again(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-env")  # only the variable's name is stored
     made = agent(
-        reasoning=ReactLoop(max_iterations=7), memory=Memory(),
+        reasoning=ReactLoop(max_iterations=7), memory=LocalMemory(tmp_path / "memory"),
         sandbox=LocalSandbox(str(tmp_path)), output_format=Answer,
     )
     stored = made.serialize().model_dump_json()
@@ -65,7 +65,7 @@ def test_an_agent_is_stored_and_built_again(monkeypatch, tmp_path):
     again = Agent.deserialize(stored)
     assert isinstance(again, Agent) and (again.name, again.instructions) == ("helper", "Be brief.")
     assert again.client.model == "openai/gpt-test" and again.reasoning.max_iterations == 7
-    assert isinstance(again.memory, Memory) and "city" in again.output_format.model_json_schema()["properties"]
+    assert isinstance(again.memory, LocalMemory) and "city" in again.output_format.model_json_schema()["properties"]
 
 
 def test_a_python_function_as_tool_cannot_be_stored():
@@ -97,7 +97,7 @@ async def test_the_agent_runs_a_turn_with_its_tools_in_a_sandbox(tmp_path):
         reason = "tool_calls" if message.tool_calls else "stop"
         return LLMResponse(message=message, finish_reason=reason, usage=Usage(), model="m")
 
-    made = agent(sandbox=LocalSandbox(str(tmp_path)), memory=Memory())
+    made = agent(sandbox=LocalSandbox(str(tmp_path)), memory=LocalMemory(tmp_path / "memory"))
     made.client.run = model
     ctx = RunContext(user_id="u", session_id="s")
     state = await made.run("Write hi to notes.md", ctx)
@@ -106,10 +106,11 @@ async def test_the_agent_runs_a_turn_with_its_tools_in_a_sandbox(tmp_path):
     system, tools = str(seen[0][0][0].content), seen[0][1]
     # Name, description and instructions come from the agent policy layer.
     assert "<name>helper.</name>" in system and "Answers questions." in system
-    assert "Be brief." in system and "[harness]" in system and "Memory files" in system
+    assert "Be brief." in system and "[harness]" in system and "Memory:\n(none yet)" in system
     assert system.index("<WORKSPACE>") < system.index("<MEMORY>")  # memory is its own layer
     assert str(tmp_path / ".agent" / "workspace" / "s") in system
     assert set(tools) >= {"ask_user", "write_todos", "read_file", "write_file", "edit_file"}
+    assert set(tools) >= {"read_memory", "update_memory", "delete_memory"}
     assert ctx.context is not None and ctx.context.tools > 0
     await made.close()
     with pytest.raises(RuntimeError, match="closed"):

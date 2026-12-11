@@ -12,7 +12,7 @@ from max_ai.agents.agent import Agent
 from max_ai.base import Secret
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.mcp import HTTPServerConfig
-from max_ai.capabilities.memory import Memory
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware import TracingMiddleware, configure_langfuse
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
@@ -23,7 +23,7 @@ from max_ai.interface.cli import run_cli
 from max_ai.types.tools import ToolApprovalMode
 
 HERE = Path(__file__).parent
-BOX = HERE / "box"  # the sandbox: the work of each session, the skills and the memory
+BOX = HERE / "box"  # the sandbox: the work of each session and the skills
 
 # A free model first; the paid ones answer if it does not.
 _client: dict[str, t.Any] = {
@@ -73,7 +73,7 @@ async def main() -> None:
         ],
         skills=LocalSkills(str(HERE / "skills"), ["html-report", "excel-report"]),
         prompt_layers=[CustomLayer(content=BUSINESS)],
-        memory=Memory(),  # what the user likes is kept for the next month
+        memory=LocalMemory(HERE / "memory"),  # what the user likes is kept for the next month
         sandbox=LocalSandbox(root=str(BOX)),  # this computer: easy to look at, not isolation
         middlewares=[TracingMiddleware()] if tracing else [],
     )
