@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 from textual.widgets import Static, TextArea
 
+from max_ai.cli import app as cli_app
 from max_ai.cli.app import MaxAIApp
 from max_ai.cli.blocks import NoteLine
 from max_ai.cli.settings import SettingsScreen
+from max_ai.core.harness.permission import AgentPolicy
 from tests.cli.test_sessions import make_agent
 
 
@@ -84,3 +88,21 @@ def test_only_the_three_lists_of_rules_as_text_are_read():
     assert SettingsScreen.read('{"ask": [" write_file ", "write_file"]}') == {
         "allow": [], "ask": ["write_file"], "deny": [],
     }
+
+
+def test_a_save_of_the_permissions_that_fails_leaves_the_file_and_no_other(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_app.setting, "max_ai_home", tmp_path / "home")
+    file = MaxAIApp.permissions_file("a", "marvin")
+    file.parent.mkdir(parents=True)
+    file.write_text("deny:\n  - bash\n")
+
+    def fail(self: Path, target: Path) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", fail)
+    app = MaxAIApp.__new__(MaxAIApp)
+    app.agent, app.user_id = SimpleNamespace(name="a", policy=AgentPolicy()), "marvin"
+
+    assert "disk full" in app._save_permissions()
+    assert [one.name for one in file.parent.iterdir()] == [file.name]
+    assert file.read_text() == "deny:\n  - bash\n"

@@ -276,11 +276,11 @@ class Store(SQLiteSessionStore):
     during: t.Callable[[], None] | None = None  # called once, while the save runs
 
     async def save(self, ctx: RunContext) -> SessionInfo:
-        if self.broken:
-            raise OSError("disk full")
         during, self.during = self.during, None
         if during is not None:
             during()
+        if self.broken:
+            raise OSError("disk full")
         return await super().save(ctx)
 
 
@@ -341,11 +341,12 @@ async def test_a_turn_that_failed_is_not_started_again_for_what_is_written(tmp_p
     talk = await served.open("s1")
     # It could not be saved and a message came meanwhile: told, and nothing starts by itself.
     store.broken = True
+    store.during = lambda: served.send(talk, "and this?")
     served.send(talk, "hi")
-    talk.ctx.inbox.append("and this?")
     failed = await turn(talk)
     await asyncio.sleep(0)
     assert talk.job is failed and told[-1]["event_type"] == "failed"
+    assert talk.ctx.inbox == ["and this?"]
     ear.cancel()
     await served.close()
 

@@ -547,6 +547,7 @@ class MaxAIApp(App[None]):
     def _save_permissions(self) -> str:
         """Write what the user chose, whole, where only they can read it. Why it failed, or nothing."""
         file = self.permissions_file(self.agent.name, self.user_id)
+        made: Path | None = None
         try:
             file.parent.mkdir(parents=True, exist_ok=True)
             file.parent.chmod(0o700)
@@ -555,10 +556,15 @@ class MaxAIApp(App[None]):
             with tempfile.NamedTemporaryFile(
                 "w", encoding="utf-8", dir=file.parent, prefix=f"{file.name}.", delete=False
             ) as new:
+                made = Path(new.name)
                 new.write(self.agent.policy.permission.to_yaml())
-            Path(new.name).replace(file)
+            made.replace(file)
         except OSError as error:
             return f"Your permissions were not saved ({file}): {error}"
+        finally:
+            # Not put in place: it is not left behind.
+            if made is not None:
+                made.unlink(missing_ok=True)
         return ""
 
     def _mode(self) -> PermissionMode:
