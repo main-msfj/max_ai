@@ -137,28 +137,6 @@ def settings(request: Json) -> Json:
     return {"settings": read_settings(request["settings"])}
 
 
-def permit(request: Json) -> Json:
-    """Add one rule to a list of ``permissions``; the same rule is kept once."""
-    with locked(request["lock"]):
-        current = read_settings(request["settings"])
-        rules = current.setdefault("permissions", {}).setdefault(request["kind"], [])
-        if request["rule"] not in rules:
-            rules.append(request["rule"])
-            write_settings(request["settings"], current)
-    return {}
-
-
-def unpermit(request: Json) -> Json:
-    """Take one rule out of a list of ``permissions``."""
-    with locked(request["lock"]):
-        current = read_settings(request["settings"])
-        rules = current.get("permissions", {}).get(request["kind"], [])
-        if request["rule"] in rules:
-            rules.remove(request["rule"])
-            write_settings(request["settings"], current)
-    return {}
-
-
 def upload(request: Json) -> Json:
     full = inside(request["folder"], request["path"])
     os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -633,8 +611,6 @@ OPERATIONS: dict[str, t.Callable[[Json], Json]] = {
     "upload": upload,
     "install": install,
     "hashes": hashes,
-    "permit": permit,
-    "unpermit": unpermit,
     "task_start": task_start,
     "task_list": task_list,
     "task_stop": task_stop,
