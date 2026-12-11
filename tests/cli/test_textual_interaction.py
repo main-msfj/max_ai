@@ -1,6 +1,7 @@
 """Real key/button interactions with the Textual CLI."""
 
 import asyncio
+import os
 
 import pytest
 from textual.widgets import Static, TextArea
@@ -9,7 +10,7 @@ from max_ai.agents import Agent
 from max_ai.base.loop import LoopState
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.ask_user import AskUserTool
-from max_ai.cli.app import MaxAIApp
+from max_ai.cli.app import HelpScreen, MaxAIApp, read_inside
 from max_ai.cli.panel import PanelScreen
 from max_ai.cli.widgets import InfoPanel
 from max_ai.core.event_type import (
@@ -229,8 +230,154 @@ async def test_clicking_a_menu_command_runs_it(tmp_path):
         await pilot.pause()
         await pilot.click("#menu", offset=(3, 0))
         await pilot.pause()
-        panel = app.query_one(InfoPanel)
-        assert panel.display and str(panel.border_title) == "Help"
+        # /help opens in a window of its own over the chat; esc closes it.
+        assert isinstance(app.screen, HelpScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, HelpScreen)
+
+
+@pytest.mark.asyncio
+async def test_the_start_screen_shows_until_something_is_said(tmp_path):
+    app = make_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        main = app.query_one("#main")
+        assert main.has_class("-home") and app.query_one("#home").display
+        await app._write_user("hola")
+        await pilot.pause()
+        assert not main.has_class("-home") and not app.query_one("#home").display
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_one_message_session_stays_in_sight(tmp_path):
+    from max_ai.capabilities.session_store import LocalSessionStore
+
+    store = LocalSessionStore(tmp_path / "sessions")
+    await store.save(RunContext(user_id="marvin", session_id="one", messages=[UserMessage(source="marvin", content="hola")]))
+    agent = Agent("test", "d", "i", EchoLLM(), sandbox=LocalSandbox(str(tmp_path / "work")))
+    app = MaxAIApp(agent, store=store, user_id="marvin", session_id="one")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        # As many widgets as at the start (the message and the notice), but not the same ones.
+        assert not app.query_one("#main").has_class("-home")
+        assert app.query_one("#transcript").display
+
+
+@pytest.mark.asyncio
+async def test_the_workspace_panel_opens_a_text_file_and_names_a_pdf(tmp_path):
+    app = make_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        root = app.workspace_root
+        (root / "app.py").write_text("print('hola')\n")
+        (root / "informe.pdf").write_bytes(b"%PDF-1.4\x00")
+        await pilot.press("ctrl+b")
+        await pilot.pause(0.3)
+        assert app.query_one("#sidebar").display
+        app._open_file("app.py")
+        await pilot.pause(0.3)
+        assert app.query_one("#preview").display
+        assert "app.py" in str(app.query_one("#preview-title", Static).render())
+        app._open_file("informe.pdf")
+        await pilot.pause(0.3)
+        assert "can't be shown" in str(app.query_one("#preview-body", Static).render())
+        app._open_file("gone.py")  # listed once, deleted since
+        await pilot.pause(0.3)
+        assert "Could not read" in str(app.query_one("#preview-body", Static).render())
+        outside = tmp_path / "secret.txt"
+        outside.write_text("not for the panel")
+        (root / "link.txt").symlink_to(outside)
+        app._open_file("link.txt")  # a link out of the workspace is not followed
+        await pilot.pause(0.3)
+        body = str(app.query_one("#preview-body", Static).render())
+        assert "Could not read" in body and "not for the panel" not in body
+        os.mkfifo(root / "pipe")
+        app._open_file("app.py")
+        await pilot.pause(0.3)
+        app._open_file("pipe")  # a pipe is not opened: it would wait for a writer
+        await pilot.pause(0.3)
+        assert "Could not read" in str(app.query_one("#preview-body", Static).render())
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not app.query_one("#preview").display
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not app.query_one("#sidebar").display
+
+
+@pytest.mark.asyncio
+async def test_a_file_still_loading_when_the_panel_closes_does_not_open_later(tmp_path):
+    app = make_app(tmp_path)
+
+    async def slow(path):
+        await asyncio.sleep(0.5)
+        return "late"
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("ctrl+b")
+        await pilot.pause(0.3)
+        app._read_file = slow
+        app._open_file("slow.py")
+        await pilot.pause(0.1)
+        await pilot.press("escape")  # closes the panel while the file is read
+        await pilot.press("ctrl+b")
+        await pilot.pause(0.8)
+        assert app.query_one("#sidebar").display and not app.query_one("#preview").display
+
+
+@pytest.mark.parametrize("swap", ["link out after the open", "file in after a link out was opened"])
+def test_a_file_swapped_while_it_is_opened_is_not_read(tmp_path, monkeypatch, swap):
+    root, outside = tmp_path / "ws", tmp_path / "secret.txt"
+    root.mkdir()
+    outside.write_text("not for the panel")
+    target = root / "notes.txt"
+    if swap.startswith("link out"):
+        target.write_text("hola")
+    else:
+        target.symlink_to(outside)
+    fstat = os.fstat
+
+    def swapped(fd):
+        # Between the open and the checks, someone replaces what the name leads to.
+        target.unlink()
+        if swap.startswith("link out"):
+            target.symlink_to(outside)
+        else:
+            target.write_text("hola")
+        monkeypatch.setattr(os, "fstat", fstat)
+        return fstat(fd)
+
+    monkeypatch.setattr(os, "fstat", swapped)
+    with pytest.raises(OSError):
+        read_inside(str(root), "notes.txt", 100)
+
+
+def test_a_file_of_the_workspace_is_read_up_to_the_limit(tmp_path):
+    (tmp_path / "a.txt").write_text("abcdef")
+    assert read_inside(str(tmp_path), "a.txt", 4) == b"abcd"
+
+
+@pytest.mark.asyncio
+async def test_a_session_switch_drops_a_preview_still_loading(tmp_path):
+    app = make_app(tmp_path)
+
+    async def slow_read(path):
+        await asyncio.sleep(0.2)
+        return "of the last conversation"
+
+    async def slow_replay(ctx):
+        await asyncio.sleep(0.6)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("ctrl+b")
+        await pilot.pause(0.3)
+        app._read_file, app._replay = slow_read, slow_replay
+        app._open_file("old.py")
+        await pilot.pause(0.05)
+        switch = asyncio.create_task(app._switch_to(RunContext(session_id="other")))
+        await pilot.pause(0.4)  # the read would be done; the redraw is not
+        assert not app.query_one("#preview").display
+        await switch
 
 
 def _question_response(*questions: tuple[str, list[str]]):
