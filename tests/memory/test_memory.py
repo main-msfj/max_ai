@@ -97,7 +97,7 @@ async def test_a_fact_is_a_markdown_file_the_user_can_edit(memory, folder):
     assert file.read_text() == (
         "---\nname: prefers-uv\ndescription: Installs with uv\ntype: user\n---\nBecause it is fast.\n"
     )
-    assert not list(folder.glob("*.tmp"))
+    assert not list(folder.glob("*.tmp")) and file.stat().st_mode & 0o777 == 0o600
     # Edited by hand: the name is the file's, whatever its header says.
     file.write_text("---\nname: other\ndescription: uv only\ntype: habit\n---\nNew text.\n")
     assert await memory.read("user-1", "prefers-uv") == Fact(
@@ -117,7 +117,7 @@ async def test_a_fact_is_checked_before_it_is_saved(memory):
         ({"description": "x" * 151}, "at most 150 characters"),
         ({"description": ""}, "at most 150 characters"),
         ({"content": "  "}, "cannot be empty"),
-        ({"content": "x" * 100_001}, "split it into smaller facts"),
+        ({"content": "x" * 4_001}, "split it into smaller facts"),
     ):
         with pytest.raises(ValueError, match=said):
             await memory.update("user-1", UV.model_copy(update=change))
@@ -127,6 +127,37 @@ async def test_a_fact_is_checked_before_it_is_saved(memory):
     assert await memory.update("user-1", free) == Fact(
         name="prefers-uv", type="team habit", description="uv, never pip", content="Because it is fast."
     )
+
+
+async def test_two_saves_of_one_fact_at_once_both_end_well(memory, folder, monkeypatch):
+    import asyncio
+    import os
+
+    # Each save stops just before its file takes its place, so the two overlap.
+    replace = os.replace
+    drafts: list[str] = []
+
+    def slow(draft: str, file: Path) -> None:
+        drafts.append(Path(draft).name)
+        replace(draft, file)
+
+    monkeypatch.setattr(os, "replace", slow)
+    newer = UV.model_copy(update={"content": "Newer."})
+    await asyncio.gather(memory.update("user-1", UV), memory.update("user-1", newer))
+    assert len(set(drafts)) == 2 and [path.name for path in folder.iterdir()] == ["prefers-uv.md"]
+    kept = await memory.read("user-1", "prefers-uv")
+    assert kept is not None and kept.content in ("Because it is fast.", "Newer.")
+    # A write that fails leaves no draft behind.
+    monkeypatch.setattr(os, "replace", lambda draft, file: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError):
+        await memory.update("user-1", UV)
+    assert [path.name for path in folder.iterdir()] == ["prefers-uv.md"]
+
+
+async def test_a_fact_is_deleted_once(memory):
+    await memory.update("user-1", UV)
+    assert await memory.delete("user-1", "prefers-uv") is True
+    assert await memory.delete("user-1", "prefers-uv") is False
 
 
 # -------- THE TOOLS ---------------------------------------------------------------

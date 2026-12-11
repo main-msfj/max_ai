@@ -54,7 +54,7 @@ class CoreMemory(ComponentBase[BaseModel], ABC):
     MAX_ENTRIES: t.ClassVar[int] = 200  # lines of the index
     MAX_DESCRIPTION: t.ClassVar[int] = 150  # characters of each line
     MAX_TYPE: t.ClassVar[int] = 30  # characters of the kind of fact
-    MAX_CONTENT: t.ClassVar[int] = 100_000  # characters of one fact
+    MAX_CONTENT: t.ClassVar[int] = 4_000  # characters of one fact: read_memory shows it whole
     MAX_FACTS: t.ClassVar[int] = 5  # kept from one compaction
     MAX_KEEP_CHARS: t.ClassVar[int] = 20_000  # of the user's messages shown to the model
     READ: t.ClassVar[str] = (

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import tempfile
 import typing as t
 from pathlib import Path
 
@@ -48,10 +49,12 @@ class LocalMemory(CoreMemory):
         await asyncio.to_thread(self.write_file, file, self.text(fact))
 
     async def _remove(self, user_id: str, name: str) -> bool:
-        file = self.path / user_id / f"{name}.md"
-        existed = file.is_file()
-        await asyncio.to_thread(file.unlink, missing_ok=True)
-        return existed
+        # What the removal itself says: two deletes of one fact, only one did it.
+        try:
+            await asyncio.to_thread(Path(self.path, user_id, f"{name}.md").unlink)
+        except FileNotFoundError:
+            return False
+        return True
 
     # -------- FILES -------------------------------------------------------------------
     @classmethod
@@ -93,6 +96,12 @@ class LocalMemory(CoreMemory):
     def write_file(file: Path, text: str) -> None:
         """Written whole or not at all: a reader never sees half a fact."""
         file.parent.mkdir(parents=True, exist_ok=True)
-        draft = file.with_name(file.name + ".tmp")
-        draft.write_text(text, encoding="utf-8")
-        os.replace(draft, file)
+        # A draft of its own for each write: two saves of one fact never share one.
+        handle, draft = tempfile.mkstemp(dir=file.parent, prefix=file.name, suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as out:
+                out.write(text)
+            os.replace(draft, file)
+        except BaseException:
+            Path(draft).unlink(missing_ok=True)
+            raise

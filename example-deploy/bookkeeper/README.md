@@ -27,8 +27,9 @@ Langfuse variables for tracing are optional. Nothing else is installed: both
 skills use only Python's standard library.
 
 Everything of this agent is in this folder: `agent.py`, its `skills/`, its
-`data/`, and what a run leaves (`box/`, the sandbox; `sessions/`).
+`data/`, and what a run leaves (`box/`, the sandbox; `sessions/`; `memory/`,
+what it learned of the user).
 
 `data/` holds the books: `sales.csv` and `expenses.csv`, with one transfer
 left without a category and three amounts in dollars, on purpose. What a run
-leaves behind (`box/`, `sessions/`, `agent.yaml`) is ignored by git.
+leaves behind (`box/`, `sessions/`, `memory/`, `agent.yaml`) is ignored by git.

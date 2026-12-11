@@ -629,7 +629,8 @@ The model has three tools: `read_memory(name)`, `update_memory(name, type,
 description, content)`, which always takes the whole fact and replaces the one
 with that name, and `delete_memory(name)`, which asks the user first. A fact
 has a name of letters, digits and hyphens, a `type` the model chooses, a
-`description` of one line (150 characters) and its `content`.
+`description` of one line (150 characters) and its `content` (4,000 characters:
+a fact is small, so `read_memory` always shows it whole).
 
 For another storage, inherit from `CoreMemory` and write `_list`, `_get`,
 `_put` and `_remove`.
