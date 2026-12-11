@@ -265,6 +265,9 @@ async def test_the_workspace_panel_opens_a_text_file_and_names_a_pdf(tmp_path):
         app._open_file("informe.pdf")
         await pilot.pause(0.3)
         assert "can't be shown" in str(app.query_one("#preview-body", Static).render())
+        app._open_file("gone.py")  # listed once, deleted since
+        await pilot.pause(0.3)
+        assert "Could not read" in str(app.query_one("#preview-body", Static).render())
         await pilot.press("escape")
         await pilot.pause()
         assert not app.query_one("#preview").display

@@ -1044,7 +1044,7 @@ class ToolBlock(Vertical):
         # border and padding, 5 of the IN label.
         width = max(self.size.width - 11, 20) if self.size.width else None
         start = first_line(self.tool_name, self.result)
-        lines = list(self.diff(self.changed, start, width=width).split("\n"))
+        lines = list(self.diff(self.changed, start, width=width, clip=not opened).split("\n"))
         if opened:
             return lines, 0
         first = next((n for n, (mark, _) in enumerate(self.changed) if mark != " "), 0)
@@ -1054,11 +1054,12 @@ class ToolBlock(Vertical):
     @staticmethod
     def diff(
         changed: list[tuple[str, str]], start: int | None, limit: int | None = None,
-        width: int | None = None,
+        width: int | None = None, clip: bool = True,
     ) -> Text:
         """The lines a file tool changes: red out, green in, each with its
         line of the file when ``start`` is known. At most ``limit`` of them.
-        With ``width``, a line that changes has its background tinted to it."""
+        With ``width``, a line that changes has its background tinted to it,
+        cut there when ``clip``, whole otherwise."""
         lines = changed if limit is None else changed[:limit]
         # A line that leaves is counted in the old file; the others in the new one.
         old = new = start or 0
@@ -1074,8 +1075,9 @@ class ToolBlock(Vertical):
             row.append(f"{'−' if mark == '-' else mark} ", style=f"bold {style}")
             row.append(line, style=style)
             if width and mark in tint:
-                row.truncate(width, overflow="ellipsis")
-                row.pad_right(width - row.cell_len)
+                if clip:
+                    row.truncate(width, overflow="ellipsis")
+                row.pad_right(max(0, width - row.cell_len))
                 row.stylize(f"on {tint[mark]}")
             shown.append_text(row)
         if len(lines) < len(changed):

@@ -353,11 +353,13 @@ class MaxAIApp(App[None]):
         await self._mount(WelcomeBox(self._agent_name))
         await self._mount(NoteLine(self._start_line()))
         # 2. The session to open, then the skills (they may be downloaded).
+        transcript = self._transcript()
+        shown = len(transcript.children)
         if self.store is not None:
             await self._open_session_on_start()
         # 3. Nothing said yet: the start screen, the box in the middle as opencode's.
-        transcript = self._transcript()
-        if all(isinstance(child, (WelcomeBox, NoteLine)) for child in transcript.children):
+        #    A session opened or a notice about it keeps the chat in sight.
+        if len(transcript.children) == shown:
             for child in list(transcript.children):
                 if isinstance(child, WelcomeBox):
                     await child.remove()
@@ -824,14 +826,18 @@ class MaxAIApp(App[None]):
             heading.append(f"  {path}", style=DIM)
         # 1. What cannot be read as text: said, not shown.
         text: str | None = None
+        failed = False
         if suffix not in self.BINARY:
             try:
                 text = await self._read_file(path)
             except Exception:  # noqa: BLE001 — the panel must not kill the UI
-                text = None
+                failed = True
             if text is not None and "\x00" in text:
                 text = None
-        if text is None:
+        if failed:
+            title.update(heading)
+            body.update(Text("Could not read this file: it may have been moved or deleted.", style=MUTED))
+        elif text is None:
             kind = suffix[1:].upper() or "this"
             title.update(heading)
             body.update(Text(f"A {kind} file can't be shown here. Only text files open in this panel.", style=MUTED))
@@ -852,11 +858,17 @@ class MaxAIApp(App[None]):
         """The start of a file of the session's workspace, where the files are."""
         box = self._box()
         if box is None:
-            return (Path.cwd() / path).read_text(errors="replace")[: self.PREVIEW_BYTES]
+            def read() -> str:
+                with (Path.cwd() / path).open("rb") as file:
+                    return file.read(self.PREVIEW_BYTES).decode(errors="replace")
+            return await asyncio.to_thread(read)
         sid = self.context.session_id or self.context.run_id
         full = f"{box.session_paths(sid)['workspace'].rstrip('/')}/{path}"
         command = f"head -c {self.PREVIEW_BYTES} {shlex.quote(full)}"
-        return (await box.execute_command(command, harness=True)).stdout
+        result = await box.execute_command(command, harness=True)
+        if result.timed_out or result.exit_code != 0:
+            raise OSError(f"could not read {path}")
+        return result.stdout
 
     @work(group="workspace", exclusive=True)
     async def _refresh_workspace(self) -> None:
@@ -915,6 +927,7 @@ class MaxAIApp(App[None]):
             self.screen.dismiss()
             return
         if self.query_one("#preview").display:
+            self.workers.cancel_group(self, "preview")
             self.query_one("#preview").display = False
             self.query_one("#workspace-files").focus()
             return

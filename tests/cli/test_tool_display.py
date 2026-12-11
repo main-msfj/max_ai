@@ -312,3 +312,11 @@ def test_a_changed_line_is_tinted_to_the_width_it_is_given():
     assert lines[2].rstrip() == lines[2]  # an unchanged line is not painted
     painted = [span for span in shown.spans if "on #" in str(span.style)]
     assert len(painted) == 2
+
+
+def test_an_opened_change_keeps_its_long_lines_whole():
+    long = "x" * 40
+    cut = ToolBlock.diff([("+", long)], None, width=20).plain
+    whole = ToolBlock.diff([("+", long)], None, width=20, clip=False).plain
+    assert cut.endswith("…") and len(cut) == 20
+    assert whole == f"+ {long}"
