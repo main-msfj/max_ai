@@ -358,3 +358,14 @@ async def test_without_a_sandbox_a_long_result_says_it_could_not_be_saved(tmp_pa
     assert files == []
     assert shown.endswith("[This result has 2000 lines. It could not be saved, so the lines "
                           "not shown are lost. If you need them, run the tool again asking for less.]")
+
+
+async def test_a_long_result_that_is_short_once_laid_out_is_given_laid_out(tmp_path):
+    shown, files = await shorten(tmp_path, " " * 100_000 + '{"ok":true}')
+    assert shown == '{\n  "ok": true\n}' and files == []
+
+
+async def test_json_nested_too_deep_to_read_is_cut_as_plain_text(tmp_path):
+    deep = "[" * 100_000 + "0" + "]" * 100_000
+    shown, files = await shorten(tmp_path, deep)
+    assert shown.startswith("[lines 1 to ") and len(files) == 1

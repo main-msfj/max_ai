@@ -25,6 +25,7 @@ class ReadFileTool(CoreTool):
     )
     MAX_LINE_CHARS: t.ClassVar[int] = 2000  # a longer line is cut
     FOOTER_CHARS: t.ClassVar[int] = 100  # room kept for the line that says where to continue
+    NUMBER_CHARS: t.ClassVar[int] = 8  # the number, its tab and the end of the line
 
     sandbox = True  # the files are there, not on the host
 
@@ -73,10 +74,11 @@ class ReadFileTool(CoreTool):
             return ToolResult.execution_error(tool_request.id, "read_file needs a sandbox.")
         paths = sandbox.session_paths(tool_ctx.session_id)
         start = FilesSeen.start(tool_ctx, paths["workspace"])
+        chars = tool_ctx.max_result_chars - self.FOOTER_CHARS
         request = {
             "path": path, "cwd": start, "first": first, "limit": limit,
-            "width": self.MAX_LINE_CHARS,
-            "chars": tool_ctx.max_result_chars - self.FOOTER_CHARS,
+            "width": min(self.MAX_LINE_CHARS, chars - self.NUMBER_CHARS),
+            "chars": chars,
             "allowed": [
                 paths["workspace"], paths["tmp"], str(sandbox.layout.memory),
                 *(str(sandbox.layout.skills / name) for name in tool_ctx.skills),

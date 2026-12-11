@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     harness_tool_result_line_chars: int = Field(
         default=200,
         ge=40,
+        le=2_000,  # read_file shows no more of a line
         validation_alias="HARNESS_TOOL_RESULT_LINE_CHARS",
         description="Longest line in the saved copy of a long tool result.",
     )

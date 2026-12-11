@@ -185,6 +185,8 @@ async def test_the_harness_hook_shortens_a_result_longer_than_its_share_of_the_w
 def test_the_harness_hook_limit_grows_with_the_context_window():
     assert HarnessToolHook(context_window=128_000).max_result_chars == 5_760
     assert HarnessToolHook(context_window=1_000_000).max_result_chars == 45_000
+    # A window or a share too small: never less than 1,000 characters.
+    assert HarnessToolHook(context_window=8_000).max_result_chars == 1_000
 
 
 def test_the_harness_hook_takes_the_line_width_and_read_lines_from_the_settings(monkeypatch):

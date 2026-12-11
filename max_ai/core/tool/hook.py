@@ -104,8 +104,10 @@ class ToolHook:
         # 2. The whole lines that fit from each end, half the room for each.
         head = self.fit(lines, self.max_result_chars // 2)
         tail = self.fit(lines[head:][::-1], self.max_result_chars // 2)
+        field = "result" if result.success else "error"
         if head + tail >= len(lines):
-            return result  # nothing would be hidden
+            # Nothing would be hidden: the lines as they are now, which fit.
+            return result.model_copy(update={field: "\n".join(lines)})
 
         # 3. The copy, so read_file finds the same line numbers the model is told.
         path = await _save("\n".join(lines).encode(), f"{_safe(record.id)}.txt", tool_ctx)
@@ -122,7 +124,7 @@ class ToolHook:
             f"[lines {last + 1} to {total}]", *lines[last:], "",
             note,
         ])
-        return result.model_copy(update={"result" if result.success else "error": shown})
+        return result.model_copy(update={field: shown})
 
     @staticmethod
     def lines(text: str, width: int) -> list[str]:
@@ -133,8 +135,8 @@ class ToolHook:
             return lines
         try:
             lines = json.dumps(json.loads(text), indent=2, ensure_ascii=False).splitlines()
-        except ValueError:
-            pass  # not JSON: its long lines are split as they are
+        except (ValueError, RecursionError):
+            pass  # not JSON, or nested too deep to read: its long lines are split as they are
         return [line[at:at + width] for line in lines for at in range(0, len(line), width) or [0]]
 
     @staticmethod

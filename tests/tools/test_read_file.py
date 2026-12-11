@@ -153,3 +153,9 @@ async def test_only_the_files_of_a_loaded_skill_are_read(sandbox):
     assert not (await read(sandbox, loaded=("pdf",), path="link.md")).success
     # Without skills, nothing in the folder is read.
     assert not (await read(sandbox, path=mine)).success
+
+
+async def test_a_first_line_wider_than_the_room_is_cut_to_fit(sandbox):
+    await sandbox.upload_file("s1", "wide.txt", ("x" * 3_000 + "\nnext\n").encode())
+    result = await read(sandbox, path="wide.txt", max_chars=600)
+    assert len(result.result) <= 600 and "continue with offset=2" in result.result

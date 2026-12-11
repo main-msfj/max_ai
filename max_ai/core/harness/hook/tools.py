@@ -13,6 +13,7 @@ from ..permission import Action, AgentPolicy, Judge, Permissions, Source
 
 logger = logging.getLogger(__name__)
 
+MIN_RESULT_CHARS = 1_000  # never less, whatever the share and the window
 CHARS_PER_TOKEN = 3  # measured: 2.2 (terminal, JSON) to 4.2 (prose, code)
 
 
@@ -30,7 +31,9 @@ class HarnessToolHook(ToolHook):
         isolated: bool = False,  # the sandbox keeps a command away from the host's own files
         context_window: int = 128_000,  # of the model, in tokens
     ) -> None:
-        self.max_result_chars = int(setting.harness_tool_result_share * context_window * CHARS_PER_TOKEN)
+        self.max_result_chars = max(
+            MIN_RESULT_CHARS, int(setting.harness_tool_result_share * context_window * CHARS_PER_TOKEN)
+        )
         self.line_chars = setting.harness_tool_result_line_chars
         self.read_lines = setting.harness_read_file_lines
         self.policy = policy or AgentPolicy()
