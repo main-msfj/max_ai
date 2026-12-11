@@ -305,6 +305,26 @@ async def test_the_workspace_panel_opens_a_text_file_and_names_a_pdf(tmp_path):
         assert not app.query_one("#sidebar").display
 
 
+@pytest.mark.asyncio
+async def test_a_file_still_loading_when_the_panel_closes_does_not_open_later(tmp_path):
+    app = make_app(tmp_path)
+
+    async def slow(path):
+        await asyncio.sleep(0.5)
+        return "late"
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("ctrl+b")
+        await pilot.pause(0.3)
+        app._read_file = slow
+        app._open_file("slow.py")
+        await pilot.pause(0.1)
+        await pilot.press("escape")  # closes the panel while the file is read
+        await pilot.press("ctrl+b")
+        await pilot.pause(0.8)
+        assert app.query_one("#sidebar").display and not app.query_one("#preview").display
+
+
 def _question_response(*questions: tuple[str, list[str]]):
     ctx = RunContext()
     records = []

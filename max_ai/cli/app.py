@@ -794,7 +794,8 @@ class MaxAIApp(App[None]):
         """Show or hide the session's files, listed again each time it opens."""
         sidebar = self.query_one("#sidebar")
         sidebar.display = not sidebar.display
-        self.query_one("#preview").display = False
+        # A file still on its way is dropped too, or it would open on the next ctrl+b.
+        self._close_preview()
         if sidebar.display:
             self.query_one("#workspace-files").focus()
         else:
