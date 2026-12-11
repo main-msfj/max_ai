@@ -10,7 +10,7 @@ from max_ai.agents import Agent
 from max_ai.base.loop import LoopState
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.ask_user import AskUserTool
-from max_ai.cli.app import HelpScreen, MaxAIApp
+from max_ai.cli.app import HelpScreen, MaxAIApp, read_inside
 from max_ai.cli.panel import PanelScreen
 from max_ai.cli.widgets import InfoPanel
 from max_ai.core.event_type import (
@@ -323,6 +323,61 @@ async def test_a_file_still_loading_when_the_panel_closes_does_not_open_later(tm
         await pilot.press("ctrl+b")
         await pilot.pause(0.8)
         assert app.query_one("#sidebar").display and not app.query_one("#preview").display
+
+
+@pytest.mark.parametrize("swap", ["link out after the open", "file in after a link out was opened"])
+def test_a_file_swapped_while_it_is_opened_is_not_read(tmp_path, monkeypatch, swap):
+    root, outside = tmp_path / "ws", tmp_path / "secret.txt"
+    root.mkdir()
+    outside.write_text("not for the panel")
+    target = root / "notes.txt"
+    if swap.startswith("link out"):
+        target.write_text("hola")
+    else:
+        target.symlink_to(outside)
+    fstat = os.fstat
+
+    def swapped(fd):
+        # Between the open and the checks, someone replaces what the name leads to.
+        target.unlink()
+        if swap.startswith("link out"):
+            target.symlink_to(outside)
+        else:
+            target.write_text("hola")
+        monkeypatch.setattr(os, "fstat", fstat)
+        return fstat(fd)
+
+    monkeypatch.setattr(os, "fstat", swapped)
+    with pytest.raises(OSError):
+        read_inside(str(root), "notes.txt", 100)
+
+
+def test_a_file_of_the_workspace_is_read_up_to_the_limit(tmp_path):
+    (tmp_path / "a.txt").write_text("abcdef")
+    assert read_inside(str(tmp_path), "a.txt", 4) == b"abcd"
+
+
+@pytest.mark.asyncio
+async def test_a_session_switch_drops_a_preview_still_loading(tmp_path):
+    app = make_app(tmp_path)
+
+    async def slow_read(path):
+        await asyncio.sleep(0.2)
+        return "of the last conversation"
+
+    async def slow_replay(ctx):
+        await asyncio.sleep(0.6)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("ctrl+b")
+        await pilot.pause(0.3)
+        app._read_file, app._replay = slow_read, slow_replay
+        app._open_file("old.py")
+        await pilot.pause(0.05)
+        switch = asyncio.create_task(app._switch_to(RunContext(session_id="other")))
+        await pilot.pause(0.4)  # the read would be done; the redraw is not
+        assert not app.query_one("#preview").display
+        await switch
 
 
 def _question_response(*questions: tuple[str, list[str]]):

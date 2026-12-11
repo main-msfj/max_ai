@@ -8,6 +8,7 @@ place from running to done, and any block can be expanded with a click.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 import shlex
@@ -179,6 +180,39 @@ class Transcript(VerticalScroll):
 
 # A turn the agent began by itself: its first event, the rest of them, how it ends.
 Begun = tuple[CoreEvent, t.AsyncIterator[CoreEvent], LoopState]
+
+
+def read_inside(root: str, path: str, most: int) -> bytes:
+    """The first ``most`` bytes of ``path`` under ``root``, checked on what was
+    opened: a regular file that is still the one ``path`` leads to inside
+    ``root``. A link out of the folder, swapped in before or after the open,
+    is refused; so is a pipe, which is opened without waiting for a writer.
+    Runs here, or as a script where the files are (it imports what it uses)."""
+    import os
+    import stat
+
+    root = os.path.realpath(root)
+    asked = os.path.join(root, path)
+    fd = os.open(asked, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        opened = os.fstat(fd)
+        real = os.path.realpath(asked)
+        if not stat.S_ISREG(opened.st_mode) or not real.startswith(root + os.sep):
+            raise OSError(f"{path} is not a file of the workspace")
+        there = os.stat(real)
+        if (there.st_dev, there.st_ino) != (opened.st_dev, opened.st_ino):
+            raise OSError(f"{path} changed while it was opened")
+        os.set_blocking(fd, True)
+        chunks, left = [], most
+        while left > 0:
+            chunk = os.read(fd, left)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 class MaxAIApp(App[None]):
@@ -865,28 +899,17 @@ class MaxAIApp(App[None]):
         """The start of a file of the session's workspace, where the files are."""
         box = self._box()
         if box is None:
-            root = Path.cwd().resolve()
-
-            def read() -> str:
-                # A link that leads out of the folder is not followed.
-                file = (root / path).resolve()
-                if not file.is_relative_to(root):
-                    raise OSError(f"{path} is outside the workspace")
-                # A pipe or a device would wait before the first byte.
-                if not file.is_file():
-                    raise OSError(f"{path} is not a regular file")
-                with file.open("rb") as handle:
-                    return handle.read(self.PREVIEW_BYTES).decode(errors="replace")
-
-            return await asyncio.to_thread(read)
+            data = await asyncio.to_thread(read_inside, str(Path.cwd()), path, self.PREVIEW_BYTES)
+            return data.decode(errors="replace")
         sid = self.context.session_id or self.context.run_id
-        workspace = shlex.quote(box.session_paths(sid)["workspace"].rstrip("/"))
+        workspace = box.session_paths(sid)["workspace"].rstrip("/")
         # Read as the agent, not as the harness, and only inside its folder:
         # a link to a file of the harness shows nothing.
-        command = (
-            f"ws=$(realpath -e -- {workspace}) && f=$(realpath -e -- {workspace}/{shlex.quote(path)}) && "
-            f'[ -f "$f" ] && case "$f" in "$ws"/*) head -c {self.PREVIEW_BYTES} -- "$f" ;; *) exit 3 ;; esac'
+        script = inspect.getsource(read_inside) + (
+            "import sys\n"
+            "sys.stdout.buffer.write(read_inside(sys.argv[1], sys.argv[2], int(sys.argv[3])))\n"
         )
+        command = shlex.join(["python3", "-c", script, workspace, path, str(self.PREVIEW_BYTES)])
         result = await box.execute_command(command)
         if result.timed_out or result.exit_code != 0:
             raise OSError(f"could not read {path}")
@@ -1996,6 +2019,10 @@ class MaxAIApp(App[None]):
     async def _switch_to(self, ctx: RunContext) -> None:
         """Show ``ctx`` as the current conversation: clear and redraw it."""
         self._stop_watching()
+        # The panel follows the session's folder: a file of the last one, open or
+        # on its way, and its list to pick from go before anything is awaited.
+        self._close_preview()
+        self.query_one("#workspace-files", WorkspaceTree).clear()
         self.context = ctx
         self._stopped.clear()
         self._watched = True  # no watch starts while the conversation is redrawn
@@ -2007,10 +2034,6 @@ class MaxAIApp(App[None]):
         # Drawn whole: this conversation gets its own watch. Cut short, it waits for a turn.
         self._watched = False
         self._refresh_usage()
-        # The panel follows the session's folder; a file of the last one is not
-        # left open, nor its list to pick from while the new one is read.
-        self._close_preview()
-        self.query_one("#workspace-files", WorkspaceTree).clear()
         self._refresh_workspace()
 
     def _answer_open_calls(self) -> None:
