@@ -9,7 +9,7 @@ from max_ai.agents import Agent
 from max_ai.base.loop import LoopState
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.ask_user import AskUserTool
-from max_ai.cli.app import MaxAIApp
+from max_ai.cli.app import HelpScreen, MaxAIApp
 from max_ai.cli.panel import PanelScreen
 from max_ai.cli.widgets import InfoPanel
 from max_ai.core.event_type import (
@@ -229,8 +229,48 @@ async def test_clicking_a_menu_command_runs_it(tmp_path):
         await pilot.pause()
         await pilot.click("#menu", offset=(3, 0))
         await pilot.pause()
-        panel = app.query_one(InfoPanel)
-        assert panel.display and str(panel.border_title) == "Help"
+        # /help opens in a window of its own over the chat; esc closes it.
+        assert isinstance(app.screen, HelpScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, HelpScreen)
+
+
+@pytest.mark.asyncio
+async def test_the_start_screen_shows_until_something_is_said(tmp_path):
+    app = make_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        main = app.query_one("#main")
+        assert main.has_class("-home") and app.query_one("#home").display
+        await app._write_user("hola")
+        await pilot.pause()
+        assert not main.has_class("-home") and not app.query_one("#home").display
+
+
+@pytest.mark.asyncio
+async def test_the_workspace_panel_opens_a_text_file_and_names_a_pdf(tmp_path):
+    app = make_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        root = app.workspace_root
+        (root / "app.py").write_text("print('hola')\n")
+        (root / "informe.pdf").write_bytes(b"%PDF-1.4\x00")
+        await pilot.press("ctrl+b")
+        await pilot.pause(0.3)
+        assert app.query_one("#sidebar").display
+        app._open_file("app.py")
+        await pilot.pause(0.3)
+        assert app.query_one("#preview").display
+        assert "app.py" in str(app.query_one("#preview-title", Static).render())
+        app._open_file("informe.pdf")
+        await pilot.pause(0.3)
+        assert "can't be shown" in str(app.query_one("#preview-body", Static).render())
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not app.query_one("#preview").display
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not app.query_one("#sidebar").display
 
 
 def _question_response(*questions: tuple[str, list[str]]):

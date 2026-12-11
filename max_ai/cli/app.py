@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
+from rich.markdown import Markdown as RichMarkdown
+from rich.syntax import Syntax
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult, ScreenStackError
@@ -27,7 +29,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Button, OptionList, Static, TextArea
+from textual.widgets import Button, OptionList, Static, TextArea, Tree
 
 from ..agents.agent import Agent
 from ..background import BackgroundTask, BackgroundType, BackgroundWatcher
@@ -75,6 +77,7 @@ from .blocks import (
     SPINNER,
     AssistantBlock,
     CompactionBlock,
+    HomeLogo,
     NoteLine,
     PastSummaryBlock,
     Question,
@@ -188,9 +191,14 @@ class MaxAIApp(App[None]):
     NO_ACTIVITY = "Activity is kept with the conversations: start the CLI with a SQLite session store."
     RULE_WIDTH = 60  # a rule longer than this is not repeated in the "always" option
     CSS = f"""
-    Screen {{ background: {BACKGROUND}; }}
+    Screen {{ background: {BACKGROUND}; layers: base overlay; }}
     #body {{ height: 1fr; }}
-    #sidebar {{ width: 30; background: {PANEL}; border-right: tall {BORDER_SUBTLE}; padding: 1 1 0 1; display: none; }}
+    #sidebar {{ dock: right; layer: overlay; width: auto; height: 100%; background: {PANEL}; border-left: solid {BORDER}; display: none; }}
+    #workspace-files:focus {{ background: {PANEL}; background-tint: transparent; }}
+    #files {{ width: 32; height: 100%; padding: 1 2 0 2; }}
+    #preview {{ width: 56; height: 100%; padding: 1 2 0 2; border-right: solid {ELEMENT}; display: none; scrollbar-size: 1 1; scrollbar-background: {PANEL}; scrollbar-color: {ELEMENT}; }}
+    #preview-title {{ height: auto; margin-bottom: 1; }}
+    .sidebar-hint {{ height: 1; color: {DIM}; dock: bottom; margin-bottom: 1; }}
     .sidebar-title {{ height: 1; color: {DIM}; text-style: bold; margin-bottom: 1; }}
     #workspace-files {{ height: 1fr; background: {PANEL}; border: none; color: {MUTED}; padding: 0; scrollbar-size: 0 0; }}
     WorkspaceTree > .tree--cursor, WorkspaceTree:focus > .tree--cursor {{ background: {ELEMENT}; color: {TEXT}; text-style: none; }}
@@ -209,6 +217,17 @@ class MaxAIApp(App[None]):
     #caret {{ width: 2; color: {PRIMARY}; text-style: bold; }}
     #prompt {{ height: auto; min-height: 1; max-height: 10; border: none; background: {BACKGROUND}; padding: 0; }}
     #usage {{ height: 2; padding: 0 1 1 1; color: {DIM}; }}
+    #home, #home-meta, #home-keys {{ display: none; }}
+    #main.-home {{ align: center middle; }}
+    #main.-home #transcript, #main.-home #status, #main.-home #usage {{ display: none; }}
+    #main.-home #home {{ display: block; width: 80; }}
+    /* max_ai's own box: its round border and ❯, with the agent and model inside it. */
+    #main.-home #composer, #main.-home #composer:focus-within {{
+        width: 80; border: round {PRIMARY}; border-bottom: none; background: {BACKGROUND}; padding: 1 2 0 2;
+    }}
+    #main.-home #home-meta {{ display: block; width: 80; height: 4; border: round {PRIMARY}; border-top: none; padding: 1 2 1 4; }}
+    #main.-home #home-keys {{ display: block; width: 80; height: 1; margin-top: 1; text-align: right; }}
+    #main.-home #menu {{ width: 80; }}
     """
     BINDINGS = [
         Binding("escape", "interrupt", "Interrupt", priority=True),
@@ -293,16 +312,13 @@ class MaxAIApp(App[None]):
         self._tools: dict[str, ToolBlock] = {}
         self._thinking: ThinkingBlock | None = None
         self._assistant: AssistantBlock | None = None
+        self._home = False  # the start screen shows until something is said
 
     # -------- LAYOUT -----------------------------------------------------------
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
-            with Vertical(id="sidebar"):
-                yield Static("WORKSPACE", classes="sidebar-title")
-                tree = WorkspaceTree("workspace", id="workspace-files")
-                tree.show_root = False
-                yield tree
             with Vertical(id="main"):
+                yield HomeLogo(id="home")
                 yield Transcript(id="transcript")
                 with Vertical(id="request-card"):
                     yield Static("", id="request-detail")
@@ -315,8 +331,21 @@ class MaxAIApp(App[None]):
                         language="markdown", placeholder=PLACEHOLDER, id="prompt",
                         highlight_cursor_line=False,
                     )
+                yield Static("", id="home-meta")
+                yield Static(self._home_keys(), id="home-keys")
                 yield CommandMenu(id="menu")
                 yield Static("", id="usage")
+        # Over the chat, on the right, as opencode's: the files, and one of them open.
+        with Horizontal(id="sidebar"):
+            with VerticalScroll(id="preview"):
+                yield Static("", id="preview-title")
+                yield Static("", id="preview-body")
+            with Vertical(id="files"):
+                yield Static("WORKSPACE", classes="sidebar-title")
+                tree = WorkspaceTree("workspace", id="workspace-files")
+                tree.show_root = False
+                yield tree
+                yield Static("enter open · esc close", classes="sidebar-hint")
 
     async def on_mount(self) -> None:
         # 1. The banner, and the MCP servers the agent was given.
@@ -326,6 +355,14 @@ class MaxAIApp(App[None]):
         # 2. The session to open, then the skills (they may be downloaded).
         if self.store is not None:
             await self._open_session_on_start()
+        # 3. Nothing said yet: the start screen, the box in the middle as opencode's.
+        transcript = self._transcript()
+        if all(isinstance(child, (WelcomeBox, NoteLine)) for child in transcript.children):
+            for child in list(transcript.children):
+                if isinstance(child, WelcomeBox):
+                    await child.remove()
+            self._home = True
+            self.query_one("#main").add_class("-home")
         self._refresh_usage()
         self._refresh_status()
         self.set_interval(0.12, self._tick)
@@ -376,6 +413,9 @@ class MaxAIApp(App[None]):
         return self.query_one("#transcript", Transcript)
 
     async def _mount(self, widget: Widget, *, on_rail: bool = True) -> Widget:
+        if self._home:
+            self._home = False
+            self.query_one("#main").remove_class("-home")
         transcript = self._transcript()
         # Follow the tail only if the user hasn't scrolled up to read.
         follow = transcript.scroll_y >= transcript.max_scroll_y - 2
@@ -509,6 +549,12 @@ class MaxAIApp(App[None]):
         usage = self._static("#usage")
         if usage is not None:
             usage.update(line)
+        meta = self._static("#home-meta")
+        if meta is not None:
+            meta.update(Text.assemble(
+                (self._agent_name, f"bold {PRIMARY}"), (" · ", DIM),
+                (self.agent.client.model, TEXT), ("  ", ""), (mode.value, self._mode_style(mode)),
+            ))
 
     def _tasks_running(self) -> int:
         """The background tasks still expected, without the ones stopped from /tasks."""
@@ -745,7 +791,72 @@ class MaxAIApp(App[None]):
         """Show or hide the session's files, listed again each time it opens."""
         sidebar = self.query_one("#sidebar")
         sidebar.display = not sidebar.display
+        self.query_one("#preview").display = False
+        if sidebar.display:
+            self.query_one("#workspace-files").focus()
+        else:
+            self.query_one("#prompt").focus()
         self._refresh_workspace()
+
+    # What the panel can show: text. A PDF, Word or other binary file is only named.
+    BINARY = frozenset({
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".png", ".jpg",
+        ".jpeg", ".gif", ".webp", ".zip", ".gz", ".tar", ".mp3", ".mp4", ".exe", ".so", ".db",
+    })
+    PREVIEW_BYTES = 40_000
+
+    async def on_tree_node_selected(self, event: Tree.NodeSelected[str]) -> None:
+        """Enter on a file of the panel: open it beside the list."""
+        node = event.node
+        if node.allow_expand or node.data is None or not isinstance(event.control, WorkspaceTree):
+            return
+        self._open_file(node.data)
+
+    @work(group="preview", exclusive=True)
+    async def _open_file(self, path: str) -> None:
+        preview = self.query_one("#preview", VerticalScroll)
+        title, body = self._static("#preview-title"), self._static("#preview-body")
+        if title is None or body is None:
+            return
+        suffix = Path(path).suffix.lower()
+        heading = Text(Path(path).name, style=f"bold {TEXT}")
+        if path != Path(path).name:
+            heading.append(f"  {path}", style=DIM)
+        # 1. What cannot be read as text: said, not shown.
+        text: str | None = None
+        if suffix not in self.BINARY:
+            try:
+                text = await self._read_file(path)
+            except Exception:  # noqa: BLE001 — the panel must not kill the UI
+                text = None
+            if text is not None and "\x00" in text:
+                text = None
+        if text is None:
+            kind = suffix[1:].upper() or "this"
+            title.update(heading)
+            body.update(Text(f"A {kind} file can't be shown here. Only text files open in this panel.", style=MUTED))
+        else:
+            lines = text.count("\n") + 1
+            heading.append(f"  · {lines} lines", style=DIM)
+            title.update(heading)
+            if suffix in (".md", ".markdown"):
+                body.update(RichMarkdown(text, code_theme="monokai"))
+            else:
+                lexer = Syntax.guess_lexer(path, text)
+                body.update(Syntax(text, lexer, theme="monokai", background_color=PANEL, line_numbers=True,
+                                   word_wrap=False, indent_guides=False))
+        preview.display = True
+        preview.scroll_home(animate=False)
+
+    async def _read_file(self, path: str) -> str:
+        """The start of a file of the session's workspace, where the files are."""
+        box = self._box()
+        if box is None:
+            return (Path.cwd() / path).read_text(errors="replace")[: self.PREVIEW_BYTES]
+        sid = self.context.session_id or self.context.run_id
+        full = f"{box.session_paths(sid)['workspace'].rstrip('/')}/{path}"
+        command = f"head -c {self.PREVIEW_BYTES} {shlex.quote(full)}"
+        return (await box.execute_command(command, harness=True)).stdout
 
     @work(group="workspace", exclusive=True)
     async def _refresh_workspace(self) -> None:
@@ -799,6 +910,16 @@ class MaxAIApp(App[None]):
         # 1. Esc first closes what is open on top: the editor, panel, typing, menu.
         if isinstance(self.screen, (SettingsScreen, PanelScreen)):
             self.screen.action_leave()
+            return
+        if isinstance(self.screen, HelpScreen):
+            self.screen.dismiss()
+            return
+        if self.query_one("#preview").display:
+            self.query_one("#preview").display = False
+            self.query_one("#workspace-files").focus()
+            return
+        if self.query_one("#sidebar").display:
+            self.action_toggle_sidebar()
             return
         if self._info().display:
             self._info().hide()
@@ -1139,7 +1260,8 @@ class MaxAIApp(App[None]):
             return
         # 2. The CLI's own commands.
         if command == "/help":
-            self._show("Help", self._help())
+            self._info().hide()
+            await self.push_screen(HelpScreen(self._help()))
         elif command in self.WINDOWS:
             await self._open(command)
         elif command == "/tasks":
@@ -1173,6 +1295,16 @@ class MaxAIApp(App[None]):
             self.exit()
         else:
             await self._write_system(f"Unknown command {command} — try /help.", style=ERROR)
+
+    @staticmethod
+    def _home_keys() -> Text:
+        """The keys under the start screen's box."""
+        line = Text()
+        for key, what in (("/help", "commands"), ("ctrl+b", "workspace"), ("shift+tab", "mode")):
+            line.append(key, style=f"bold {TEXT}")
+            line.append(f" {what}   ", style=DIM)
+        line.rstrip()
+        return line
 
     @staticmethod
     def _help() -> Text:
@@ -2205,3 +2337,27 @@ def cli(
         agent, show_thinking=show_thinking, initial_context=initial_context,
         store=store, user_id=user_id, session_id=session_id,
     ))
+
+
+class HelpScreen(ModalScreen[None]):
+    """/help in a window of its own over the chat, as opencode opens its dialogs."""
+
+    DEFAULT_CSS = f"""
+    HelpScreen {{ align: center middle; background: {BACKGROUND} 60%; }}
+    HelpScreen > VerticalScroll {{
+        width: 104; height: auto; max-height: 90%; padding: 1 2; background: {PANEL};
+        border: round {PRIMARY}; border-title-color: {TEXT}; border-title-style: bold;
+        border-subtitle-color: {MUTED}; scrollbar-size: 1 1; scrollbar-background: {PANEL};
+        scrollbar-color: {ELEMENT};
+    }}
+    """
+
+    def __init__(self, body: Text) -> None:
+        super().__init__()
+        self.body = body
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll() as box:
+            box.border_title = "Help"
+            box.border_subtitle = "esc close"
+            yield Static(self.body)

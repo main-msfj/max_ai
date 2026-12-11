@@ -29,6 +29,7 @@ from ..core.tool.display import (  # noqa: F401 — the CLI's app imports them f
 from ..types.todos import Todo
 from ..types.tool_call import ToolResult
 from .theme import (
+    BACKGROUND,
     BORDER,
     BORDER_SUBTLE,
     CODE,
@@ -44,6 +45,7 @@ from .theme import (
     SYSTEM,
     TEXT,
     WARNING,
+    blend,
     gradient,
 )
 
@@ -74,6 +76,43 @@ class WelcomeBox(Static):
             body.append(key, style=f"bold {PRIMARY}")
             body.append(f" {what}   ", style=DIM)
         super().__init__(body)
+
+
+class HomeLogo(Static):
+    """The start screen's logo: max_ai's own, centered above the box."""
+
+    DEFAULT_CSS = """
+    HomeLogo { width: 100%; height: auto; margin: 0 0 2 0; content-align: center middle; text-align: center; }
+    """
+    # Each letter is 6 rows of pixels; two rows make one line of half blocks.
+    LETTERS: t.ClassVar[dict[str, list[str]]] = {
+        "m": [".....", "#####", "#.#.#", "#.#.#", "#.#.#", "#.#.#"],
+        "a": ["....", "####", "...#", "####", "#..#", "####"],
+        "x": ["....", "#..#", "#..#", ".##.", "#..#", "#..#"],
+        "i": ["#", ".", "#", "#", "#", "#"],
+    }
+
+    @classmethod
+    def lines(cls, word: str) -> list[str]:
+        out = []
+        for row in range(3):
+            line = ""
+            for char in word:
+                pixels = cls.LETTERS[char]
+                for x in range(len(pixels[0])):
+                    top, bottom = pixels[2 * row][x] == "#", pixels[2 * row + 1][x] == "#"
+                    line += "█" if top and bottom else "▀" if top else "▄" if bottom else " "
+                line += " "
+            out.append(line)
+        return out
+
+    def __init__(self, **kwargs: t.Any) -> None:
+        body = Text(justify="center")
+        # max_ai's own logo, with its colors, as the banner draws it.
+        for left, right in LOGO:
+            body.append_text(gradient(left + right))
+            body.append("\n")
+        super().__init__(body, **kwargs)
 
 
 class UserBlock(Static):
@@ -1001,7 +1040,11 @@ class ToolBlock(Vertical):
     def _diff(self, opened: bool) -> tuple[list[Text], int]:
         """The lines this call changes and how many more are hidden. Folded,
         a few of them, from just before the first one that changes."""
-        lines = list(self.diff(self.changed, first_line(self.tool_name, self.result)).split("\n"))
+        # Each changed line is painted to the edge of the card: 2+2+2 of margin,
+        # border and padding, 5 of the IN label.
+        width = max(self.size.width - 11, 20) if self.size.width else None
+        start = first_line(self.tool_name, self.result)
+        lines = list(self.diff(self.changed, start, width=width).split("\n"))
         if opened:
             return lines, 0
         first = next((n for n, (mark, _) in enumerate(self.changed) if mark != " "), 0)
@@ -1009,20 +1052,32 @@ class ToolBlock(Vertical):
         return shown, len(lines) - len(shown)
 
     @staticmethod
-    def diff(changed: list[tuple[str, str]], start: int | None, limit: int | None = None) -> Text:
+    def diff(
+        changed: list[tuple[str, str]], start: int | None, limit: int | None = None,
+        width: int | None = None,
+    ) -> Text:
         """The lines a file tool changes: red out, green in, each with its
-        line of the file when ``start`` is known. At most ``limit`` of them."""
+        line of the file when ``start`` is known. At most ``limit`` of them.
+        With ``width``, a line that changes has its background tinted to it."""
         lines = changed if limit is None else changed[:limit]
         # A line that leaves is counted in the old file; the others in the new one.
         old = new = start or 0
         shown = Text()
+        tint = {"+": blend(BACKGROUND, SUCCESS, 0.16), "-": blend(BACKGROUND, ERROR, 0.16)}
         for index, (mark, line) in enumerate(lines):
             shown.append("\n" if index else "")
+            row = Text()
             if start is not None:
-                shown.append(f"{old if mark == '-' else new:>4} ", style=DIM)
+                row.append(f"{old if mark == '-' else new:>4} ", style=DIM)
             old, new = old + (mark != "+"), new + (mark != "-")
             style = {"+": SUCCESS, "-": ERROR}.get(mark, MUTED)
-            shown.append(f"{'−' if mark == '-' else mark} {line}", style=style)
+            row.append(f"{'−' if mark == '-' else mark} ", style=f"bold {style}")
+            row.append(line, style=style)
+            if width and mark in tint:
+                row.truncate(width, overflow="ellipsis")
+                row.pad_right(width - row.cell_len)
+                row.stylize(f"on {tint[mark]}")
+            shown.append_text(row)
         if len(lines) < len(changed):
             shown.append(f"\n… (+{len(changed) - len(lines)} lines)", style=DIM)
         return shown
@@ -1118,6 +1173,11 @@ class ToolBlock(Vertical):
         lines = [Text(line, style=TEXT if opened else MUTED) for line in printed]
         shown = lines if opened else lines[: self.PREVIEW_LINES]
         return self.rows("OUT", shown, len(lines) - len(shown))
+
+    def on_resize(self) -> None:
+        # The tint of a changed line goes to the card's edge, wherever that is now.
+        if self.changed:
+            self._redraw()
 
     def _redraw(self) -> None:
         title, given, output = self._part("title"), self._part("input"), self._part("output")

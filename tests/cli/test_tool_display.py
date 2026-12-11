@@ -303,3 +303,12 @@ async def test_the_key_that_sends_to_the_background_is_on_the_approval_line_whil
         await pilot.pause(0.1)
         assert not any("send to" in line for line in lines())
         assert "○ bash: approved once" in lines() and app._approved == {} and app._own_lines == set()
+
+
+def test_a_changed_line_is_tinted_to_the_width_it_is_given():
+    shown = ToolBlock.diff([("-", "old"), ("+", "new"), (" ", "same")], 1, width=20)
+    lines = shown.plain.splitlines()
+    assert [len(line) for line in lines[:2]] == [20, 20]
+    assert lines[2].rstrip() == lines[2]  # an unchanged line is not painted
+    painted = [span for span in shown.spans if "on #" in str(span.style)]
+    assert len(painted) == 2
