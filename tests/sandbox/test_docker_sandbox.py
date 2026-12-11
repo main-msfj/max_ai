@@ -199,17 +199,16 @@ async def test_the_model_s_commands_have_no_privileges(docker):
     ):
         refused = await sandbox.execute_command(command)
         assert refused.exit_code != 0, command
-    # The harness still reads them: the rules and the installed skills.
-    assert await sandbox.permissions() == {} and await sandbox.installed_skills() == {}
+    # The harness still reads it: the installed skills.
+    assert await sandbox.installed_skills() == {}
 
 
 @needs_docker
 async def test_only_the_harness_writes_the_settings_and_the_skills(docker, skill_archive):
     sandbox = docker()
     await sandbox.prepare()
-    await sandbox.add_permission("allow", "bash(ls)")
     await sandbox.install_skill("pdf", "k1", skill_archive({"SKILL.md": b"# pdf"}))
-    assert (await sandbox.permissions())["allow"] == ["bash(ls)"]
+    assert (await sandbox.installed_skills())["pdf"]["key"] == "k1"
     # The model's user reads and runs the skill; it cannot change it.
     skill = sandbox.layout.skills / "pdf"
     assert (await sandbox.execute_command(f"cat {skill}/SKILL.md")).exit_code == 0

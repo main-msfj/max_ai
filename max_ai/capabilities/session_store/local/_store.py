@@ -8,6 +8,7 @@ import typing as t
 from pathlib import Path
 
 from ....base.session_store import CoreSessionStore
+from ....core.messages import Message
 from ....core.model.session import SessionInfo
 from ....types.run_context import RunContext
 from ._model import LocalSessionStoreConfig
@@ -43,7 +44,8 @@ class LocalSessionStore(CoreSessionStore):
         payload = await asyncio.to_thread(_read, path)
         return None if payload is None else RunContext.model_validate_json(payload)
 
-    async def _save(self, ctx: RunContext, info: SessionInfo) -> None:
+    async def _save(self, ctx: RunContext, info: SessionInfo, removed: t.Sequence[Message]) -> None:
+        # The whole context in one file: what a compaction took out is not kept.
         path, meta = self._paths(ctx.user_id, ctx.session_id or "")
         await asyncio.to_thread(_write_atomic, path, ctx.model_dump_json())
         await asyncio.to_thread(_write_atomic, meta, info.model_dump_json())

@@ -124,27 +124,37 @@ class MongoDBSessionStore(CoreSessionStore):
         doc = await self._collection.find_one(key, {"_id": 0, "message_count": 1})
         return [] if doc is None else await self._read(key, 0, doc["message_count"])
 
-    async def _save(self, ctx: RunContext, info: SessionInfo) -> None:
+    async def _save(self, ctx: RunContext, info: SessionInfo, removed: t.Sequence[Message]) -> None:
+        from pymongo import ReplaceOne
+
         key = {"user_id": info.user_id, "session_id": info.session_id}
         # 1. At the last save: where the window began, and how many messages there were.
         was = await self._collection.find_one(key, {"_id": 0, "window_from": 1, "message_count": 1})
+        count = was["message_count"] if was is not None else 0
         # 2. Only the new messages are added. A compaction moved the window: the few
-        #    it kept are written again (a provider's signed thinking left them).
+        #    it kept are written again (a provider's signed thinking left them), after
+        #    the ones it took out before they were ever saved.
         first = ctx.window_from
         if was is not None and was["window_from"] == ctx.window_from:
-            first = was["message_count"]
-        await self._messages.delete_many({**key, "seq": {"$gte": first}})
+            first = count
+        lost = self.unsaved(ctx, removed, count)
+        start = first - len(lost)
         new = [
-            {**key, "seq": first + n, "message": message.model_dump_json()}
-            for n, message in enumerate(ctx.messages[first - ctx.window_from :])
+            {**key, "seq": start + n, "message": message.model_dump_json()}
+            for n, message in enumerate([*lost, *ctx.messages[first - ctx.window_from :]])
         ]
+        # Each takes its place, none is deleted first: a save cut here loses nothing.
         if new:
-            await self._messages.insert_many(new)
-        # 3. The state last, whole: a save cut before it leaves the conversation as it was.
+            await self._messages.bulk_write(
+                [ReplaceOne({**key, "seq": doc["seq"]}, doc, upsert=True) for doc in new]
+            )
+        # 3. The state, whole: from here the new messages are the conversation.
         state = ctx.model_dump_json(exclude=self.NOT_STATE)
         await self._collection.replace_one(
             key, {**info.model_dump(), "window_from": ctx.window_from, "state": state}, upsert=True,
         )
+        # 4. Past the count: of an earlier save that was cut. Nobody reads them.
+        await self._messages.delete_many({**key, "seq": {"$gte": info.message_count}})
 
     async def _list(self, user_id: str) -> t.Iterable[SessionInfo]:
         cursor = self._collection.find({"user_id": user_id}, _INFO_FIELDS)
@@ -152,6 +162,7 @@ class MongoDBSessionStore(CoreSessionStore):
 
     async def _delete(self, user_id: str, session_id: str) -> bool:
         key = {"user_id": user_id, "session_id": session_id}
-        await self._messages.delete_many(key)
+        # The session first: messages left without one are read by nobody.
         result = await self._collection.delete_one(key)
+        await self._messages.delete_many(key)
         return result.deleted_count > 0

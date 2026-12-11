@@ -2,7 +2,6 @@
 
 from .a2a import A2AAgentError, A2AConfigError, A2AError
 from .client import ClientError
-from .context import ChatHistoryError
 from .embeddings import EmbeddingError
 from .harness import HarnessError
 from .mcp import (
@@ -28,7 +27,6 @@ __all__ = [
     "A2AAgentError",
     "A2AConfigError",
     "A2AError",
-    "ChatHistoryError",
     "ClientError",
     "EmbeddingError",
     "HarnessError",

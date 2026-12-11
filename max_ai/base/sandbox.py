@@ -84,7 +84,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
 
     # What only the harness does: these read or write setting.json, or write the skills.
     HARNESS_OPS: t.ClassVar[frozenset[str]] = frozenset({
-        "create", "install", "permit", "unpermit", "settings",
+        "create", "install", "settings",
     })
     isolated: t.ClassVar[bool] = False  # True when a command cannot reach the host's own files
     TASK_LIST_SECONDS: t.ClassVar[float] = 20  # a look is short: it must not keep a sandbox on
@@ -283,25 +283,6 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
                 )
                 outdated.append(name)
         return outdated
-
-    async def permissions(self) -> dict[str, list[str]]:
-        """The user's rules in ``setting.json``: ``allow``, ``ask`` and ``deny``."""
-        answer = await self._run("settings", settings=str(self.layout.settings))
-        return answer["settings"].get("permissions", {})
-
-    async def add_permission(self, kind: str, rule: str) -> None:
-        """Keep ``rule`` in the ``kind`` list (allow, ask or deny) of ``setting.json``."""
-        await self._run(
-            "permit", settings=str(self.layout.settings), lock=str(self.layout.lock),
-            kind=kind, rule=rule,
-        )
-
-    async def remove_permission(self, kind: str, rule: str) -> None:
-        """Take ``rule`` out of the ``kind`` list (allow, ask or deny) of ``setting.json``."""
-        await self._run(
-            "unpermit", settings=str(self.layout.settings), lock=str(self.layout.lock),
-            kind=kind, rule=rule,
-        )
 
     async def installed_skills(self) -> dict[str, dict[str, str]]:
         """What ``setting.json`` says is installed: name → its ``key`` and

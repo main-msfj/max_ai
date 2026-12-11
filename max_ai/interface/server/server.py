@@ -279,6 +279,7 @@ class AgentServer:
         ctx = talk.ctx
         ended: Sent = {"event_type": "stopped"}  # how the turn ended, told last
         calls = compactions = 0  # of every run of this turn
+        runs: list[LoopState] = []  # each keeps what its compactions took out, for the store
         try:
             while True:
                 # 1. One run of the agent.
@@ -286,6 +287,7 @@ class AgentServer:
                 events = self.agent.run_stream_events(text, ctx, state=state, stream=True)
                 if begun is not None:
                     (events, state), begun = begun, None
+                runs.append(state)
                 async for event in events:
                     talk.tell(event)
                 calls, compactions = calls + state.iteration, compactions + state.compactions
@@ -321,7 +323,7 @@ class AgentServer:
         finally:
             talk.ending = True
             try:
-                await self.store.save(ctx)
+                await self.store.save(ctx, [message for run in runs for message in run.removed])
             except Exception as error:  # noqa: BLE001 — said, not hidden
                 ended = {"event_type": "failed", "error": f"the conversation could not be saved: {error}"}
             # Background tasks still run: the one that ends starts its own turn.

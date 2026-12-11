@@ -1,6 +1,5 @@
 import pytest
 
-from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.core.harness.permission import Action, Permissions, Source
 
 ASK, RUN, DENY, DEFAULT = Action.ASK, Action.ALLOW, Action.DENY, Action.NONE
@@ -45,19 +44,6 @@ def test_file_tools_follow_the_rules_and_the_settings_are_always_asked():
     assert rules.decide("read_file", {"path": "notes.md"}).action is DEFAULT
     assert not Permissions().can_be_kept("bash", {"command": "rm x"})
     assert Permissions().can_be_kept("bash", {"command": "ls"})
-
-
-async def test_a_rule_is_kept_once_and_can_be_taken_out(tmp_path):
-    box = LocalSandbox(str(tmp_path)).bind("u")
-    await box.prepare()
-    assert await box.permissions() == {}
-    await box.add_permission("allow", "bash(pytest -q)")
-    await box.add_permission("allow", "bash(pytest -q)")
-    assert await box.permissions() == {"allow": ["bash(pytest -q)"]}
-    assert Permissions(rules=await box.permissions()).decide("bash", {"command": "pytest -q"}).action is RUN
-    await box.remove_permission("allow", "bash(pytest -q)")
-    await box.remove_permission("deny", "bash(rm*)")  # not there: nothing changes
-    assert await box.permissions() == {"allow": []}
 
 
 def test_always_keeps_one_rule_the_command_the_user_saw():

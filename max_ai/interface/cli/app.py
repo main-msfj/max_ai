@@ -1040,6 +1040,7 @@ class MaxAIApp(App[None]):
             return
         # A server of the CLI's own ends with it: no turn or watch goes on, and its spans are closed.
         for talk in self.server.talks.values():
+            talk.left = True  # a turn cancelled here starts no watch on its way out
             for running in (talk.watch, talk.job):
                 if running is not None:
                     running.cancel()
@@ -2091,6 +2092,10 @@ class MaxAIApp(App[None]):
             talk = await self.server.open(session_id)
         except Exception as error:  # noqa: BLE001 — the store failed: nothing is switched
             await self._write_system(f"Could not open session {session_id}: {error}", style=ERROR)
+            return
+        # The one asked for is the one open: leaving it would stop its watch for good.
+        if talk is self.talk:
+            await self._write_system(f"Session {session_id} is the one open now.")
             return
         self._stop_hearing()
         self.server.leave(self.talk)

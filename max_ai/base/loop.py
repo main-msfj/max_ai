@@ -56,6 +56,7 @@ class LoopState(BaseModel):
     compactions: int = 0  # times the conversation was compacted in this run
     last_calls: str = ""  # the tool calls of the last round, as text
     repeats: int = 0  # rounds in a row with those same calls
+    removed: list[Message] = Field(default_factory=list[Message])  # what compactions took out in this run
 
     @property
     def text(self) -> str:
@@ -622,6 +623,7 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
         if not result.changed:
             return None
         # A provider may refuse its old thinking once the conversation changed.
+        state.removed += ctx.messages[: result.removed]  # for a store that keeps them all
         ctx.messages[:] = client.edited(result.messages)
         ctx.window_from += result.removed  # they stay in the store, out of the window
         ctx.summary = result.summary

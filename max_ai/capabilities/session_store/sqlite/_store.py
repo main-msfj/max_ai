@@ -110,6 +110,7 @@ class SQLiteSessionStore(CoreSessionStore):
         key = (user_id, session_id)
 
         def work(db: sqlite3.Connection) -> RunContext | None:
+            db.execute("BEGIN")  # one snapshot for the state and its messages
             # 1. The state.
             row = db.execute(f"SELECT state FROM sessions {self.OF}", key).fetchone()
             if row is None:
@@ -129,7 +130,7 @@ class SQLiteSessionStore(CoreSessionStore):
         rows = await self._run(f"SELECT message FROM messages {self.OF} ORDER BY seq", (user_id, session_id))
         return self._read(rows)
 
-    async def _save(self, ctx: RunContext, info: SessionInfo) -> None:
+    async def _save(self, ctx: RunContext, info: SessionInfo, removed: t.Sequence[Message]) -> None:
         key = (info.user_id, info.session_id)
         state = ctx.model_dump_json(exclude=self.NOT_STATE)
 
@@ -138,15 +139,19 @@ class SQLiteSessionStore(CoreSessionStore):
             was = db.execute(
                 f"SELECT json_extract(state, '$.window_from'), message_count FROM sessions {self.OF}", key
             ).fetchone()
+            count = was[1] if was is not None else 0
             # 2. Only the new messages are added. A compaction moved the window: the few
-            #    it kept are written again (a provider's signed thinking left them).
-            first = was[1] if was is not None and was[0] == ctx.window_from else ctx.window_from
-            db.execute(f"DELETE FROM messages {self.OF} AND seq >= ?", (*key, first))
+            #    it kept are written again (a provider's signed thinking left them), after
+            #    the ones it took out before they were ever saved.
+            first = count if was is not None and was[0] == ctx.window_from else ctx.window_from
+            lost = self.unsaved(ctx, removed, count)
+            start = first - len(lost)
+            db.execute(f"DELETE FROM messages {self.OF} AND seq >= ?", (*key, start))
             db.executemany(
                 "INSERT INTO messages (user_id, session_id, seq, message) VALUES (?, ?, ?, ?)",
                 [
-                    (*key, first + n, message.model_dump_json())
-                    for n, message in enumerate(ctx.messages[first - ctx.window_from :])
+                    (*key, start + n, message.model_dump_json())
+                    for n, message in enumerate([*lost, *ctx.messages[first - ctx.window_from :]])
                 ],
             )
             # 3. The state, whole: it is small.

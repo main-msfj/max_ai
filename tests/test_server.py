@@ -21,7 +21,7 @@ from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.config import setting
-from max_ai.core.messages import AssistantMessage, ToolCall
+from max_ai.core.messages import AssistantMessage, Message, ToolCall
 from max_ai.core.model.session import SessionInfo
 from max_ai.interface.server import AgentServer, Talk
 from max_ai.types.run_context import RunContext
@@ -275,13 +275,13 @@ class Store(SQLiteSessionStore):
     broken = False
     during: t.Callable[[], None] | None = None  # called once, while the save runs
 
-    async def save(self, ctx: RunContext) -> SessionInfo:
+    async def save(self, ctx: RunContext, removed: t.Sequence[Message] = ()) -> SessionInfo:
         during, self.during = self.during, None
         if during is not None:
             during()
         if self.broken:
             raise OSError("disk full")
-        return await super().save(ctx)
+        return await super().save(ctx, removed)
 
 
 async def hosted(tmp_path: Path, *replies: AssistantMessage) -> tuple[AgentServer, Store, list[t.Any], asyncio.Task[None]]:
@@ -418,9 +418,9 @@ async def test_a_turn_is_saved_once_and_a_full_conversation_takes_no_more(tmp_pa
     store.during = None
     kept = store.save
 
-    async def counted(ctx: RunContext) -> SessionInfo:
+    async def counted(ctx: RunContext, removed: t.Sequence[Message] = ()) -> SessionInfo:
         saves.append(len(ctx.messages))
-        return await kept(ctx)
+        return await kept(ctx, removed)
 
     monkeypatch.setattr(store, "save", counted)
     talk = await served.open("s1")

@@ -1,10 +1,12 @@
 """A session store of your own: four methods over any storage."""
 
 import asyncio
+from collections.abc import Sequence
 
 from max_ai.agents import Agent
 from max_ai.base.session_store import CoreSessionStore
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
+from max_ai.core.messages import Message
 from max_ai.core.model.session import SessionInfo
 from max_ai.types.run_context import RunContext
 
@@ -18,8 +20,9 @@ class InMemorySessionStore(CoreSessionStore):
         kept = self.sessions.get((user_id, session_id))
         return kept[0] if kept else None
 
-    async def _save(self, ctx: RunContext, info: SessionInfo) -> None:
+    async def _save(self, ctx: RunContext, info: SessionInfo, removed: Sequence[Message]) -> None:
         # ``info`` is the listing entry the base class already wrote: title, counts.
+        # ``removed`` is what compactions took out; the whole ``ctx`` is kept, so it is not used.
         self.sessions[(ctx.user_id, ctx.session_id or "")] = (ctx, info)
 
     async def _list(self, user_id: str) -> list[SessionInfo]:

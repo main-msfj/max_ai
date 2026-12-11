@@ -108,7 +108,6 @@ async def test_the_model_s_commands_have_no_privileges(e2b, skill_archive):
     sandbox = e2b()
     await sandbox.prepare()
     layout = sandbox.layout
-    await sandbox.add_permission("allow", "bash(ls)")
     await sandbox.install_skill("pdf", "k1", skill_archive({"SKILL.md": b"# pdf"}))
     assert (await sandbox.execute_command("id -un")).stdout.strip() == "agent"
 
@@ -128,7 +127,8 @@ async def test_the_model_s_commands_have_no_privileges(e2b, skill_archive):
     ):
         refused = await sandbox.execute_command(command)
         assert refused.exit_code != 0, command
-    assert (await sandbox.permissions())["allow"] == ["bash(ls)"]
+    # What the harness wrote there is as it left it.
+    assert (await sandbox.installed_skills())["pdf"]["key"] == "k1"
     assert (await sandbox.execute_command(f"cat {layout.skills}/pdf/SKILL.md")).stdout == "# pdf"
 
 
