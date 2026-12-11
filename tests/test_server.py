@@ -174,6 +174,7 @@ async def test_what_cannot_be_served_is_refused(tmp_path):
         assert (await http.post("/sessions/s1/answer", json={"call_id": "c1"})).status_code == 400
         # No route changes permissions or settings.
         assert (await http.post("/sessions/s1/permissions", json={})).status_code == 404
+        assert (await http.post("/sessions/s1/tasks/stop", json={"type": "nope", "id": "1"})).status_code == 400
 
 
 def test_without_a_store_the_conversations_go_to_the_users_folder(tmp_path):
@@ -188,3 +189,56 @@ def test_without_a_store_the_conversations_go_to_the_users_folder(tmp_path):
 def test_a_user_that_cannot_be_a_key_is_refused(tmp_path, user):
     with pytest.raises(ValueError, match="user_id"):
         AgentServer(Agent("a", "d", "i", FakeClient()), SQLiteSessionStore(tmp_path / "s.db"), user)
+
+
+async def test_the_history_the_sessions_and_the_tasks_are_given(tmp_path, monkeypatch):
+    monkeypatch.setattr(setting, "harness_task_watch_seconds", 0.5)
+    replies = (bash("sleep 30", background=True), say("started"), say("after"))
+    async with serving(tmp_path, *replies) as (served, http, listener):
+        await http.post("/sessions/s1/messages", json={"text": "run it"})
+        await listener.until("waiting")
+        await http.post("/sessions/s1/approve", json={"call_id": "c1", "approve": True})
+        await listener.until("done")
+        # 1. The history is the conversation as it is kept.
+        history = (await http.get("/sessions/s1")).json()
+        assert history["session_id"] == "s1" and history["messages"][-1]["content"] == "started"
+        # 2. The saved conversations of the user.
+        assert [s["session_id"] for s in (await http.get("/sessions")).json()["sessions"]] == ["s1"]
+        # 3. Its background task, stopped by the user: no turn starts for it.
+        tasks = (await http.get("/sessions/s1/tasks")).json()["tasks"]
+        assert [(task["type"], task["state"]) for task in tasks] == [("bash", "running")]
+        stopped = await http.post("/sessions/s1/tasks/stop", json={"type": "bash", "id": tasks[0]["id"]})
+        assert stopped.json() == {"stopped": True}
+        assert (await http.get("/sessions/s1/tasks")).json()["tasks"][0]["state"] == "stopped"
+        await asyncio.sleep(1.5)
+        assert len(listener.told("done")) == 1
+        assert (await http.post("/sessions/s1/tasks/stop", json={"type": "bash", "id": "zz"})).status_code == 400
+        # 4. Deleted: it is no longer among the saved ones.
+        assert (await http.delete("/sessions/s1")).json() == {"deleted": True}
+        assert (await http.get("/sessions")).json()["sessions"] == []
+
+
+async def test_a_host_in_this_process_is_told_the_events_themselves(tmp_path):
+    (tmp_path / "work").mkdir()
+    agent = Agent("a", "d", "i", FakeClient(bash("echo hi"), say("done it")), toolset=[BashTool()],
+                  sandbox=LocalSandbox(str(tmp_path / "work")))
+    served = AgentServer(agent, SQLiteSessionStore(tmp_path / "s.db"))
+    served.start()
+    talk = await served.open("s1")
+    told: list[t.Any] = []
+
+    async def listen() -> None:
+        async for said in served.listen(talk):
+            told.append(said)
+
+    ear = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    served.send(talk, "run it")
+    await talk.job
+    assert told[-1]["event_type"] == "waiting" and not isinstance(told[0], dict)
+    # "Always" is the host's to give: the rule is kept in what the user chose.
+    assert await served.approve(talk, "c1", True, always=True) is True
+    await talk.job
+    assert told[-1]["text"] == "done it" and agent.policy.permission.allow == ["bash(echo hi)"]
+    ear.cancel()
+    await served.close()

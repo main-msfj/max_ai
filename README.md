@@ -701,16 +701,26 @@ no route that changes permissions or settings.
 
 | Route | What it does |
 |---|---|
+| `GET /sessions` | the saved conversations, newest first |
+| `GET /sessions/{id}` | the conversation as it is kept (the whole context) |
+| `DELETE /sessions/{id}` | stop it and forget it |
 | `POST /sessions/{id}/messages` `{"text"}` | what the user says; a turn that runs reads it at its next step |
 | `GET /sessions/{id}/events` | what happens, as it happens (SSE): every event, then `waiting`, `done`, `stopped` or `failed` |
 | `POST /sessions/{id}/approve` `{"call_id", "approve"}` | approve or deny one call, this once |
 | `POST /sessions/{id}/answer` `{"call_id", "answers"}` | answer a question (`{"accept", "comment"}` for a plan) |
 | `POST /sessions/{id}/stop` | stop the turn that runs |
 | `GET /sessions/{id}/spans` | the turns, newest first, each with its spans (needs `TracingMiddleware`) |
+| `GET /sessions/{id}/tasks` | its background tasks and how each is now |
+| `POST /sessions/{id}/tasks/stop` `{"type", "id"}` | stop one background task |
+| `POST /sessions/{id}/background` | stop waiting for the command the turn runs |
 
 It saves the conversation after each batch of tools and each turn, and watches the
 background tasks: one that ends starts its own turn. Without a `store` it keeps
 them in `~/.max_ai/sessions/<agent name>.db`.
+
+Each route is a thin cover over a method of `AgentServer` (`open`, `send`, `listen`,
+`approve`, `answer`, `stop`, `tasks`...), so a host in the same process calls those
+and is told the events themselves. `start()` and `close()` are its to call then.
 
 ## Configuration
 
