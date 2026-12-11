@@ -320,3 +320,8 @@ def test_an_opened_change_keeps_its_long_lines_whole():
     whole = ToolBlock.diff([("+", long)], None, width=20, clip=False).plain
     assert cut.endswith("…") and len(cut) == 20
     assert whole == f"+ {long}"
+
+
+def test_a_tab_in_a_changed_line_counts_toward_its_width():
+    shown = ToolBlock.diff([("+", "\tABCDEFGHIJKLMNOPQRSTUVWXYZ")], 5, width=20).plain
+    assert "\t" not in shown and shown.endswith("…") and len(shown) == 20

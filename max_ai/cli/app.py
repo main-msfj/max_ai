@@ -354,12 +354,13 @@ class MaxAIApp(App[None]):
         await self._mount(NoteLine(self._start_line()))
         # 2. The session to open, then the skills (they may be downloaded).
         transcript = self._transcript()
-        shown = len(transcript.children)
+        shown = list(transcript.children)
         if self.store is not None:
             await self._open_session_on_start()
         # 3. Nothing said yet: the start screen, the box in the middle as opencode's.
-        #    A session opened or a notice about it keeps the chat in sight.
-        if len(transcript.children) == shown:
+        #    A session opened or a notice about it keeps the chat in sight: the
+        #    same widgets, not just as many, mean nothing was added or restored.
+        if list(transcript.children) == shown:
             for child in list(transcript.children):
                 if isinstance(child, WelcomeBox):
                     await child.remove()
@@ -870,6 +871,9 @@ class MaxAIApp(App[None]):
                 file = (root / path).resolve()
                 if not file.is_relative_to(root):
                     raise OSError(f"{path} is outside the workspace")
+                # A pipe or a device would wait before the first byte.
+                if not file.is_file():
+                    raise OSError(f"{path} is not a regular file")
                 with file.open("rb") as handle:
                     return handle.read(self.PREVIEW_BYTES).decode(errors="replace")
 
@@ -880,7 +884,7 @@ class MaxAIApp(App[None]):
         # a link to a file of the harness shows nothing.
         command = (
             f"ws=$(realpath -e -- {workspace}) && f=$(realpath -e -- {workspace}/{shlex.quote(path)}) && "
-            f'case "$f" in "$ws"/*) head -c {self.PREVIEW_BYTES} -- "$f" ;; *) exit 3 ;; esac'
+            f'[ -f "$f" ] && case "$f" in "$ws"/*) head -c {self.PREVIEW_BYTES} -- "$f" ;; *) exit 3 ;; esac'
         )
         result = await box.execute_command(command)
         if result.timed_out or result.exit_code != 0:
@@ -2002,8 +2006,10 @@ class MaxAIApp(App[None]):
         # Drawn whole: this conversation gets its own watch. Cut short, it waits for a turn.
         self._watched = False
         self._refresh_usage()
-        # The panel follows the session's folder; a file of the last one is not left open.
+        # The panel follows the session's folder; a file of the last one is not
+        # left open, nor its list to pick from while the new one is read.
         self._close_preview()
+        self.query_one("#workspace-files", WorkspaceTree).clear()
         self._refresh_workspace()
 
     def _answer_open_calls(self) -> None:

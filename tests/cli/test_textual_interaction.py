@@ -1,6 +1,7 @@
 """Real key/button interactions with the Textual CLI."""
 
 import asyncio
+import os
 
 import pytest
 from textual.widgets import Static, TextArea
@@ -249,6 +250,21 @@ async def test_the_start_screen_shows_until_something_is_said(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_resumed_one_message_session_stays_in_sight(tmp_path):
+    from max_ai.capabilities.session_store import LocalSessionStore
+
+    store = LocalSessionStore(tmp_path / "sessions")
+    await store.save(RunContext(user_id="marvin", session_id="one", messages=[UserMessage(source="marvin", content="hola")]))
+    agent = Agent("test", "d", "i", EchoLLM(), sandbox=LocalSandbox(str(tmp_path / "work")))
+    app = MaxAIApp(agent, store=store, user_id="marvin", session_id="one")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        # As many widgets as at the start (the message and the notice), but not the same ones.
+        assert not app.query_one("#main").has_class("-home")
+        assert app.query_one("#transcript").display
+
+
+@pytest.mark.asyncio
 async def test_the_workspace_panel_opens_a_text_file_and_names_a_pdf(tmp_path):
     app = make_app(tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
@@ -275,6 +291,12 @@ async def test_the_workspace_panel_opens_a_text_file_and_names_a_pdf(tmp_path):
         await pilot.pause(0.3)
         body = str(app.query_one("#preview-body", Static).render())
         assert "Could not read" in body and "not for the panel" not in body
+        os.mkfifo(root / "pipe")
+        app._open_file("app.py")
+        await pilot.pause(0.3)
+        app._open_file("pipe")  # a pipe is not opened: it would wait for a writer
+        await pilot.pause(0.3)
+        assert "Could not read" in str(app.query_one("#preview-body", Static).render())
         await pilot.press("escape")
         await pilot.pause()
         assert not app.query_one("#preview").display

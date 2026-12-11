@@ -1075,6 +1075,8 @@ class ToolBlock(Vertical):
             row.append(f"{'−' if mark == '-' else mark} ", style=f"bold {style}")
             row.append(line, style=style)
             if width and mark in tint:
+                # A tab is measured as no width until it is expanded.
+                row.expand_tabs(4)
                 if clip:
                     row.truncate(width, overflow="ellipsis")
                 row.pad_right(max(0, width - row.cell_len))
