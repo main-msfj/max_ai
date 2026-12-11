@@ -14,6 +14,7 @@ import shlex
 import tempfile
 import time
 import typing as t
+from contextlib import suppress
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -562,9 +563,11 @@ class MaxAIApp(App[None]):
         except OSError as error:
             return f"Your permissions were not saved ({file}): {error}"
         finally:
-            # Not put in place: it is not left behind.
+            # Not put in place: it is not left behind. Failing to remove it is not said:
+            # what the user is told is why the save failed.
             if made is not None:
-                made.unlink(missing_ok=True)
+                with suppress(OSError):
+                    made.unlink(missing_ok=True)
         return ""
 
     def _mode(self) -> PermissionMode:
