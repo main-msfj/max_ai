@@ -166,17 +166,32 @@ def test_an_agent_given_no_loop_gets_the_harness_one(monkeypatch):
     assert own.reasoning.max_iterations == 3
 
 
-async def test_the_harness_hook_shortens_a_result_longer_than_the_setting(monkeypatch):
-    monkeypatch.setattr(setting, "harness_tool_result_chars", 1_000)
+async def test_the_harness_hook_shortens_a_result_longer_than_its_share_of_the_window(
+    monkeypatch,
+):
+    monkeypatch.setattr(setting, "harness_tool_result_share", 0.01)
     record = ToolCallRecord(id="c1", tool_name="weather", parameters={})
     ctx = ToolContext(RunContext(user_id="u", session_id="s"))
 
-    short = ToolResult(tool_call_id="c1", success=True, result="a" * 900)
+    # 0.01 of 40,000 tokens at 3 characters each: 1,200 characters.
+    short = ToolResult(tool_call_id="c1", success=True, result="a" * 1_100)
     long = ToolResult(tool_call_id="c1", success=True, result="a" * 1_500)
-    hook = HarnessToolHook()
+    hook = HarnessToolHook(context_window=40_000)
 
     assert await hook.shorten(record, ctx, short) is short
-    assert "500 characters" in (await hook.shorten(record, ctx, long)).result
+    assert "[lines 1 to 2]" in (await hook.shorten(record, ctx, long)).result
+
+
+def test_the_harness_hook_limit_grows_with_the_context_window():
+    assert HarnessToolHook(context_window=128_000).max_result_chars == 5_760
+    assert HarnessToolHook(context_window=1_000_000).max_result_chars == 45_000
+
+
+def test_the_harness_hook_takes_the_line_width_and_read_lines_from_the_settings(monkeypatch):
+    monkeypatch.setattr(setting, "harness_tool_result_line_chars", 120)
+    monkeypatch.setattr(setting, "harness_read_file_lines", 90)
+    hook = HarnessToolHook()
+    assert (hook.line_chars, hook.read_lines) == (120, 90)
 
 
 def test_the_harness_compaction_takes_its_limits_from_the_settings(monkeypatch):

@@ -47,7 +47,9 @@ class BashTool(CoreTool):
         "as task {id}. You will be told when it ends; task_output shows what it "
         "has printed so far, stop_task stops it."
     )
-    MAX_OUTPUT_BYTES: t.ClassVar[int] = 30_000  # more is cut in the middle
+    # More never leaves the sandbox: it is cut there and kept in a log. Far above
+    # what the harness shows, so the model reads one cut, the harness's.
+    MAX_OUTPUT_BYTES: t.ClassVar[int] = 200_000
     DEFAULT_TIMEOUT: t.ClassVar[int] = 120  # seconds, when the model gives none
     MAX_TIMEOUT: t.ClassVar[int] = 600  # seconds the model can ask for
     MAX_SEEN: t.ClassVar[int] = 200  # files checked after a command; the rest, when written

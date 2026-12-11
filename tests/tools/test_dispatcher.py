@@ -2,6 +2,8 @@
 needs it, a sandbox. No Agent."""
 
 import asyncio
+import json
+from pathlib import Path
 
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.sandbox.local import LocalSandbox
@@ -267,11 +269,12 @@ async def test_a_result_that_fits_is_left_as_it_is():
     assert result.result == 3
 
 
-async def test_without_a_sandbox_a_long_result_is_cut_in_the_middle_and_says_so():
+async def test_without_a_sandbox_a_long_result_shows_its_ends_and_says_the_rest_is_lost():
     result = await ToolDispatcher(big_tools()).dispatch(call("export_report"), RunContext())
-    assert result.result.startswith("START") and "END" in result.result
-    assert len(result.result) < 41_000
-    assert f"{len(BIG):,} characters" in result.result and "were cut from the middle" in result.result
+    assert result.result.startswith("[lines 1 to ") and "END" in result.result
+    assert len(result.result) < 8_500
+    assert result.result.endswith("could not be saved, so the lines not shown are lost. "
+                                  "If you need them, run the tool again asking for less.]")
 
 
 async def test_with_a_sandbox_a_long_result_is_saved_whole_in_the_sessions_tmp(tmp_path):
@@ -281,7 +284,77 @@ async def test_with_a_sandbox_a_long_result_is_saved_whole_in_the_sessions_tmp(t
     ctx = RunContext(user_id="user-1", session_id="s1")
     result = await ToolDispatcher(big_tools(), sandbox).dispatch(record, ctx)
 
-    saved = tmp_path / ".agent/tmp/s1/tool_results" / f"{record.id}.txt"
-    assert saved.read_text() == BIG
-    assert str(saved) in result.result and len(result.result) < 5_000
-    assert result.result.startswith("START")
+    # One file: the long line split at the width, nothing lost.
+    folder = tmp_path / ".agent/tmp/s1/tool_results"
+    saved = folder / f"{record.id}.txt"
+    assert [path.name for path in folder.iterdir()] == [saved.name]
+    assert saved.read_text().replace("\n", "") == BIG
+    assert str(saved) in result.result and len(result.result) < 8_500
+    assert "START" in result.result and "END" in result.result
+
+
+async def shorten(tmp_path, text: str, sandbox: bool = True) -> tuple[str, list[Path]]:
+    """What the model reads of ``text`` through a hook with room for 1,000
+    characters, and the files saved for it."""
+    box = LocalSandbox(root=str(tmp_path)).bind("user-1")
+    await box.prepare()
+    hook = ToolHook()
+    hook.max_result_chars = 1_000
+    record = ToolCallRecord(id="c1", tool_name="export_report", parameters={})
+    tool_ctx = ToolContext(RunContext(user_id="user-1", session_id="s1"), box if sandbox else None)
+    result = ToolResult(tool_call_id="c1", success=True, result=text)
+    shown = (await hook.shorten(record, tool_ctx, result)).result
+    folder = tmp_path / ".agent/tmp/s1/tool_results"
+    return shown, sorted(folder.iterdir()) if folder.exists() else []
+
+
+async def test_a_long_result_shows_each_part_with_its_line_numbers(tmp_path):
+    text = "\n".join(f"row {number}" for number in range(1, 2001))
+    shown, files = await shorten(tmp_path, text)
+    lines = shown.splitlines()
+
+    # 1. The head, the gap and the tail, each with its line numbers.
+    head = int(lines[0].removeprefix("[lines 1 to ").removesuffix("]"))
+    assert lines[1] == "row 1" and lines[head] == f"row {head}"
+    gap = f"[lines {head + 1} to "
+    hidden = next(line for line in lines if line.startswith(gap))
+    last = int(hidden.removeprefix(gap).removesuffix(" are not shown here]"))
+    assert f"[lines {last + 1} to 2000]" in lines and lines[-3] == "row 2000"
+
+    # 2. The note says where the copy is and how to read the first hidden line.
+    assert len(files) == 1
+    assert lines[-1] == (
+        f"[This result has 2000 lines. It is saved whole at {files[0]}. "
+        f'To read a part: read_file("{files[0]}", offset={head + 1}, limit=250)]'
+    )
+
+
+async def test_the_saved_copy_has_the_line_numbers_the_note_tells(tmp_path):
+    text = "\n".join(f"row {number}" for number in range(1, 2001))
+    shown, files = await shorten(tmp_path, text)
+    head = int(shown.splitlines()[0].removeprefix("[lines 1 to ").removesuffix("]"))
+    # Short lines: the copy is what the tool gave, and its line head + 1 is the first hidden.
+    assert files[0].read_text() == text
+    assert files[0].read_text().splitlines()[head] == f"row {head + 1}"
+
+
+async def test_a_long_json_result_on_one_line_is_saved_indented(tmp_path):
+    rows = [{"id": number, "name": f"item {number}"} for number in range(200)]
+    shown, files = await shorten(tmp_path, json.dumps(rows))
+    saved = files[0].read_text()
+    assert saved == json.dumps(rows, indent=2)
+    assert '    "id": 0,' in shown
+
+
+async def test_a_long_line_that_is_not_json_is_split_at_the_width(tmp_path):
+    text = "".join(f"{number:04d}" for number in range(1_000))  # 4,000 characters, one line
+    _, files = await shorten(tmp_path, text)
+    saved = files[0].read_text().splitlines()
+    assert {len(line) for line in saved} == {200} and "".join(saved) == text
+
+
+async def test_without_a_sandbox_a_long_result_says_it_could_not_be_saved(tmp_path):
+    shown, files = await shorten(tmp_path, "\n".join(f"row {n}" for n in range(2000)), sandbox=False)
+    assert files == []
+    assert shown.endswith("[This result has 2000 lines. It could not be saved, so the lines "
+                          "not shown are lost. If you need them, run the tool again asking for less.]")

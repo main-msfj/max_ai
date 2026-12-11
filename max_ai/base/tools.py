@@ -34,6 +34,7 @@ class ToolContext:
 
     __slots__ = (
         "run_context", "sandbox", "emit_event", "deps", "cancellation", "skills", "to_background",
+        "max_result_chars",
     )
 
     def __init__(
@@ -44,6 +45,7 @@ class ToolContext:
         deps: dict[str, t.Any] | None = None,
         cancellation: CancellationToken | None = None,
         skills: t.Sequence[str] = (),
+        max_result_chars: int = 8_000,
     ) -> None:
         self.run_context = run_context
         self.sandbox = sandbox  # already bound to the user
@@ -52,6 +54,7 @@ class ToolContext:
         self.cancellation = cancellation  # for tools that leave something running
         self.skills = tuple(skills)  # the skills loaded for this agent: only these are read
         self.to_background = asyncio.Event()  # set: stop waiting, what runs goes on by itself
+        self.max_result_chars = max_result_chars  # more than this is cut by the harness
 
     @property
     def cancelled(self) -> bool:

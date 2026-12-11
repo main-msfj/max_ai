@@ -23,12 +23,13 @@ class ReadFileTool(CoreTool):
         "Read a file: code, text, a Jupyter notebook or a PDF. Returns its lines "
         "with their numbers; use offset and limit to read a long file in parts."
     )
-    MAX_LINES: t.ClassVar[int] = 2000  # lines one call returns at most
     MAX_LINE_CHARS: t.ClassVar[int] = 2000  # a longer line is cut
+    FOOTER_CHARS: t.ClassVar[int] = 100  # room kept for the line that says where to continue
 
     sandbox = True  # the files are there, not on the host
 
-    def __init__(self) -> None:
+    def __init__(self, max_lines: int = 250) -> None:
+        self.max_lines = max_lines  # lines one call returns at most
         super().__init__(
             name=self.TOOL_NAME,
             description=self.DESCRIPTION,
@@ -53,7 +54,7 @@ class ReadFileTool(CoreTool):
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": f"How many lines to read. Default and maximum {self.MAX_LINES}.",
+                    "description": f"How many lines to read. Default and maximum {self.max_lines}.",
                 },
             },
             "required": ["path"],
@@ -63,7 +64,7 @@ class ReadFileTool(CoreTool):
     async def execute(self, tool_request: ToolCallRecord, tool_ctx: ToolContext) -> ToolResult:
         path = tool_request.parameters["path"]
         first = tool_request.parameters.get("offset", 1)
-        limit = min(tool_request.parameters.get("limit", self.MAX_LINES), self.MAX_LINES)
+        limit = min(tool_request.parameters.get("limit", self.max_lines), self.max_lines)
 
         # 1. Where this session may read: its workspace, its tmp, the memory and
         #    the folders of the skills loaded for this agent, no other skill.
@@ -75,6 +76,7 @@ class ReadFileTool(CoreTool):
         request = {
             "path": path, "cwd": start, "first": first, "limit": limit,
             "width": self.MAX_LINE_CHARS,
+            "chars": tool_ctx.max_result_chars - self.FOOTER_CHARS,
             "allowed": [
                 paths["workspace"], paths["tmp"], str(sandbox.layout.memory),
                 *(str(sandbox.layout.skills / name) for name in tool_ctx.skills),
@@ -97,8 +99,7 @@ class ReadFileTool(CoreTool):
         tool_ctx.run_context.files_seen[FilesSeen.key(start, path)] = answer["sha256"]
 
         # 5. Tell the model when there is more, and where to continue.
-        total, lines = answer["total"], answer["lines"]
-        last = first + limit - 1
+        total, last, lines = answer["total"], answer["last"], answer["lines"]
         if not lines:
             return ToolResult.success_result(tool_request.id, f"{path} has {total} lines.")
         if last < total:

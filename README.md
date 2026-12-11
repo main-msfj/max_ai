@@ -741,7 +741,9 @@ ones the code uses today:
 | `HARNESS_RETRY_ATTEMPTS` | 3 | tries per model call |
 | `HARNESS_MAX_ITERATIONS` | 50 | model calls one turn may make |
 | `HARNESS_PARALLEL_TOOLS` | 8 | read-only calls of one reply that run at once |
-| `HARNESS_TOOL_RESULT_CHARS` | 40000 | a longer tool result is saved to a file and shown cut |
+| `HARNESS_TOOL_RESULT_SHARE` | 0.015 | share of the context window one tool result may take; a longer one is saved to a file and shown cut |
+| `HARNESS_TOOL_RESULT_LINE_CHARS` | 200 | longest line in the saved copy of a long tool result |
+| `HARNESS_READ_FILE_LINES` | 250 | lines `read_file` gives in one call at most |
 | `HARNESS_TOOLS_MAX_TOKENS` | 20000 | most all loaded tools may take |
 | `HARNESS_DEFERRED_TOOLS_MIN_TOKENS` | 5000 | below this, deferred tools are loaded directly |
 | `HARNESS_PROMPT_MAX_SHARE` | 0.10 | most of the window the system prompt may take |

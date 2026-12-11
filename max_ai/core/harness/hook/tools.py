@@ -13,6 +13,8 @@ from ..permission import Action, AgentPolicy, Judge, Permissions, Source
 
 logger = logging.getLogger(__name__)
 
+CHARS_PER_TOKEN = 3  # measured: 2.2 (terminal, JSON) to 4.2 (prose, code)
+
 
 class HarnessToolHook(ToolHook):
     """Around each tool: the rules decide the permission; a call without a rule
@@ -26,8 +28,11 @@ class HarnessToolHook(ToolHook):
         skills: list[str] | None = None,  # the folders of the skills whose scripts are trusted
         judge: Judge | None = None,  # as given; without one, what the settings ask for
         isolated: bool = False,  # the sandbox keeps a command away from the host's own files
+        context_window: int = 128_000,  # of the model, in tokens
     ) -> None:
-        self.max_result_chars = setting.harness_tool_result_chars
+        self.max_result_chars = int(setting.harness_tool_result_share * context_window * CHARS_PER_TOKEN)
+        self.line_chars = setting.harness_tool_result_line_chars
+        self.read_lines = setting.harness_read_file_lines
         self.policy = policy or AgentPolicy()
         self.permissions = Permissions(self.policy.policy, self.policy.permission, skills)
         self.judge = judge or Judge.configured()

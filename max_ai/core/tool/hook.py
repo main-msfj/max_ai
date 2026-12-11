@@ -14,17 +14,19 @@ from ...types.tools import ToolApprovalMode
 if t.TYPE_CHECKING:
     from ...base.tools import CoreTool, ToolContext
 
-PREVIEW_CHARS = 2_000  # shown from each end when the rest went to a file
-
 # What the model reads after a result that was too long.
+NOT_SHOWN = "[lines {first} to {last} are not shown here]"
 SAVED = (
-    "The result has {size:,} characters, too many to show: only its start and "
-    "end are above. All of it is in {path}"
+    "[This result has {total} lines. It is saved whole at {path}. "
+    'To read a part: read_file("{path}", offset={first}, limit={limit})]'
+)
+NOT_SAVED = (
+    "[This result has {total} lines. It could not be saved, so the lines not shown "
+    "are lost. If you need them, run the tool again asking for less.]"
 )
 MAX_FILE_BYTES = 20 * 1024 * 1024
 FILES = "The tool returned {count} file(s):"
 NOT_KEPT = "could not be kept, so it cannot be shown"
-CUT = "The result has {size:,} characters, too many to show: {cut:,} were cut from the middle."
 
 
 class ToolHook:
@@ -32,7 +34,9 @@ class ToolHook:
     goes on, a tool runs alone only if it says so, and a result too long
     is shortened."""
 
-    max_result_chars: int = 40_000  # a longer result is saved to a file and shown cut
+    max_result_chars: int = 8_000  # a longer result is saved to a file and shown cut
+    line_chars: int = 200  # longest line in the saved copy
+    read_lines: int = 250  # the limit the note tells the model to read with
 
     async def before(
         self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext
@@ -88,19 +92,60 @@ class ToolHook:
     async def shorten(
         self, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult
     ) -> ToolResult:
-        """A result too long to show: saved whole in the sandbox when there
-        is one, cut in the middle when there is not."""
+        """A result too long to show: its first and last lines, each part with its
+        line numbers, and all of it saved in the sandbox when there is one."""
         text = _as_text(result)
         if len(text) <= self.max_result_chars:
             return result
-        path = await _save(text.encode(), f"{_safe(record.id)}.txt", tool_ctx)
+
+        # 1. The lines as the copy will have them: none longer than the width.
+        lines = self.lines(text, self.line_chars)
+
+        # 2. The whole lines that fit from each end, half the room for each.
+        head = self.fit(lines, self.max_result_chars // 2)
+        tail = self.fit(lines[head:][::-1], self.max_result_chars // 2)
+        if head + tail >= len(lines):
+            return result  # nothing would be hidden
+
+        # 3. The copy, so read_file finds the same line numbers the model is told.
+        path = await _save("\n".join(lines).encode(), f"{_safe(record.id)}.txt", tool_ctx)
+        total, last = len(lines), len(lines) - tail
         if path is not None:
-            keep, note = PREVIEW_CHARS, SAVED.format(size=len(text), path=path)
+            note = SAVED.format(total=total, path=path, first=head + 1, limit=self.read_lines)
         else:
-            keep = self.max_result_chars // 2
-            note = CUT.format(size=len(text), cut=len(text) - 2 * keep)
-        shown = f"{text[:keep]}\n\n[...]\n\n{text[-keep:]}\n\n{note}"
+            note = NOT_SAVED.format(total=total)
+
+        # 4. What the model reads: every part says which lines it is.
+        shown = "\n".join([
+            f"[lines 1 to {head}]", *lines[:head], "",
+            NOT_SHOWN.format(first=head + 1, last=last), "",
+            f"[lines {last + 1} to {total}]", *lines[last:], "",
+            note,
+        ])
         return result.model_copy(update={"result" if result.success else "error": shown})
+
+    @staticmethod
+    def lines(text: str, width: int) -> list[str]:
+        """``text`` as lines no longer than ``width``: JSON is indented, any other
+        long line is split."""
+        lines = text.splitlines()
+        if all(len(line) <= width for line in lines):
+            return lines
+        try:
+            lines = json.dumps(json.loads(text), indent=2, ensure_ascii=False).splitlines()
+        except ValueError:
+            pass  # not JSON: its long lines are split as they are
+        return [line[at:at + width] for line in lines for at in range(0, len(line), width) or [0]]
+
+    @staticmethod
+    def fit(lines: t.Sequence[str], room: int) -> int:
+        """How many of the first ``lines`` fit whole in ``room`` characters; at least one."""
+        used = 0
+        for count, line in enumerate(lines):
+            used += len(line) + 1
+            if used > room and count:
+                return count
+        return len(lines)
 
 
 def _as_text(result: ToolResult) -> str:

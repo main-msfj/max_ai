@@ -198,7 +198,9 @@ class Harness:
             AskUserTool(), WriteTodosTool(approval=setting.harness_plan_approval),
         ]
         if sandbox is not None:
-            ours += [ReadFileTool(), WriteFileTool(), EditFileTool()]
+            ours += [
+                ReadFileTool(max_lines=setting.harness_read_file_lines), WriteFileTool(), EditFileTool(),
+            ]
 
         # 2. An agent with skills reads their instructions with its own tool.
         if skills is not None:
