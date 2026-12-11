@@ -807,6 +807,11 @@ class MaxAIApp(App[None]):
     })
     PREVIEW_BYTES = 40_000
 
+    def _close_preview(self) -> None:
+        """Hide the open file, and drop a read still on its way."""
+        self.workers.cancel_group(self, "preview")
+        self.query_one("#preview").display = False
+
     async def on_tree_node_selected(self, event: Tree.NodeSelected[str]) -> None:
         """Enter on a file of the panel: open it beside the list."""
         node = event.node
@@ -858,14 +863,26 @@ class MaxAIApp(App[None]):
         """The start of a file of the session's workspace, where the files are."""
         box = self._box()
         if box is None:
+            root = Path.cwd().resolve()
+
             def read() -> str:
-                with (Path.cwd() / path).open("rb") as file:
-                    return file.read(self.PREVIEW_BYTES).decode(errors="replace")
+                # A link that leads out of the folder is not followed.
+                file = (root / path).resolve()
+                if not file.is_relative_to(root):
+                    raise OSError(f"{path} is outside the workspace")
+                with file.open("rb") as handle:
+                    return handle.read(self.PREVIEW_BYTES).decode(errors="replace")
+
             return await asyncio.to_thread(read)
         sid = self.context.session_id or self.context.run_id
-        full = f"{box.session_paths(sid)['workspace'].rstrip('/')}/{path}"
-        command = f"head -c {self.PREVIEW_BYTES} {shlex.quote(full)}"
-        result = await box.execute_command(command, harness=True)
+        workspace = shlex.quote(box.session_paths(sid)["workspace"].rstrip("/"))
+        # Read as the agent, not as the harness, and only inside its folder:
+        # a link to a file of the harness shows nothing.
+        command = (
+            f"ws=$(realpath -e -- {workspace}) && f=$(realpath -e -- {workspace}/{shlex.quote(path)}) && "
+            f'case "$f" in "$ws"/*) head -c {self.PREVIEW_BYTES} -- "$f" ;; *) exit 3 ;; esac'
+        )
+        result = await box.execute_command(command)
         if result.timed_out or result.exit_code != 0:
             raise OSError(f"could not read {path}")
         return result.stdout
@@ -927,8 +944,7 @@ class MaxAIApp(App[None]):
             self.screen.dismiss()
             return
         if self.query_one("#preview").display:
-            self.workers.cancel_group(self, "preview")
-            self.query_one("#preview").display = False
+            self._close_preview()
             self.query_one("#workspace-files").focus()
             return
         if self.query_one("#sidebar").display:
@@ -1986,7 +2002,8 @@ class MaxAIApp(App[None]):
         # Drawn whole: this conversation gets its own watch. Cut short, it waits for a turn.
         self._watched = False
         self._refresh_usage()
-        # The panel follows the session's folder.
+        # The panel follows the session's folder; a file of the last one is not left open.
+        self._close_preview()
         self._refresh_workspace()
 
     def _answer_open_calls(self) -> None:

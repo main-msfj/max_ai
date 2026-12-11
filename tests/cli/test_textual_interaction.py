@@ -268,6 +268,13 @@ async def test_the_workspace_panel_opens_a_text_file_and_names_a_pdf(tmp_path):
         app._open_file("gone.py")  # listed once, deleted since
         await pilot.pause(0.3)
         assert "Could not read" in str(app.query_one("#preview-body", Static).render())
+        outside = tmp_path / "secret.txt"
+        outside.write_text("not for the panel")
+        (root / "link.txt").symlink_to(outside)
+        app._open_file("link.txt")  # a link out of the workspace is not followed
+        await pilot.pause(0.3)
+        body = str(app.query_one("#preview-body", Static).render())
+        assert "Could not read" in body and "not for the panel" not in body
         await pilot.press("escape")
         await pilot.pause()
         assert not app.query_one("#preview").display
