@@ -60,6 +60,9 @@ await run_cli(                              # closes the agent at the end
 )
 ```
 
+In a plain script, with nothing to `await`: `from max_ai.cli import cli` and
+`cli(agent)` (the same options).
+
 Without a `store` the conversations are kept in a SQLite file of the
 agent, `~/.max_ai/sessions/<agent name>.db` (only you can read it), saved after each batch of
 tools and each turn. `/activity` reads the spans of the turns from the
@@ -69,5 +72,3 @@ same file, so it needs a SQLite store.
 session and `/session` shows the current one. A resumed conversation that
 was waiting for an approval or an answer asks it again.
 
-The same agent can be served in the browser with
-`max_ai.web.run_web(agent, store=..., user_id=...)`.

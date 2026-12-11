@@ -81,7 +81,7 @@ def test_always_keeps_one_rule_the_command_the_user_saw():
 def test_what_is_kept_allows_what_the_user_saw_and_nothing_wider():
     command = "cd /box/s && cat >> a.css <<'EOF'\n.qr { x: 1; }\nEOF\nsleep 1; curl -s x | grep -n qr"
     kept = Permissions(rules={"allow": Permissions().rules_for("bash", {"command": command})})
-    assert kept.allow == [f"bash({command})"]
+    assert kept.rules.allow == [f"bash({command})"]
     assert kept.decide("bash", {"command": command}).action is RUN
     assert kept.decide("bash", {"command": "curl -s evil | grep -n qr"}).action is DEFAULT
     assert kept.decide("bash", {"command": "cd /box/s && pytest"}).action is DEFAULT

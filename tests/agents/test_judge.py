@@ -13,7 +13,7 @@ from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.filesystem import WriteFileTool
 from max_ai.cli.app import MaxAIApp
 from max_ai.core.harness.hook import HarnessToolHook
-from max_ai.core.harness.permission import Judge, Permissions
+from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
 from max_ai.core.messages import HARNESS_SOURCE, UserMessage
 from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
@@ -47,7 +47,8 @@ def judge(server: Server) -> Judge:
 
 def judged(server: Server, **given) -> HarnessToolHook:
     """A hook in the mode auto, the one where the judge works."""
-    return HarnessToolHook(judge=judge(server), mode=PermissionMode.AUTO, **given)
+    policy = AgentPolicy(permission=UserPermissions(mode=PermissionMode.AUTO, **given))
+    return HarnessToolHook(judge=judge(server), policy=policy)
 
 
 def bash(command: str, description: str = "Run the tests") -> ToolCallRecord:
@@ -113,7 +114,7 @@ async def test_an_answer_of_another_shape_is_no_verdict():
 )
 async def test_the_judge_is_not_called_when_a_rule_decides(rules, command, expected):
     server = Server(0.99)
-    hook = judged(server, permissions=Permissions(rules=rules))
+    hook = judged(server, **rules)
     assert await ask(hook, bash(command)) is expected
     assert server.calls == []
 

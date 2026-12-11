@@ -9,7 +9,7 @@ from ....types.run_context import RunContext
 from ....types.tool_call import ToolCallRecord
 from ...messages import HARNESS_SOURCE, UserMessage
 from ...tool.hook import ToolHook
-from ..permission import Action, Judge, Permissions, Source
+from ..permission import Action, AgentPolicy, Judge, Permissions, Source
 
 logger = logging.getLogger(__name__)
 
@@ -22,17 +22,22 @@ class HarnessToolHook(ToolHook):
         self,
         *,
         agent: str = "",
-        permissions: Permissions | None = None,  # the user's rules, read from setting.json
+        policy: AgentPolicy | None = None,  # the agent's; without one, the harness's own and no user rules
+        skills: list[str] | None = None,  # the folders of the skills whose scripts are trusted
         judge: Judge | None = None,  # as given; without one, what the settings ask for
-        mode: PermissionMode | None = None,  # of this conversation; the settings' when not given
         isolated: bool = False,  # the sandbox keeps a command away from the host's own files
     ) -> None:
         self.max_result_chars = setting.harness_tool_result_chars
-        self.permissions = permissions or Permissions()
+        self.policy = policy or AgentPolicy()
+        self.permissions = Permissions(self.policy.policy, self.policy.permission, skills)
         self.judge = judge or Judge.configured()
         self.agent = agent
-        self.mode = mode or setting.harness_permission_mode
         self.isolated = isolated
+
+    @property
+    def mode(self) -> PermissionMode:
+        """Read at each call: a mode changed while the turn runs is followed from its next tool call."""
+        return self.policy.mode
 
     async def permission(
         self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext

@@ -8,6 +8,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError
 
 from ....errors.harness import PermissionPolicyError
+from ....types.permission import PermissionMode
 
 
 class PermissionPolicy(BaseModel):
@@ -22,6 +23,8 @@ class PermissionPolicy(BaseModel):
     PATTERNS: t.ClassVar[tuple[str, ...]] = ("deny", "dangerous", "piped", "secrets", "trusted")
     SKILL: t.ClassVar[str] = "{skill}"  # stands for the folder of a skill in a trusted pattern
 
+    mode: PermissionMode | None = None  # set: every user gets it, whatever they chose
+    denied_tools: list[str]  # names: tools that never run
     deny: list[str]  # patterns: never run
     dangerous: list[str]  # patterns: always asked
     piped: list[str]  # patterns: code given to an interpreter on its input
@@ -40,15 +43,21 @@ class PermissionPolicy(BaseModel):
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> t.Self:
-        """The policy of ``path``; of this package's own file when none is
-        given. A file that cannot be read as a policy raises: an agent never
-        starts without its rules."""
+        """The policy of ``path``; of this package's own file when none is given."""
         source = Path(path).expanduser() if path is not None else cls.DEFAULT
-        # 1. The file, read as YAML.
         try:
-            given = yaml.safe_load(source.read_text(encoding="utf-8"))
+            text = source.read_text(encoding="utf-8")
         except OSError as error:
             raise PermissionPolicyError(source, f"it cannot be read: {error.strerror}") from error
+        return cls.from_yaml(text, source)
+
+    @classmethod
+    def from_yaml(cls, text: str, source: str | Path = "the policy given") -> t.Self:
+        """The policy a YAML text holds. One that cannot be read as a policy
+        raises: an agent never starts without its rules."""
+        # 1. The text, read as YAML.
+        try:
+            given = yaml.safe_load(text)
         except yaml.YAMLError as error:
             raise PermissionPolicyError(source, f"it is not valid YAML: {error}") from error
         if not isinstance(given, dict):

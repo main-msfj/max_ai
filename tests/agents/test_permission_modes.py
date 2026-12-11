@@ -8,9 +8,8 @@ from max_ai.capabilities.sandbox.docker import DockerSandbox
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.filesystem import ReadFileTool
-from max_ai.config import setting
 from max_ai.core.harness.hook import HarnessToolHook
-from max_ai.core.harness.permission import Judge, Permissions
+from max_ai.core.harness.permission import AgentPolicy, Judge, PermissionPolicy, UserPermissions
 from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
@@ -37,12 +36,16 @@ def key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(Judge.API_KEY_ENV, "k")
 
 
+def chose(mode: PermissionMode) -> AgentPolicy:
+    """The policy of an agent whose user chose ``mode``."""
+    return AgentPolicy(permission=UserPermissions(mode=mode))
+
+
 async def decided(mode: PermissionMode, command: str, *, isolated: bool = False, server: Sure | None = None):
     """What a hook in ``mode`` answers for a bash command, with ``RULES`` and a sure judge."""
     judge = Judge("m", transport=httpx.MockTransport(server or Sure()))
-    hook = HarnessToolHook(
-        permissions=Permissions(rules=RULES), judge=judge, mode=mode, isolated=isolated
-    )
+    policy = AgentPolicy(permission=UserPermissions(mode=mode, **RULES))
+    hook = HarnessToolHook(policy=policy, judge=judge, isolated=isolated)
     record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": command})
     return await hook.permission(BashTool(), record, ToolContext(RunContext(user_id="u", session_id="s")))
 
@@ -77,7 +80,7 @@ async def test_the_judge_is_asked_only_in_auto():
 
 
 async def test_auto_without_a_judge_asks_as_the_mode_ask_does():
-    hook = HarnessToolHook(mode=AUTO)
+    hook = HarnessToolHook(policy=chose(AUTO))
     assert hook.judge is None
     record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": "ls -la"})
     context = ToolContext(RunContext(user_id="u", session_id="s"))
@@ -85,7 +88,7 @@ async def test_auto_without_a_judge_asks_as_the_mode_ask_does():
 
 
 async def test_a_file_of_keys_is_asked_in_always_approve_whatever_the_tool():
-    hook = HarnessToolHook(mode=ALWAYS, isolated=True)
+    hook = HarnessToolHook(policy=chose(ALWAYS), isolated=True)
     context = ToolContext(RunContext(user_id="u", session_id="s"))
     keys = ToolCallRecord(id="c1", tool_name="read_file", parameters={"path": ".env"})
     notes = ToolCallRecord(id="c2", tool_name="read_file", parameters={"path": "notes.md"})
@@ -93,44 +96,35 @@ async def test_a_file_of_keys_is_asked_in_always_approve_whatever_the_tool():
     assert await hook.permission(ReadFileTool(), notes, context) is RUN
 
 
-def test_a_conversation_starts_in_the_mode_of_the_settings(monkeypatch: pytest.MonkeyPatch):
-    assert setting.harness_permission_mode is ASK and HarnessToolHook().mode is ASK
-    monkeypatch.setattr(setting, "harness_permission_mode", AUTO)
-    assert HarnessToolHook().mode is AUTO
+def test_a_user_who_chose_nothing_starts_in_ask_and_the_mode_of_the_policy_always_wins():
+    assert HarnessToolHook().mode is ASK and AgentPolicy().mode is ASK
+    # The user's own choice counts while the policy sets none.
+    assert chose(AUTO).mode is AUTO
+    # A policy that sets one gives it to every user, whatever they chose.
+    forced = PermissionPolicy.load().model_copy(update={"mode": ALWAYS})
+    assert AgentPolicy(policy=forced, permission=UserPermissions(mode=ASK)).mode is ALWAYS
 
 
 def test_only_a_sandbox_that_isolates_says_so():
     assert DockerSandbox.isolated and not LocalSandbox.isolated
 
 
-async def test_the_agent_keeps_a_mode_for_each_users_conversation_and_gives_it_to_the_hook(tmp_path):
+async def test_the_agent_gives_its_policy_to_the_hook_and_never_stores_it(tmp_path):
     from max_ai.agents import Agent
     from tests.middleware.fakes import FakeClient
 
-    agent = Agent("a", "d", "i", FakeClient(), sandbox=LocalSandbox(str(tmp_path)))
-    ana = RunContext(user_id="ana", session_id="s1")
-    luis = RunContext(user_id="luis", session_id="s1")  # the same session id, another user
-    agent.set_permission_mode(ana, ALWAYS)
-    # One user's mode is not another's, and it is not part of what is stored.
-    assert agent.permission_mode(ana) is ALWAYS and agent.permission_mode(luis) is ASK
-    assert "always-approve" not in agent.to_json(full=True)
-    for ctx, mode in ((ana, ALWAYS), (luis, ASK)):
-        box = await agent._sandbox(ctx)
-        hook = (await agent._dispatcher(await agent._registry(), box, ctx)).hook
-        assert isinstance(hook, HarnessToolHook)
-        assert hook.mode is mode and hook.isolated is False  # a local sandbox does not isolate
-        assert hook.permissions.skills == []  # so no script is trusted
+    agent = Agent("a", "d", "i", FakeClient(), sandbox=LocalSandbox(str(tmp_path)), policy=chose(ALWAYS))
+    ctx = RunContext(user_id="ana", session_id="s1")
+    # What the user chose is theirs: it is not part of what is stored with the agent.
+    assert agent.policy.mode is ALWAYS and "always-approve" not in agent.to_json(full=True)
+    box = await agent._sandbox(ctx)
+    hook = (await agent._dispatcher(await agent._registry(), box, ctx)).hook
+    assert isinstance(hook, HarnessToolHook)
+    assert hook.mode is ALWAYS and hook.isolated is False  # a local sandbox does not isolate
+    assert hook.permissions.skills == []  # so no script is trusted
+    # The rules are the user's own object: nothing is read from the sandbox.
+    assert hook.permissions.rules is agent.policy.permission
     await agent.close()
-
-
-def test_two_conversations_without_a_session_do_not_share_a_mode():
-    from max_ai.agents import Agent
-    from tests.middleware.fakes import FakeClient
-
-    agent = Agent("a", "d", "i", FakeClient())
-    first, second = RunContext(user_id="ana"), RunContext(user_id="ana")
-    agent.set_permission_mode(first, ALWAYS)
-    assert agent.permission_mode(first) is ALWAYS and agent.permission_mode(second) is ASK
 
 
 async def test_a_sandbox_that_isolates_trusts_the_scripts_of_the_skills_the_agent_was_given(tmp_path):
@@ -162,33 +156,9 @@ async def test_a_change_of_mode_reaches_the_turn_that_is_running():
     from max_ai.agents import Agent
     from tests.middleware.fakes import FakeClient
 
-    agent = Agent("a", "d", "i", FakeClient())
+    agent = Agent("a", "d", "i", FakeClient(), policy=chose(ALWAYS))
     ctx = RunContext(user_id="ana", session_id="s1")
-    agent.set_permission_mode(ctx, ALWAYS)
     dispatcher = await agent._dispatcher(await agent._registry(), None, ctx)
-    agent._dispatchers[ctx.user_id, "s1"] = dispatcher  # as while its turn runs
-    agent.set_permission_mode(ctx, ASK)
+    # The host lowers it while the turn runs: the hook reads it at its next call.
+    agent.policy.permission.mode = ASK
     assert isinstance(dispatcher.hook, HarnessToolHook) and dispatcher.hook.mode is ASK
-
-
-async def test_a_change_of_mode_while_the_turn_gets_ready_reaches_it(monkeypatch: pytest.MonkeyPatch):
-    from max_ai.agents import Agent
-    from tests.middleware.fakes import FakeClient, say
-
-    agent = Agent("a", "d", "i", FakeClient(say("done")))
-    ctx = RunContext(user_id="ana", session_id="s1")
-    agent.set_permission_mode(ctx, ALWAYS)
-    built, prompt = [], agent._prompt
-
-    async def dispatcher(*args, **kwargs):
-        built.append(await Agent._dispatcher(agent, *args, **kwargs))
-        return built[-1]
-
-    async def lowered(*args, **kwargs):
-        agent.set_permission_mode(ctx, ASK)  # the host lowers it after the hook was built
-        return await prompt(*args, **kwargs)
-
-    monkeypatch.setattr(agent, "_dispatcher", dispatcher)
-    monkeypatch.setattr(agent, "_prompt", lowered)
-    await agent.run("hola", ctx)
-    assert isinstance(built[0].hook, HarnessToolHook) and built[0].hook.mode is ASK

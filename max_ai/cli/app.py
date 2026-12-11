@@ -11,8 +11,10 @@ import asyncio
 import json
 import re
 import shlex
+import tempfile
 import time
 import typing as t
+from contextlib import suppress
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -56,12 +58,13 @@ from ..core.event_type import (
 )
 from ..core.harness import messages as harness
 from ..core.harness.hook import HarnessLoopHook
-from ..core.harness.permission import Action, Permissions
+from ..core.harness.permission import Action, Permissions, UserPermissions
 from ..core.ids import short_id
 from ..core.messages import HARNESS_SOURCE, HARNESS_TAG, AssistantMessage, UserMessage
 from ..core.model.session import SessionInfo
 from ..core.tokenizer import default_counter
 from ..core.tool import ToolDispatcher
+from ..errors.harness import UserPermissionsError
 from ..types.permission import PermissionMode
 from ..types.run_context import RunContext
 from ..types.todos import Todo
@@ -128,7 +131,7 @@ COMMANDS = {
     "/session": "show this conversation's id and how to resume it",
     "/clear": "start a new conversation (same as /new)",
     "/mode": "pick the permission mode from a list, or name it: /mode auto",
-    "/settings": "see and edit your permission rules (setting.json) as JSON",
+    "/settings": "see and edit your permission rules as JSON",
     "/thinking": "show or hide thinking boxes",
     "/verbose": "show or hide what each tool got and gave, and runtime events",
     "/workspace": "show or hide the files of this session",
@@ -227,6 +230,13 @@ class MaxAIApp(App[None]):
         name = re.sub(r"[^\w.-]+", "_", agent_name).strip("._") or "agent"
         return setting.max_ai_home.expanduser() / "sessions" / f"{name}.db"
 
+    @staticmethod
+    def permissions_file(agent_name: str, user_id: str) -> Path:
+        """Where what a user chose for an agent is kept: their mode and their
+        rules, ``~/.max_ai/permissions/<agent>/<user>.yml``."""
+        agent, user = (re.sub(r"[^\w.-]+", "_", name).strip("._") or "x" for name in (agent_name, user_id))
+        return setting.max_ai_home.expanduser() / "permissions" / agent / f"{user}.yml"
+
     def __init__(
         self,
         agent: Agent,
@@ -244,6 +254,7 @@ class MaxAIApp(App[None]):
         # The CLI is a host: it loads, runs and saves; the agent keeps nothing.
         self.store = store
         self.user_id = user_id or (initial_context.user_id if initial_context else "user")
+        self.permissions_error = self._load_permissions()  # with one, the CLI does not start
         self._resume_id = session_id if initial_context is None else None
         self.context: RunContext = initial_context or self._new_context(session_id)
         self._request_future: asyncio.Future[str] | None = None
@@ -521,10 +532,63 @@ class MaxAIApp(App[None]):
         else:
             transcript.scroll_page_down()
 
-    # -------- PERMISSION MODE -----------------------------------------------------------
+    # -------- PERMISSIONS: WHAT THE USER CHOSE, KEPT IN A FILE OF THE CLI ---------------
+    def _load_permissions(self) -> str:
+        """Give the agent what this user chose before, read from their file. Why it
+        could not be read, or nothing. A file that is not there yet is the first start."""
+        file = self.permissions_file(self.agent.name, self.user_id)
+        try:
+            self.agent.policy.permission = UserPermissions.from_yaml(file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return ""
+        except (OSError, UserPermissionsError) as error:
+            return f"Your saved permissions could not be read ({file}): {error}"
+        return ""
+
+    def _save_permissions(self) -> str:
+        """Write what the user chose, whole, where only they can read it. Why it failed, or nothing."""
+        file = self.permissions_file(self.agent.name, self.user_id)
+        made: Path | None = None
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.parent.chmod(0o700)
+            # Written apart, then put in place: a write that fails leaves the file as it was.
+            # A file of its own (made 600): two CLIs open at once never share it.
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=file.parent, prefix=f"{file.name}.", delete=False
+            ) as new:
+                made = Path(new.name)
+                new.write(self.agent.policy.permission.to_yaml())
+            made.replace(file)
+        except OSError as error:
+            return f"Your permissions were not saved ({file}): {error}"
+        finally:
+            # Not put in place: it is not left behind. Failing to remove it is not said:
+            # what the user is told is why the save failed.
+            if made is not None:
+                with suppress(OSError):
+                    made.unlink(missing_ok=True)
+        return ""
+
     def _mode(self) -> PermissionMode:
-        """The permission mode of the conversation on screen."""
-        return self.agent.permission_mode(self.context)
+        """The permission mode in use: the policy's when it sets one, else the user's."""
+        return self.agent.policy.mode
+
+    async def _keep_mode(self, mode: PermissionMode) -> bool:
+        """Keep ``mode`` as the user's and save it. False, and why is said,
+        when the policy of the agent sets the mode."""
+        fixed = self.agent.policy.policy.mode
+        if fixed is not None:
+            await self._write_system(
+                f"The mode is set by this agent's policy ({fixed.value}): it cannot be changed here.",
+                style=WARNING,
+            )
+            return False
+        self.agent.policy.permission.mode = mode
+        if failed := self._save_permissions():
+            await self._write_system(failed, style=WARNING)
+        self._refresh_usage()
+        return True
 
     @staticmethod
     def _mode_style(mode: PermissionMode) -> str:
@@ -549,9 +613,9 @@ class MaxAIApp(App[None]):
         return note
 
     async def _set_mode(self, mode: PermissionMode) -> None:
-        """Keep ``mode`` for this conversation and say what it does."""
-        self.agent.set_permission_mode(self.context, mode)
-        self._refresh_usage()
+        """Keep ``mode`` for this user and say what it does."""
+        if not await self._keep_mode(mode):
+            return
         line = Text("mode: ", style=DIM)
         line.append(mode.value, style=self._mode_style(mode))
         line.append(f" · {self._mode_note(mode)}", style=DIM)
@@ -571,7 +635,7 @@ class MaxAIApp(App[None]):
                 return
             self._mode_picker()
             return
-        # 2. With one, it is kept for this conversation.
+        # 2. With one, it is kept for this user.
         try:
             mode = PermissionMode(name)
         except ValueError:
@@ -597,61 +661,45 @@ class MaxAIApp(App[None]):
             await self._set_mode(PermissionMode(picked))
 
     async def _settings_command(self) -> None:
-        """``/settings``: the user's rules of setting.json in an editor, changed whole."""
-        box = self._box()
-        if box is None:
-            await self._write_system("This agent has no sandbox: there are no rules to keep.")
-        elif self._busy:
+        """``/settings``: the user's own rules in an editor, changed whole."""
+        if self._busy:
             await self._write_system("A turn is running: open /settings when it ends.")
         else:
-            self._edit_rules(box)
+            self._edit_rules()
 
     @work(exclusive=True, group="agent")
-    async def _edit_rules(self, box: SandboxCore) -> None:
+    async def _edit_rules(self) -> None:
         """``/settings``: the editor of the rules, on its own."""
-        await self._change_rules(box)
+        await self._change_rules()
 
-    async def _rules(self, box: SandboxCore) -> Rules | None:
-        """The user's rules as they are; a sandbox never used yet is made first. None: it said why."""
-        try:
-            try:
-                return await box.permissions()
-            except Exception:  # noqa: BLE001 — no .agent/ yet: made, then read again
-                await box.prepare()
-                return await box.permissions()
-        except Exception as error:  # noqa: BLE001 — the window must not kill the UI
-            await self._write_system(f"The rules could not be read: {error}", style=ERROR)
-            return None
+    def _rules(self) -> Rules:
+        """The user's rules as they are now."""
+        chosen = self.agent.policy.permission
+        return {"allow": list(chosen.allow), "ask": list(chosen.ask), "deny": list(chosen.deny)}
 
-    async def _change_rules(self, box: SandboxCore) -> None:
-        """The editor, then what changed in it goes to setting.json; it counts from the next turn."""
-        # 1. The rules as they are.
-        before = await self._rules(box)
-        if before is None:
-            return
-        # 2. The editor; esc leaves them as they were.
+    async def _change_rules(self) -> None:
+        """The editor, then what it holds takes the place of the user's rules and is saved."""
+        before = self._rules()
+        # 1. The editor; esc leaves them as they were.
         self._stop_watching()  # a task that ends now would start a turn under the editor
         self._busy = True
         try:
-            after = await self.push_screen_wait(SettingsScreen(before))
-            if after is None:
-                return
-            # 3. Only what changed is written: the rules taken out, then the new ones.
-            #    Still busy: a message sent now would cut the writes halfway.
-            gone = [(kind, rule) for kind in after for rule in before.get(kind, []) if rule not in after[kind]]
-            new = [(kind, rule) for kind in after for rule in after[kind] if rule not in before.get(kind, [])]
-            for kind, rule in gone:
-                await box.remove_permission(kind, rule)
-            for kind, rule in new:
-                await box.add_permission(kind, rule)
-        except Exception as error:  # noqa: BLE001 — a failed write must not kill the UI
-            await self._write_system(f"The rules were not all kept: {error}", style=ERROR)
-            return
+            after = await self.push_screen_wait(SettingsScreen(before, self.agent.policy.policy))
         finally:
             self._busy = False
             self._refresh_status()
-        said = f"{len(new)} added, {len(gone)} taken out" if new or gone else "nothing changed"
-        await self._write_system(f"setting.json: {said}", style=SUCCESS)
+        if after is None:
+            return
+        # 2. The three lists, whole; then the file, whole.
+        chosen = self.agent.policy.permission
+        chosen.allow, chosen.ask, chosen.deny = after["allow"], after["ask"], after["deny"]
+        if failed := self._save_permissions():
+            await self._write_system(failed, style=WARNING)
+            return
+        gone = sum(rule not in after[kind] for kind in before for rule in before[kind])
+        new = sum(rule not in before[kind] for kind in after for rule in after[kind])
+        said = f"{new} added, {gone} taken out" if new or gone else "nothing changed"
+        await self._write_system(f"permissions: {said}", style=SUCCESS)
 
     async def _pick(self, question: Question) -> str:
         """One list to pick from; what was picked, or nothing when esc left it."""
@@ -1005,27 +1053,26 @@ class MaxAIApp(App[None]):
     @work(exclusive=True, group="agent")
     async def _show_config(self) -> None:
         """``/config``: a tab each for the mode, thinking, verbose and the rules; enter picks the row."""
-        box, first = self._box(), ""
+        first = ""
         while True:
             # 1. The window, with the rules as they are now.
-            rules = await self._rules(box) if box is not None else None
+            rules = self._rules()
             picked = await self._window(PanelScreen(
                 "Config", self._config(rules), first, hint="enter pick", on_pick=partial(self._config_change, rules),
             ))
             # 2. The rules have their own editor; when it closes, back to the window on their tab.
-            if picked != self.RULES or box is None:
+            if picked != self.RULES:
                 return
-            await self._change_rules(box)
+            await self._change_rules()
             first = self.RULES
 
     RULES: t.ClassVar[str] = "Settings"  # the tab of the rules, and the key of its row that opens the editor
 
-    async def _config_change(self, rules: Rules | None, key: str) -> Tabs | None:
+    async def _config_change(self, rules: Rules, key: str) -> Tabs | None:
         """Enter on a row of /config: what it names is set, and the tabs again. None: the rules, edited apart."""
         name, _, value = key.partition(":")
         if name == "mode":
-            self.agent.set_permission_mode(self.context, PermissionMode(value))
-            self._refresh_usage()
+            await self._keep_mode(PermissionMode(value))
         elif name == "thinking" and (value == "shown") != self.show_thinking:
             self.action_toggle_thinking()
         elif name == "verbose" and (value == "on") != self.verbose:
@@ -1034,7 +1081,7 @@ class MaxAIApp(App[None]):
             return None
         return self._config(rules)
 
-    def _config(self, rules: Rules | None) -> Tabs:
+    def _config(self, rules: Rules) -> Tabs:
         """The tabs of /config: under each, what it can be set to, the one in use marked."""
         # 1. The mode, thinking and verbose: a row for each value they take.
         thinking = "shown" if self.show_thinking else "hidden"
@@ -1058,12 +1105,9 @@ class MaxAIApp(App[None]):
             ],
         }
         # 2. The rules: a row to edit them, then each one as it is kept.
-        if rules is None:
-            tabs[self.RULES] = Catalog.nothing("No rules: this agent has no sandbox, or they could not be read.")
-            return tabs
         kept = {kind: rules.get(kind, []) for kind in Permissions.KINDS}
-        whole = Text("setting.json · permissions\n", style=f"bold {PRIMARY}")
-        whole.append(f"{SettingsScreen.counts(kept)} · they count from the next turn\n\n", style=MUTED)
+        whole = Text("your permissions\n", style=f"bold {PRIMARY}")
+        whole.append(f"{SettingsScreen.counts(kept)} · they count at once\n\n", style=MUTED)
         whole.append(json.dumps(kept, indent=2), style=TEXT)
         tabs[self.RULES] = [Entry(Text("edit the rules as JSON", style=f"bold {TEXT}"), whole, key=self.RULES)]
         for kind, rule in ((kind, rule) for kind in kept for rule in kept[kind]):
@@ -1648,10 +1692,10 @@ class MaxAIApp(App[None]):
     async def _ask_approval(self, record: ToolCallRecord) -> int | str | None:
         """The option picked (0 once, 1 always, 2 deny), or a new message."""
         # 1. "Always" only when a rule can be kept and is not a dangerous call.
-        keep = self.agent.sandbox is not None and Permissions().can_be_kept(
+        keep = Permissions(self.agent.policy.policy).can_be_kept(
             record.tool_name, record.parameters
         )
-        rule = ", ".join(Permissions().rules_for(record.tool_name, record.parameters))
+        rule = ", ".join(Permissions(self.agent.policy.policy).rules_for(record.tool_name, record.parameters))
         # A long exact command is already on screen: the option only says so.
         if len(rule) > self.RULE_WIDTH or "\n" in rule:
             rule = "this exact command"
@@ -1688,7 +1732,7 @@ class MaxAIApp(App[None]):
         always = answer == 1
         try:
             saved = await self.agent.approve(self.context, record.id, always=always)
-        except Exception as error:  # noqa: BLE001 — the setting.json write failed
+        except Exception as error:  # noqa: BLE001 — the rule could not be kept
             await self._write_system(f"{name}: approved once; the rule was not kept: {error}",
                                      style=WARNING)
             return
@@ -1699,7 +1743,10 @@ class MaxAIApp(App[None]):
             self._approved[record.id] = (note, line)
             await self._mount(note)
             return
-        kept.extend(Permissions().rules_for(name, record.parameters))
+        kept.extend(Permissions(self.agent.policy.policy).rules_for(name, record.parameters))
+        # The rule is the user's now: saved with the rest of what they chose.
+        if saved and (failed := self._save_permissions()):
+            await self._write_system(failed, style=WARNING)
         # The rule itself is not shown: it is as long as the command.
         where = "change it in /settings" if saved else "for this call only"
         line = self._system_line(f"{name}: always allowed · {where}", SUCCESS)
@@ -2131,10 +2178,30 @@ async def run_cli(
         agent, show_thinking=show_thinking, initial_context=initial_context,
         store=store, user_id=user_id, session_id=session_id,
     )
-    # 2. The interface, until the user leaves it.
+    # 2. The interface, until the user leaves it. Saved permissions that cannot be
+    #    read: it does not start, or the agent would run without the user's denials.
     try:
-        await app.run_async()
+        if app.permissions_error:
+            print(f"{app.permissions_error}\nCorrect the file or delete it, then start again.")
+        else:
+            await app.run_async()
     finally:
         await agent.close()
         if own is not None:
             await own.disconnect()
+
+
+def cli(
+    agent: Agent,
+    *,
+    show_thinking: bool = True,
+    initial_context: RunContext | None = None,
+    store: CoreSessionStore | None = None,
+    user_id: str | None = None,
+    session_id: str | None = None,
+) -> None:
+    """``run_cli`` for a plain script: ``cli(agent)``, with no ``await`` to write."""
+    asyncio.run(run_cli(
+        agent, show_thinking=show_thinking, initial_context=initial_context,
+        store=store, user_id=user_id, session_id=session_id,
+    ))

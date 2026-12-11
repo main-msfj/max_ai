@@ -37,14 +37,13 @@ from ..capabilities.stacks import NativePrompt
 from ..config import setting
 from ..core.event_type import CoreEvent, FatalErrorEvent, ModelStreamChunkEvent
 from ..core.harness.hook import HarnessLoopHook, HarnessToolHook
-from ..core.harness.permission import Permissions
+from ..core.harness.permission import AgentPolicy, Permissions
 from ..core.harness.rules import Harness
 from ..core.middleware.chain import MiddlewareChain
 from ..core.model.agent import AgentSpec
 from ..core.model.json_schema import model_from_schema, schema_of
 from ..core.tool import ToolDispatcher, ToolRegistry
 from ..errors.middleware import StopRun
-from ..types.permission import PermissionMode
 from ..types.run_context import RunContext
 
 AnyClient = CoreLLMClient[t.Any]
@@ -110,6 +109,7 @@ class Agent(ComponentBase[AgentSpec]):
         output_format: type[BaseModel] | None = None,
         prompt_layers: Sequence[CoreLayer] | None = None,
         sandbox: SandboxCore | None = None,
+        policy: AgentPolicy | None = None,
     ) -> None:
         # 1. Keep what was given; the loop is the only piece with a default.
         self.name = name
@@ -128,7 +128,7 @@ class Agent(ComponentBase[AgentSpec]):
         self.output_format = output_format
         self.prompt_layers = list(prompt_layers or ())
         self.sandbox = sandbox
-        self.permission_modes: dict[tuple[str, str], PermissionMode] = {}  # (user, session) -> mode; never saved
+        self.policy = policy or AgentPolicy()  # what the tool calls are checked with; never stored with the agent
 
         self._validate()
         self._build()
@@ -345,21 +345,19 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def approve(self, ctx: RunContext, call_id: str, *, always: bool = False) -> bool:
         """Approve a call that waits for the user; call ``run(None, ctx)``
-        after. ``always`` keeps a rule in the user's settings so it is not
+        after. ``always`` keeps a rule in what the user chose so it is not
         asked again; a dangerous call is approved this once only. Whether a
         rule was kept."""
         # 1. Approve this call.
         record = ctx.tool_state.records[call_id]
         record.approve()
         # 2. Keep the rule, unless the harness always asks for this call.
-        if not always or not Permissions().can_be_kept(record.tool_name, record.parameters):
+        rules = Permissions(self.policy.policy)
+        if not always or not rules.can_be_kept(record.tool_name, record.parameters):
             return False
-        # 3. In the user's sandbox, made ready if no turn has run yet.
-        box = await self._sandbox(ctx)
-        if box is None:
-            return False
-        for rule in Permissions().rules_for(record.tool_name, record.parameters):
-            await box.add_permission("allow", rule)
+        # 3. In what the user chose: the host saves it (``policy.permission.to_yaml()``).
+        for rule in rules.rules_for(record.tool_name, record.parameters):
+            self.policy.permission.add("allow", rule)
         return True
 
     async def close(self) -> None:
@@ -465,9 +463,6 @@ class Agent(ComponentBase[AgentSpec]):
             retry=Harness.retry_rules(self.client.retry),
         )
         turn = (ctx.user_id, ctx.session_id or ctx.run_id)
-        # The mode may have changed while the turn got ready.
-        if isinstance(dispatcher.hook, HarnessToolHook):
-            dispatcher.hook.mode = self.permission_mode(ctx)
         self._dispatchers[turn] = dispatcher
         try:
             async for event in events:
@@ -582,21 +577,6 @@ class Agent(ComponentBase[AgentSpec]):
         Harness.deferred_rules(registry)
         return registry
 
-    def set_permission_mode(self, ctx: RunContext, mode: PermissionMode) -> None:
-        """The mode of one user's conversation, until the process ends; a turn that is
-        running follows it from its next tool call. Only a host calls this."""
-        key = (ctx.user_id, ctx.session_id or ctx.run_id)
-        self.permission_modes[key] = mode
-        # The turn that is running, if any: what the host sees is what runs.
-        dispatcher = self._dispatchers.get(key)
-        if dispatcher is not None and isinstance(dispatcher.hook, HarnessToolHook):
-            dispatcher.hook.mode = mode
-
-    def permission_mode(self, ctx: RunContext) -> PermissionMode:
-        """The mode of one user's conversation; the one of the settings when none was set."""
-        key = (ctx.user_id, ctx.session_id or ctx.run_id)
-        return self.permission_modes.get(key, setting.harness_permission_mode)
-
     async def _dispatcher(
         self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext
     ) -> ToolDispatcher:
@@ -605,16 +585,9 @@ class Agent(ComponentBase[AgentSpec]):
         loaded = self.skills.skills if self.skills is not None else []
         # A script of theirs is trusted only where the model cannot write it:
         # a sandbox that isolates (Docker, E2B).
-        rules = None
-        if box is not None:
-            skills = [str(box.layout.skills / name) for name in loaded] if box.isolated else []
-            rules = Permissions(rules=await box.permissions(), skills=skills)
-        hook = HarnessToolHook(
-            agent=self.name,
-            permissions=rules,
-            mode=self.permission_mode(ctx),
-            isolated=box is not None and box.isolated,
-        )
+        isolated = box is not None and box.isolated
+        skills = [str(box.layout.skills / name) for name in loaded] if box is not None and isolated else []
+        hook = HarnessToolHook(agent=self.name, policy=self.policy, skills=skills, isolated=isolated)
         return ToolDispatcher(
             registry, box, hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,

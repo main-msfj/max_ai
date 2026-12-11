@@ -1,14 +1,18 @@
-"""The CLI's /settings: the user's rules of setting.json, seen and edited as JSON."""
+"""The CLI's /settings: the user's own rules, seen and edited as JSON."""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 from textual.widgets import Static, TextArea
 
+from max_ai.cli import app as cli_app
 from max_ai.cli.app import MaxAIApp
 from max_ai.cli.blocks import NoteLine
 from max_ai.cli.settings import SettingsScreen
+from max_ai.core.harness.permission import AgentPolicy
 from tests.cli.test_sessions import make_agent
 
 
@@ -42,12 +46,18 @@ async def test_the_rules_are_seen_as_json_and_what_is_saved_is_kept(tmp_path):
             await pilot.pause(0.2)
             written = {"allow": ["bash(git status:*)"], "deny": ["bash(curl *)"]}
             await edit(app, pilot, json.dumps(written), "ctrl+s")
-            assert await app._box().permissions() == written
-            assert any("setting.json: 2 added, 0 taken out" in line for line in lines(app))
+            chosen = agent.policy.permission
+            assert (chosen.allow, chosen.ask, chosen.deny) == (["bash(git status:*)"], [], ["bash(curl *)"])
+            assert any("permissions: 2 added, 0 taken out" in line for line in lines(app))
+            # Saved whole in the user's file: no sandbox is started for it.
+            file = MaxAIApp.permissions_file(agent.name, "marvin")
+            assert file.read_text() == "allow:\n- bash(git status:*)\ndeny:\n- bash(curl *)\n"
+            assert agent._boxes == {}
             # 2. Opened again it shows them; one is taken out and one changed.
             await edit(app, pilot, json.dumps({"allow": ["bash(git log:*)"]}), "ctrl+s")
-            assert await app._box().permissions() == {"allow": ["bash(git log:*)"], "deny": []}
-            assert any("setting.json: 1 added, 2 taken out" in line for line in lines(app))
+            assert (chosen.allow, chosen.ask, chosen.deny) == (["bash(git log:*)"], [], [])
+            assert any("permissions: 1 added, 2 taken out" in line for line in lines(app))
+            assert file.read_text() == "allow:\n- bash(git log:*)\n"
             assert not app._busy and not isinstance(app.screen, SettingsScreen)
 
 
@@ -67,7 +77,7 @@ async def test_what_cannot_be_kept_is_said_and_the_editor_stays(tmp_path):
             assert "would never apply" in str(app.screen.query_one("#settings-error", Static).render())
             await pilot.press("escape")
             await pilot.pause(0.3)
-            assert await app._box().permissions() == {}
+            assert agent.policy.permission.allow == [] and not MaxAIApp.permissions_file(agent.name, "marvin").exists()
             assert not app._busy and not isinstance(app.screen, SettingsScreen)
 
 
@@ -78,3 +88,21 @@ def test_only_the_three_lists_of_rules_as_text_are_read():
     assert SettingsScreen.read('{"ask": [" write_file ", "write_file"]}') == {
         "allow": [], "ask": ["write_file"], "deny": [],
     }
+
+
+def test_a_save_of_the_permissions_that_fails_leaves_the_file_and_no_other(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_app.setting, "max_ai_home", tmp_path / "home")
+    file = MaxAIApp.permissions_file("a", "marvin")
+    file.parent.mkdir(parents=True)
+    file.write_text("deny:\n  - bash\n")
+
+    def fail(self: Path, target: Path) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", fail)
+    app = MaxAIApp.__new__(MaxAIApp)
+    app.agent, app.user_id = SimpleNamespace(name="a", policy=AgentPolicy()), "marvin"
+
+    assert "disk full" in app._save_permissions()
+    assert [one.name for one in file.parent.iterdir()] == [file.name]
+    assert file.read_text() == "deny:\n  - bash\n"

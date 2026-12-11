@@ -73,8 +73,10 @@ async def test_always_keeps_the_rule_before_any_turn_has_run(tmp_path):
     ctx.tool_state.add(ToolCallRecord(
         id="a", tool_name="bash", parameters={"command": "npm test", "description": "d"}))
     assert await agent.approve(ctx, "a", always=True) is True
-    box = await agent._sandbox(ctx)
-    assert box is not None and (await box.permissions())["allow"] == ["bash(npm test)"]
+    # Kept in what the user chose, for the host to save: the sandbox is not started for it.
+    assert agent.policy.permission.allow == ["bash(npm test)"]
+    assert agent.policy.permission.to_yaml() == "allow:\n- bash(npm test)\n"
+    assert agent._boxes == {}
     await agent.close()
 
 

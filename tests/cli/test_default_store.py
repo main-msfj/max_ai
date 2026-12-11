@@ -7,7 +7,7 @@ import os
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.cli import app as cli
 from max_ai.cli.app import MaxAIApp, run_cli
-from tests.cli.test_sessions import make_agent
+from tests.cli.test_sessions import Agent, EchoLLM, LocalSandbox, make_agent
 
 
 async def test_without_a_store_the_conversations_go_to_a_file_of_the_agent(tmp_path, monkeypatch):
@@ -44,3 +44,37 @@ def test_the_name_of_the_file_has_only_plain_characters(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.setting, "max_ai_home", tmp_path)
     assert MaxAIApp.sessions_file("my agent/../x").name == "my_agent_.._x.db"
     assert MaxAIApp.sessions_file("../").name == "agent.db"
+
+
+def test_cli_starts_the_interface_from_a_plain_script(tmp_path, monkeypatch):
+    seen: list[MaxAIApp] = []
+
+    async def run_async(self: MaxAIApp) -> None:
+        seen.append(self)
+
+    monkeypatch.setattr(MaxAIApp, "run_async", run_async)
+    (tmp_path / "work").mkdir()
+    agent = Agent("demo", "d", "i", EchoLLM(), sandbox=LocalSandbox(str(tmp_path / "work")))
+    cli.cli(agent, user_id="marvin")
+    assert seen[0].agent is agent and seen[0].user_id == "marvin"
+
+
+async def test_saved_permissions_that_cannot_be_read_stop_the_cli_and_stay_as_they_are(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli.setting, "max_ai_home", tmp_path / "home")
+    started: list[MaxAIApp] = []
+
+    async def run_async(self: MaxAIApp) -> None:
+        started.append(self)
+
+    monkeypatch.setattr(MaxAIApp, "run_async", run_async)
+    (tmp_path / "work").mkdir()
+    async with make_agent(tmp_path) as agent:
+        # A deny list with a mode that does not exist: starting anyway would drop the denial.
+        file = MaxAIApp.permissions_file(agent.name, "marvin")
+        file.parent.mkdir(parents=True)
+        file.write_text("mode: whatever\ndeny:\n  - bash\n")
+        await run_cli(agent, user_id="marvin")
+
+        assert started == []
+        assert str(file) in capsys.readouterr().out
+        assert file.read_text() == "mode: whatever\ndeny:\n  - bash\n"
