@@ -125,6 +125,7 @@ COMMANDS = {
     "/agents": "the same window, open at the other agents it can talk to",
     "/config": "a window to see and change the mode, thinking, verbose and your rules",
     "/tasks": "list the tasks running in the background, and stop one",
+    "/memory": "show what the agent remembers about you, or one fact whole: /memory prefers-uv",
     "/activity": "a window with the latest 50 turns: what each did and how long each part took",
     "/resume": "pick a saved conversation and continue it",
     "/new": "start a new conversation (the current one stays saved)",
@@ -1390,6 +1391,8 @@ class MaxAIApp(App[None]):
             await self._open(command)
         elif command == "/tasks":
             await self._show_tasks()
+        elif command == "/memory":
+            await self._show_memory(args.strip())
         elif command in ("/new", "/clear"):
             session_id = short_id()
             await self._switch_to(session_id, f"New conversation · session {session_id}.")
@@ -1467,6 +1470,39 @@ class MaxAIApp(App[None]):
     def _first_line(text: str | None) -> str:
         lines = (text or "").strip().splitlines()
         return lines[0][:80] if lines else ""
+
+    async def _show_memory(self, name: str) -> None:
+        """``/memory``: the user's facts, one line each; ``/memory <name>``: one whole.
+        Only shown: the agent is the one that changes them."""
+        # 1. Read through the server; an error is said, never raised.
+        try:
+            facts = [] if name else await self.server.facts()
+            fact = await self.server.fact(name) if name else None
+        except Exception as error:  # noqa: BLE001 — the panel must not kill the UI
+            self._show("Memory", Text(str(error), style=WARNING))
+            return
+        # 2. One fact: its fields, then its content.
+        if name:
+            if fact is None:
+                self._show("Memory", Text(f"No fact named {name!r}. /memory lists them.", style=MUTED))
+                return
+            body = Text(f"{fact.name}", style=f"bold {PRIMARY}")
+            body.append(f"  {fact.type}\n", style=DIM)
+            body.append(f"{fact.description}\n\n", style=TEXT)
+            body.append(fact.content, style=TEXT)
+            self._show("Memory", body)
+            return
+        # 3. The list: name, kind and its line.
+        if not facts:
+            self._show("Memory", Text("Nothing remembered yet.", style=MUTED))
+            return
+        body = Text()
+        for one in facts:
+            body.append(f"  {one.name}", style=f"bold {PRIMARY}")
+            body.append(f" ({one.type})" if one.type else "", style=DIM)
+            body.append(f"  {one.description}\n", style=TEXT)
+        body.append("\n/memory <name> shows one whole.", style=DIM)
+        self._show("Memory", body)
 
     async def _show_tasks(self) -> None:
         """The background tasks of this conversation, of bash, the MCP servers
