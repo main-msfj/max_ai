@@ -1,5 +1,6 @@
 """What the agent does around the loop: a turn that cannot start, the
-sandbox made ready once per user, and a rule kept before any turn ran."""
+sandbox opened only when the turn needs it and once per user, and a rule
+kept before any turn ran."""
 
 from __future__ import annotations
 
@@ -12,28 +13,11 @@ from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.skills.local import LocalSkills
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.core.event_type import FatalErrorEvent
+from max_ai.core.harness.hook import HarnessLoopHook
 from max_ai.core.messages import AssistantMessage, ToolCall, ToolMessage, UserMessage
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
 from tests.middleware.fakes import FakeClient, say
-
-
-async def test_a_turn_that_cannot_start_keeps_nothing_for_the_next_one(tmp_path):
-    # The sandbox's folder is missing: getting ready fails before the loop.
-    agent = Agent("a", "d", "i", FakeClient(say("listo")), sandbox=LocalSandbox(str(tmp_path / "work")))
-    ctx = RunContext(user_id="u")
-    events = []
-    with pytest.raises(FileNotFoundError):
-        async for event in agent.run_stream_events("hola", ctx):
-            events.append(event)
-    assert isinstance(events[-1], FatalErrorEvent) and ctx.inbox == []
-
-    # The user tries again: what they said goes once, not twice.
-    (tmp_path / "work").mkdir()
-    state = await agent.run("hola", ctx)
-    assert state.finish_reason == "stop"
-    assert [m.text() for m in ctx.messages if isinstance(m, UserMessage)] == ["hola"]
-    await agent.close()
 
 
 class CountedSkills(LocalSkills):
@@ -56,24 +40,110 @@ def pdf_skill(tmp_path) -> CountedSkills:
     return CountedSkills(str(tmp_path / "source"), ["pdf"])
 
 
-async def test_the_sandbox_is_made_ready_once_per_user_and_the_skills_synced_once_per_turn(tmp_path):
-    agent = Agent(
-        "a", "d", "i", FakeClient(), toolset=[BashTool()],
-        sandbox=LocalSandbox(str(tmp_path / "work")), skills=pdf_skill(tmp_path),
-    )
-    ana = RunContext(user_id="ana")
-    for task in ("uno", "dos", "tres"):
-        await agent.run(task, ana)
-    first = agent._boxes["ana"]
-    assert CountedSkills.synced == 3  # once per turn
-    assert ana.skills is not None and ana.skills["pdf"]["description"] == "Work with pdf files"
-    assert set(ana.skills["pdf"]) == {"key", "description"}
-    await agent.run("uno", RunContext(user_id="luis"))
-    assert CountedSkills.synced == 4 and agent._boxes["ana"] is first  # another user, another sandbox
+async def test_a_turn_that_cannot_start_keeps_nothing_for_the_next_one(tmp_path):
+    # The sandbox's folder is missing: the first photo of the skills fails before the loop.
+    skills = pdf_skill(tmp_path)
+    (tmp_path / "work").rmdir()
+    agent = Agent("a", "d", "i", FakeClient(say("listo")), toolset=[BashTool()],
+                  sandbox=LocalSandbox(str(tmp_path / "work")), skills=skills)
+    ctx = RunContext(user_id="u")
+    events = []
+    with pytest.raises(FileNotFoundError):
+        async for event in agent.run_stream_events("hola", ctx):
+            events.append(event)
+    assert isinstance(events[-1], FatalErrorEvent) and ctx.inbox == []
+
+    # The user tries again: what they said goes once, not twice.
+    (tmp_path / "work").mkdir()
+    state = await agent.run("hola", ctx)
+    assert state.finish_reason == "stop"
+    assert [m.text() for m in ctx.messages if isinstance(m, UserMessage)] == ["hola"]
     await agent.close()
 
 
-async def test_the_prompt_shows_the_skills_of_the_photo_and_a_source_that_fails_fails_the_turn(tmp_path):
+class CountedSandbox(LocalSandbox):
+    prepared = 0
+    trips: list[str] = []  # every command and keep: each one a round trip to the sandbox
+
+    async def prepare(self) -> None:
+        CountedSandbox.prepared += 1
+        await super().prepare()
+
+    async def execute_command(self, command, **kwargs):
+        CountedSandbox.trips.append(command)
+        return await super().execute_command(command, **kwargs)
+
+    async def keep(self, seconds: float) -> None:
+        CountedSandbox.trips.append("keep")
+
+
+def asks_bash(call_id: str, command: str) -> AssistantMessage:
+    return AssistantMessage(source="llm", content="", tool_calls=[
+        ToolCall(id=call_id, tool_name="bash", parameters={"command": command, "description": "d"})
+    ])
+
+
+async def test_the_sandbox_opens_only_for_the_first_photo_and_for_a_tool_that_needs_it(tmp_path):
+    CountedSandbox.prepared, CountedSandbox.trips = 0, []
+    skills = pdf_skill(tmp_path)
+    def agent_with(*replies: AssistantMessage) -> Agent:
+        return Agent("a", "d", "i", FakeClient(*replies), toolset=[BashTool()],
+                     sandbox=CountedSandbox(str(tmp_path / "work")), skills=skills)
+    # 1. The first message opens it, syncs once and takes the photo.
+    agent = agent_with()
+    ana = RunContext(user_id="ana", session_id="s1")
+    await agent.run("hola", ana)
+    assert CountedSandbox.prepared == 1 and CountedSkills.synced == 1
+    assert ana.skills is not None and ana.skills["pdf"]["description"] == "Work with pdf files"
+    assert set(ana.skills["pdf"]) == {"key", "description"}
+    await agent.close()
+
+    # 2. With the photo taken, a "hello" never prepares the sandbox: the prompt reads the photo.
+    agent = agent_with(say("hola"), asks_bash("c1", "touch a.txt"), say("done"), say("bye"))
+    await agent.run("hola", ana)
+    assert CountedSandbox.prepared == 1 and agent._boxes == {}
+
+    # 3. A tool that needs it opens it and syncs; the end of the turn takes the files.
+    await agent.run("make it", ana)
+    assert agent._boxes == {}  # the call waits for approval: nothing ran
+    await agent.approve(ana, "c1")
+    await agent.run(None, ana)
+    assert CountedSandbox.prepared == 2 and ana.workspace_files == ["a.txt"] and CountedSkills.synced == 2
+
+    # 4. A chat turn after that makes no round trip, though the sandbox is still on.
+    trips = len(CountedSandbox.trips)
+    await agent.run("bye", ana)
+    assert len(CountedSandbox.trips) == trips and "ana" in agent._boxes
+    await agent.close()
+
+
+async def test_two_sessions_of_one_user_share_one_prepared_sandbox(tmp_path):
+    CountedSandbox.prepared = 0
+    agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
+                  sandbox=CountedSandbox(str(tmp_path / "work")), skills=pdf_skill(tmp_path))
+    one, two = RunContext(user_id="ana", session_id="s1"), RunContext(user_id="ana", session_id="s2")
+    await asyncio.gather(agent.run("uno", one), agent.run("dos", two))
+    assert CountedSandbox.prepared == 1 and one.skills == two.skills and one.skills
+    await agent.run("tres", RunContext(user_id="luis"))
+    assert CountedSandbox.prepared == 2  # another user, another sandbox
+    await agent.close()
+
+
+async def test_a_session_with_background_tasks_opens_the_sandbox_at_the_start(tmp_path):
+    (tmp_path / "work").mkdir()
+    CountedSandbox.prepared = 0
+    agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
+                  sandbox=CountedSandbox(str(tmp_path / "work")))
+    # A task the sandbox no longer has: the turn looks and tells the model it was lost.
+    ctx = RunContext(user_id="u", session_id="s1", tasks={"1": "sleep 30"})
+    await agent.run("hola", ctx)
+    assert CountedSandbox.prepared == 1 and ctx.tasks == {}
+    await agent.close()
+
+
+async def test_the_prompt_shows_the_skills_of_the_photo_and_a_source_that_fails_fails_the_first_turn(
+    tmp_path, caplog
+):
     agent = Agent(
         "a", "d", "i", FakeClient(), toolset=[BashTool()],
         sandbox=LocalSandbox(str(tmp_path / "work")), skills=pdf_skill(tmp_path),
@@ -83,16 +153,17 @@ async def test_the_prompt_shows_the_skills_of_the_photo_and_a_source_that_fails_
     photo = ana.skills
     # 1. The prompt reads the photo, not the sandbox.
     ana.skills = {"pdf": {"key": "k", "description": "Seen in the photo"}}
-    prompt = await agent._prompt(ana, agent._boxes["ana"], await agent._registry())
+    prompt = await agent._prompt(ana, await agent._registry())
     assert "Seen in the photo" in prompt and "Work with pdf files" not in prompt
-    # 2. The source fails: the turn fails and the photo is the one it had.
+    # 2. The source fails when a turn with a photo opens the sandbox: the turn
+    #    ends well and the photo is the one it had.
     ana.skills = photo
+    ana.tasks = {"1": "sleep 30"}
     CountedSkills.fails = True
-    with pytest.raises(RuntimeError):
-        await agent.run("dos", ana)
-    assert ana.skills == photo
+    assert (await agent.run("dos", ana)).finish_reason == "stop"
+    assert ana.skills == photo and "The skills of ana could not be synced" in caplog.text
     await agent.close()
-    # 3. The same with a sandbox made now: it is not kept.
+    # 3. It fails on the first message: the turn fails and the sandbox made now is not kept.
     agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
                   sandbox=LocalSandbox(str(tmp_path / "work")),
                   skills=CountedSkills(str(tmp_path / "source"), ["pdf"]))
@@ -107,7 +178,7 @@ async def test_an_agent_without_skills_has_an_empty_photo(tmp_path):
     agent = Agent("a", "d", "i", FakeClient(), sandbox=LocalSandbox(str(tmp_path / "work")))
     ctx = RunContext(user_id="u")
     await agent.run("hola", ctx)
-    assert ctx.skills == {}
+    assert ctx.skills == {} and agent._boxes == {}  # no sandbox opened for it
     await agent.close()
 
 
@@ -120,23 +191,20 @@ class ListedSandbox(LocalSandbox):
         return await super().workspace_files(session_id)
 
 
-async def test_the_session_s_files_are_looked_at_at_the_end_of_each_turn(tmp_path, caplog):
+async def test_the_session_s_files_are_looked_at_after_a_turn_that_used_the_sandbox(tmp_path, caplog):
     (tmp_path / "work").mkdir()
     ListedSandbox.fails = False
     command = "mkdir -p d && touch d/a.txt b.txt"
-    def asks(call_id: str) -> AssistantMessage:
-        return AssistantMessage(source="llm", content="", tool_calls=[
-            ToolCall(id=call_id, tool_name="bash", parameters={"command": command, "description": "d"})
-        ])
-    agent = Agent("a", "d", "i", FakeClient(say("hola"), asks("c1"), say("done"), asks("c2"), say("again")),
+    replies = (say("hola"), asks_bash("c1", command), say("done"), asks_bash("c2", command), say("again"))
+    agent = Agent("a", "d", "i", FakeClient(*replies),
                   toolset=[BashTool()], sandbox=ListedSandbox(str(tmp_path / "work")))
     ctx = RunContext(user_id="u", session_id="s1")
-    # 1. Plain conversation: looked at too, and there are none.
+    # 1. Plain conversation: the sandbox is not used, so not looked at.
     await agent.run("hola", ctx)
-    assert ctx.workspace_files == []
+    assert ctx.workspace_files is None
     # 2. The call waits for approval: nothing ran in the sandbox yet.
     await agent.run("make them", ctx)
-    assert ctx.workspace_files == []
+    assert ctx.workspace_files is None
     # 3. Approved, the command runs: the files as they are now, sorted.
     await agent.approve(ctx, "c1")
     await agent.run(None, ctx)
@@ -212,12 +280,11 @@ async def test_the_tools_are_told_which_skills_the_agent_was_given(tmp_path):
                   sandbox=LocalSandbox(str(tmp_path / "work")),
                   skills=LocalSkills(str(tmp_path / "source"), ["pdf"]))
     ctx = RunContext(user_id="u")
-    box = await agent._sandbox(ctx)
-    dispatcher = await agent._dispatcher(await agent._registry(), box, ctx)
+    dispatcher = await agent._dispatcher(await agent._registry(), None, ctx, HarnessLoopHook())
     assert dispatcher.skills == ("pdf",)
     # Without skills the tools are told there is none to read.
     plain = Agent("a", "d", "i", FakeClient(), sandbox=LocalSandbox(str(tmp_path / "work")))
-    assert (await plain._dispatcher(await plain._registry(), None, ctx)).skills == ()
+    assert (await plain._dispatcher(await plain._registry(), None, ctx, HarnessLoopHook())).skills == ()
     await agent.close()
 
 
@@ -235,15 +302,16 @@ async def test_an_idle_sandbox_is_closed_and_made_again_when_its_user_returns(tm
     ClosedSandbox.closed = []
     agent = Agent("a", "d", "i", FakeClient(), sandbox=ClosedSandbox(str(tmp_path / "work")))
     ana, luis = RunContext(user_id="ana"), RunContext(user_id="luis")
-    await agent.run("uno", ana)
-    await agent.run("uno", luis)
+    await agent._sandbox(ana)
+    await agent._sandbox(luis)
     first = agent._boxes["ana"]
 
     # 1. Both used a moment ago: a new turn closes nobody's.
     await agent.run("dos", luis)
     assert ClosedSandbox.closed == [] and set(agent._boxes) == {"ana", "luis"}
 
-    # 2. Ana has been away longer than a sandbox lives: Luis's turn releases hers.
+    # 2. Ana has been away longer than a sandbox lives: Luis's turn releases hers,
+    #    though it does not use its own.
     agent._used["ana"] -= setting.harness_sandbox_seconds + 1
     await agent.run("tres", luis)
     assert ClosedSandbox.closed == ["ana"] and set(agent._boxes) == {"luis"}
@@ -255,7 +323,7 @@ async def test_an_idle_sandbox_is_closed_and_made_again_when_its_user_returns(tm
     assert ClosedSandbox.closed == ["ana"]
 
     # 4. Ana comes back: she gets a new one, and closing the agent closes the rest.
-    await agent.run("dos", ana)
+    await agent._sandbox(ana)
     assert agent._boxes["ana"] is not first
     await agent.close()
     assert sorted(ClosedSandbox.closed) == ["ana", "ana", "luis"] and agent._boxes == {}
@@ -283,14 +351,23 @@ async def test_closing_the_agent_stops_the_background_tasks(tmp_path, caplog):
     assert "The background tasks could not be stopped" in caplog.text
 
 
+class LookedSandbox(LocalSandbox):
+    looked = 0  # times the background tasks were asked for
+
+    async def tasks(self, *args, **kwargs):
+        LookedSandbox.looked += 1
+        return await super().tasks(*args, **kwargs)
+
+
 async def test_a_command_the_turn_waits_for_can_be_sent_to_the_background(tmp_path):
     (tmp_path / "work").mkdir()
+    LookedSandbox.looked = 0
     command = "sleep 20"
     asks = AssistantMessage(source="llm", content="", tool_calls=[
         ToolCall(id="c1", tool_name="bash", parameters={"command": command, "description": "d"})
     ])
     agent = Agent("a", "d", "i", FakeClient(asks, say("it goes on")), toolset=[BashTool()],
-                  sandbox=LocalSandbox(str(tmp_path / "work")))
+                  sandbox=LookedSandbox(str(tmp_path / "work")))
     ctx = RunContext(user_id="u", session_id="s1")
     # Nothing runs yet: telling it changes nothing.
     agent.send_to_background(ctx)
@@ -305,6 +382,8 @@ async def test_a_command_the_turn_waits_for_can_be_sent_to_the_background(tmp_pa
     # The turn went on, and the command is a task the model knows about.
     assert state.message is not None and state.message.text() == "it goes on"
     assert ctx.tasks == {"1": command}
+    # The sandbox bash opened is the loop's too: it looked at the task before the answer.
+    assert LookedSandbox.looked == 1
     # A closed call leaves the records when the turn ends: its answer is in the messages.
     assert ctx.tool_state.records == {}
     answer = next(m for m in ctx.messages if isinstance(m, ToolMessage) and m.tool_call_id == "c1")
@@ -328,9 +407,10 @@ class KeptSandbox(LocalSandbox):
 async def test_the_end_of_a_turn_tells_the_sandbox_how_long_to_stay_on(tmp_path, monkeypatch):
     from max_ai.config import setting
 
-    (tmp_path / "work").mkdir()
     KeptSandbox.kept, KeptSandbox.fails = [], False
-    agent = Agent("a", "d", "i", FakeClient(), sandbox=KeptSandbox(str(tmp_path / "work")))
+    # With skills, the first message of each session opens the sandbox.
+    agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
+                  sandbox=KeptSandbox(str(tmp_path / "work")), skills=pdf_skill(tmp_path))
     ana = RunContext(user_id="ana", session_id="s1")
     # 1. Nothing left running: the idle time.
     await agent.run("uno", ana)

@@ -422,9 +422,10 @@ class Agent(ComponentBase[AgentSpec]):
                     ctx.inbox.pop()
                 raise
             finally:
-                # While the user has a sandbox, the session's files are looked at again
-                # and its idle time is counted from the end of the turn.
-                box = self._boxes.get(ctx.user_id)
+                # 4. Only a turn that used the sandbox looks at it again: the session's
+                #    files, and its idle time counted from now.
+                dispatcher = self._dispatchers.pop((ctx.user_id, ctx.session_id or ctx.run_id), None)
+                box = dispatcher.sandbox if dispatcher is not None else None
                 if box is not None:
                     await self._take_files(box, ctx)
                     self._used[ctx.user_id] = time.monotonic()
@@ -434,21 +435,27 @@ class Agent(ComponentBase[AgentSpec]):
         """What a turn does: get ready, then the loop. A failure while
         getting ready ends like one in the loop: an event, then the error."""
         try:
-            # 1. Where the tools run (the skills synced once per turn), which
-            #    tools there are and who watches them.
-            box = await self._sandbox(ctx, sync=True)
+            # 1. Sandboxes idle too long are closed. This turn opens its own now only to
+            #    look in it: the first photo of the skills, or the session's background tasks.
+            await self._release_idle()
+            if self.skills is None:
+                ctx.skills = {}
+            box = await self._sandbox(ctx, sync=True) if ctx.skills is None or ctx.tasks else None
+            # 2. Which tools there are and who watches them; the first tool that
+            #    needs the sandbox opens it. The dispatcher is the turn's from now.
             registry = await self._registry()
-            dispatcher = await self._dispatcher(registry, box, ctx)
             # The model that writes the summaries also keeps the memory at compaction.
             keeper = getattr(self.reasoning.compaction, "client", None)
             loop_hook = HarnessLoopHook(
                 memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper
             )
-            # 2. The prompt, with the memory as it is now.
+            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook)
+            self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
+            # 3. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
                 await loop_hook.refresh_memory(ctx)
-            prompt = await self._prompt(ctx, box, registry)
-            # 3. The harness's limits, and the window known before the model.
+            prompt = await self._prompt(ctx, registry)
+            # 4. The harness's limits, and the window known before the model.
             counter = self.reasoning.compaction.counter
             Harness.tools_total_rules(registry.tokens(counter))
             Harness.prompt_rules(counter.count_text(prompt), self.client.config.max_context_window)
@@ -459,19 +466,14 @@ class Agent(ComponentBase[AgentSpec]):
                 source=self.name, error_message=str(error), error_type=type(error).__name__
             )
             raise
-        # 4. The loop; while it goes, its dispatcher can be told from outside.
+        # 5. The loop; while it goes, its dispatcher can be told from outside.
         events = self.reasoning.run(
             ctx, prompt, self.client, dispatcher, stream=stream, hook=loop_hook,
             state=state, output_format=self.output_format,
             retry=Harness.retry_rules(self.client.retry),
         )
-        turn = (ctx.user_id, ctx.session_id or ctx.run_id)
-        self._dispatchers[turn] = dispatcher
-        try:
-            async for event in events:
-                yield event
-        finally:
-            self._dispatchers.pop(turn, None)
+        async for event in events:
+            yield event
 
     def send_to_background(self, ctx: RunContext) -> None:
         """Stop waiting for the command the turn of ``ctx`` is running: it
@@ -492,7 +494,7 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _sandbox(self, ctx: RunContext, *, sync: bool = False) -> SandboxCore | None:
         """The user's sandbox, ready; None without one. Made ready once per
-        user: later turns get the same one. ``sync``: a turn starts, so the
+        user: later turns get the same one. ``sync``: a turn opens it, so the
         skills are synced and ``ctx.skills`` is taken again."""
         if self.sandbox is None:
             return None
@@ -514,13 +516,19 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _sync_skills(self, box: SandboxCore, ctx: RunContext) -> None:
         """Install the skills that are missing or changed, then take ``ctx.skills``
-        again. A source that fails, fails the turn."""
-        # 1. An agent without skills has none to show.
+        again. A source that fails, fails the turn that has no photo yet; with
+        one, it is only logged and the photo stays."""
+        # 1. An agent without skills has nothing to install: its photo is empty already.
         if self.skills is None:
-            ctx.skills = {}
             return
-        # 2. Install what changed; a source that fails stops the turn here.
-        await self.skills.sync(box)
+        # 2. Install what changed.
+        try:
+            await self.skills.sync(box)
+        except Exception:
+            if ctx.skills is None:
+                raise
+            logger.warning("The skills of %s could not be synced", ctx.user_id, exc_info=True)
+            return
         # 3. The photo: the skills this agent was given, as they are installed.
         installed = await box.installed_skills()
         ctx.skills = {
@@ -528,6 +536,13 @@ class Agent(ComponentBase[AgentSpec]):
             for name in self.skills.skills
             if name in installed
         }
+
+    async def _open(self, ctx: RunContext, loop_hook: HarnessLoopHook) -> SandboxCore:
+        """The user's sandbox for the first tool of the turn that needs it; the
+        loop's hook gets it too, for the background tasks that tool may start."""
+        box = t.cast("SandboxCore", await self._sandbox(ctx, sync=True))  # asked only when the agent has one
+        loop_hook.sandbox = box
+        return box
 
     async def _take_files(self, box: SandboxCore, ctx: RunContext) -> None:
         """Look again at the files of the session's workspace. When they
@@ -609,15 +624,17 @@ class Agent(ComponentBase[AgentSpec]):
         return registry
 
     async def _dispatcher(
-        self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext
+        self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext, loop_hook: HarnessLoopHook
     ) -> ToolDispatcher:
-        """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
+        """Who runs the tools of a run, watched by the harness's hook with the user's rules.
+        ``box`` is the sandbox when the turn opened it already; else a tool opens it."""
         # Only the skills this agent was given count, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
         # A script of theirs is trusted only where the model cannot write it:
-        # a sandbox that isolates (Docker, E2B).
-        isolated = box is not None and box.isolated
-        skills = [str(box.layout.skills / name) for name in loaded] if box is not None and isolated else []
+        # a sandbox that isolates (Docker, E2B). Both facts need no open sandbox.
+        sandbox = self.sandbox
+        isolated = sandbox is not None and sandbox.isolated
+        skills = [str(sandbox.layout.skills / name) for name in loaded] if sandbox is not None and isolated else []
         hook = HarnessToolHook(
             agent=self.name, policy=self.policy, skills=skills, isolated=isolated,
             context_window=self.client.config.max_context_window,
@@ -625,9 +642,10 @@ class Agent(ComponentBase[AgentSpec]):
         return ToolDispatcher(
             registry, box, hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
+            open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
         )
 
-    async def _prompt(self, ctx: RunContext, box: SandboxCore | None, registry: ToolRegistry) -> str:
+    async def _prompt(self, ctx: RunContext, registry: ToolRegistry) -> str:
         """The system prompt: who the agent is and the pieces it has. Which
         layer goes with each piece is the prompt stack's to know."""
         variables = {
@@ -638,7 +656,7 @@ class Agent(ComponentBase[AgentSpec]):
         return await NativePrompt.build(
             registry, variables,
             session=ctx.session_id or ctx.run_id,
-            sandbox=box, skills=ctx.skills, memory=self.memory,
+            sandbox=self.sandbox, skills=ctx.skills, memory=self.memory,
             memory_index=ctx.memory_index or "",
             knowledge=bool(self.knowledge),
             remote_agents=[tool.name for tool in registry.all_tools() if isinstance(tool, A2ATool)],

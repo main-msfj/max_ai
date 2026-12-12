@@ -51,7 +51,7 @@ class NativePrompt:
         variables: dict[str, t.Any],  # name, description, instructions, current_date
         *,
         session: str,
-        sandbox: SandboxCore | None = None,  # already bound to the user
+        sandbox: SandboxCore | None = None,  # only its paths are read: it need not be open
         skills: dict[str, dict[str, str]] | None = None,  # the installed ones, as ``ctx.skills`` saw them
         memory: CoreMemory | None = None,
         memory_index: str = "",  # as the model saw it when the session opened

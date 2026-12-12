@@ -122,14 +122,16 @@ Planned, not started. Each one is designed before it is built.
   memory lives on the host (2026-12-11) and the skills and the session's
   files are photos in `ctx` (`ctx.skills`, `ctx.workspace_files`,
   2026-12-12). What is left, on the branch `feat/ctx-photos`:
-  - [ ] The sandbox opens only when `ctx.skills` is empty of a photo, when
+  - [x] The sandbox opens only when `ctx.skills` is empty of a photo, when
     the session has background tasks, or at the first tool that runs in it.
     A host that fills `ctx.skills` itself (the API, from its cache) never
     opens it for the skills.
-  - [ ] The skills are synced when the turn opens the sandbox. With a photo
+  - [x] The skills are synced when the turn opens the sandbox. With a photo
     already taken, a source that fails is only logged; without one, the turn
     fails.
   - [ ] Measure the first message on Docker and E2B.
+  - [ ] The CLI still opens its own sandbox at start to load the skills; it
+    should read `ctx.skills`.
 - [ ] **Connect `CancellationToken`.** Nothing creates one today: a turn
   stops by cancelling its job. One token per turn, so one call can be
   stopped and the model told, without ending the turn. On its own branch.
