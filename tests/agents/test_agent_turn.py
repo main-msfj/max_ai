@@ -38,29 +38,116 @@ async def test_a_turn_that_cannot_start_keeps_nothing_for_the_next_one(tmp_path)
 
 class CountedSkills(LocalSkills):
     synced = 0
+    fails = False
 
     async def sync(self, sandbox):
         CountedSkills.synced += 1
+        if CountedSkills.fails:
+            raise RuntimeError("the source is down")
         return await super().sync(sandbox)
 
 
-async def test_the_sandbox_is_made_ready_once_per_user(tmp_path):
+def pdf_skill(tmp_path) -> CountedSkills:
     folder = tmp_path / "source" / "pdf"
     folder.mkdir(parents=True)
     (folder / "SKILL.md").write_text("---\nname: pdf\ndescription: Work with pdf files\n---\n")
     (tmp_path / "work").mkdir()
-    CountedSkills.synced = 0
+    CountedSkills.synced, CountedSkills.fails = 0, False
+    return CountedSkills(str(tmp_path / "source"), ["pdf"])
+
+
+async def test_the_sandbox_is_made_ready_once_per_user_and_the_skills_synced_once_per_turn(tmp_path):
     agent = Agent(
         "a", "d", "i", FakeClient(), toolset=[BashTool()],
-        sandbox=LocalSandbox(str(tmp_path / "work")),
-        skills=CountedSkills(str(tmp_path / "source"), ["pdf"]),
+        sandbox=LocalSandbox(str(tmp_path / "work")), skills=pdf_skill(tmp_path),
     )
     ana = RunContext(user_id="ana")
     for task in ("uno", "dos", "tres"):
         await agent.run(task, ana)
-    assert CountedSkills.synced == 1  # not once per message
+    first = agent._boxes["ana"]
+    assert CountedSkills.synced == 3  # once per turn
+    assert ana.skills is not None and ana.skills["pdf"]["description"] == "Work with pdf files"
+    assert set(ana.skills["pdf"]) == {"key", "description"}
     await agent.run("uno", RunContext(user_id="luis"))
-    assert CountedSkills.synced == 2  # another user, another sandbox
+    assert CountedSkills.synced == 4 and agent._boxes["ana"] is first  # another user, another sandbox
+    await agent.close()
+
+
+async def test_the_prompt_shows_the_skills_of_the_photo_and_a_source_that_fails_fails_the_turn(tmp_path):
+    agent = Agent(
+        "a", "d", "i", FakeClient(), toolset=[BashTool()],
+        sandbox=LocalSandbox(str(tmp_path / "work")), skills=pdf_skill(tmp_path),
+    )
+    ana = RunContext(user_id="ana")
+    await agent.run("uno", ana)
+    photo = ana.skills
+    # 1. The prompt reads the photo, not the sandbox.
+    ana.skills = {"pdf": {"key": "k", "description": "Seen in the photo"}}
+    prompt = await agent._prompt(ana, agent._boxes["ana"], await agent._registry())
+    assert "Seen in the photo" in prompt and "Work with pdf files" not in prompt
+    # 2. The source fails: the turn fails and the photo is the one it had.
+    ana.skills = photo
+    CountedSkills.fails = True
+    with pytest.raises(RuntimeError):
+        await agent.run("dos", ana)
+    assert ana.skills == photo
+    await agent.close()
+    # 3. The same with a sandbox made now: it is not kept.
+    agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
+                  sandbox=LocalSandbox(str(tmp_path / "work")),
+                  skills=CountedSkills(str(tmp_path / "source"), ["pdf"]))
+    with pytest.raises(RuntimeError):
+        await agent.run("hola", RunContext(user_id="ana"))
+    assert agent._boxes == {}
+    await agent.close()
+
+
+async def test_an_agent_without_skills_has_an_empty_photo(tmp_path):
+    (tmp_path / "work").mkdir()
+    agent = Agent("a", "d", "i", FakeClient(), sandbox=LocalSandbox(str(tmp_path / "work")))
+    ctx = RunContext(user_id="u")
+    await agent.run("hola", ctx)
+    assert ctx.skills == {}
+    await agent.close()
+
+
+class ListedSandbox(LocalSandbox):
+    fails = False
+
+    async def workspace_files(self, session_id: str) -> list[str]:
+        if ListedSandbox.fails:
+            raise RuntimeError("the sandbox is down")
+        return await super().workspace_files(session_id)
+
+
+async def test_the_session_s_files_are_looked_at_at_the_end_of_each_turn(tmp_path, caplog):
+    (tmp_path / "work").mkdir()
+    ListedSandbox.fails = False
+    command = "mkdir -p d && touch d/a.txt b.txt"
+    def asks(call_id: str) -> AssistantMessage:
+        return AssistantMessage(source="llm", content="", tool_calls=[
+            ToolCall(id=call_id, tool_name="bash", parameters={"command": command, "description": "d"})
+        ])
+    agent = Agent("a", "d", "i", FakeClient(say("hola"), asks("c1"), say("done"), asks("c2"), say("again")),
+                  toolset=[BashTool()], sandbox=ListedSandbox(str(tmp_path / "work")))
+    ctx = RunContext(user_id="u", session_id="s1")
+    # 1. Plain conversation: looked at too, and there are none.
+    await agent.run("hola", ctx)
+    assert ctx.workspace_files == []
+    # 2. The call waits for approval: nothing ran in the sandbox yet.
+    await agent.run("make them", ctx)
+    assert ctx.workspace_files == []
+    # 3. Approved, the command runs: the files as they are now, sorted.
+    await agent.approve(ctx, "c1")
+    await agent.run(None, ctx)
+    assert ctx.workspace_files == ["b.txt", "d/a.txt"]
+    # 4. They cannot be listed: the last list stays and the turn ends well.
+    ListedSandbox.fails = True
+    await agent.run("again", ctx)
+    await agent.approve(ctx, "c2")
+    assert (await agent.run(None, ctx)).finish_reason == "stop"
+    assert ctx.workspace_files == ["b.txt", "d/a.txt"]
+    assert "The files of session s1 could not be listed" in caplog.text
     await agent.close()
 
 

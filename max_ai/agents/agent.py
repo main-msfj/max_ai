@@ -422,9 +422,11 @@ class Agent(ComponentBase[AgentSpec]):
                     ctx.inbox.pop()
                 raise
             finally:
-                # The sandbox's idle time is counted from the end of the turn.
+                # While the user has a sandbox, the session's files are looked at again
+                # and its idle time is counted from the end of the turn.
                 box = self._boxes.get(ctx.user_id)
                 if box is not None:
+                    await self._take_files(box, ctx)
                     self._used[ctx.user_id] = time.monotonic()
                     await self._keep(box, ctx)
 
@@ -432,8 +434,9 @@ class Agent(ComponentBase[AgentSpec]):
         """What a turn does: get ready, then the loop. A failure while
         getting ready ends like one in the loop: an event, then the error."""
         try:
-            # 1. Where the tools run, which tools there are and who watches them.
-            box = await self._sandbox(ctx)
+            # 1. Where the tools run (the skills synced once per turn), which
+            #    tools there are and who watches them.
+            box = await self._sandbox(ctx, sync=True)
             registry = await self._registry()
             dispatcher = await self._dispatcher(registry, box, ctx)
             # The model that writes the summaries also keeps the memory at compaction.
@@ -487,24 +490,52 @@ class Agent(ComponentBase[AgentSpec]):
             lock = self._locks[key] = asyncio.Lock()
         return lock
 
-    async def _sandbox(self, ctx: RunContext) -> SandboxCore | None:
-        """The user's sandbox, ready and with the skills installed; None
-        without one. Made ready once per user: later turns get the same one."""
+    async def _sandbox(self, ctx: RunContext, *, sync: bool = False) -> SandboxCore | None:
+        """The user's sandbox, ready; None without one. Made ready once per
+        user: later turns get the same one. ``sync``: a turn starts, so the
+        skills are synced and ``ctx.skills`` is taken again."""
         if self.sandbox is None:
             return None
         await self._release_idle()
         async with self._lock(ctx, self.SANDBOX_LOCK):
+            # 1. Made ready the first time, and again after it was idle.
             box = self._boxes.get(ctx.user_id)
             if box is None:
                 variables = self.skills.variables() if self.skills is not None else None
                 box = self.sandbox.bind(ctx.user_id, variables)
                 await box.prepare()
-                if self.skills is not None:
-                    await self.skills.sync(box)
-                # Kept only once it is ready: a failure tries again next turn.
-                self._boxes[ctx.user_id] = box
+            # 2. Under the lock: two turns of the user never install at once.
+            if sync:
+                await self._sync_skills(box, ctx)
+            # 3. Kept only once it is ready: a failure tries again next turn.
+            self._boxes[ctx.user_id] = box
             self._used[ctx.user_id] = time.monotonic()
         return box
+
+    async def _sync_skills(self, box: SandboxCore, ctx: RunContext) -> None:
+        """Install the skills that are missing or changed, then take ``ctx.skills``
+        again. A source that fails, fails the turn."""
+        # 1. An agent without skills has none to show.
+        if self.skills is None:
+            ctx.skills = {}
+            return
+        # 2. Install what changed; a source that fails stops the turn here.
+        await self.skills.sync(box)
+        # 3. The photo: the skills this agent was given, as they are installed.
+        installed = await box.installed_skills()
+        ctx.skills = {
+            name: {"key": installed[name]["key"], "description": installed[name]["description"]}
+            for name in self.skills.skills
+            if name in installed
+        }
+
+    async def _take_files(self, box: SandboxCore, ctx: RunContext) -> None:
+        """Look again at the files of the session's workspace. When they
+        cannot be listed the last list stays: the turn ended well."""
+        try:
+            ctx.workspace_files = await box.workspace_files(ctx.session_id or ctx.run_id)
+        except Exception:  # noqa: BLE001 — never breaks a turn that ended
+            logger.warning("The files of session %s could not be listed", ctx.session_id, exc_info=True)
 
     async def _release_idle(self) -> None:
         """Close the sandbox of each user with no turn going and none for
@@ -607,7 +638,7 @@ class Agent(ComponentBase[AgentSpec]):
         return await NativePrompt.build(
             registry, variables,
             session=ctx.session_id or ctx.run_id,
-            sandbox=box, skills=self.skills, memory=self.memory,
+            sandbox=box, skills=ctx.skills, memory=self.memory,
             memory_index=ctx.memory_index or "",
             knowledge=bool(self.knowledge),
             remote_agents=[tool.name for tool in registry.all_tools() if isinstance(tool, A2ATool)],
