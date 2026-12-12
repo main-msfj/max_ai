@@ -17,6 +17,7 @@ from contextlib import suppress
 from ...agents.agent import Agent
 from ...background import BackgroundTask, BackgroundType, BackgroundWatcher
 from ...base.loop import LoopState
+from ...base.memory import CoreMemory, Fact
 from ...base.sandbox import TaskStatus
 from ...base.session_store import CoreSessionStore, validate_id
 from ...capabilities.loop import ReactLoop
@@ -48,11 +49,15 @@ class AgentServer:
 
     FULL: t.ClassVar[str] = "This conversation reached its maximum length. Start a new session to continue."
 
-    def __init__(self, agent: Agent, store: CoreSessionStore | None = None, user_id: str = "user") -> None:
+    def __init__(
+        self, agent: Agent, store: CoreSessionStore | None = None, user_id: str = "user",
+        memory: CoreMemory | None = None,
+    ) -> None:
         self.agent = agent
         # No store given: always SQLite, so the conversations and their spans are kept.
         self.store = store or self.own_store(agent.name)
         self.user_id = validate_id("user_id", user_id)
+        self.memory = memory if memory is not None else agent.memory  # the user's facts, read without the model
         self.talks: dict[str, Talk] = {}
         self.kept: SQLiteSpanExporter | None = None  # where the spans are read from
         self.writer: SpanProcessor | None = None  # what writes them
@@ -245,6 +250,21 @@ class AgentServer:
             ]
 
         return await asyncio.to_thread(read)
+
+    # -------- THE USER'S MEMORY -------------------------------------------------------
+    async def facts(self) -> list[Fact]:
+        """The user's facts, by name, each without its content."""
+        return await self._memory().facts(self.user_id)
+
+    async def fact(self, name: str) -> Fact | None:
+        """One whole fact, or ``None`` when there is none with that name."""
+        return await self._memory().read(self.user_id, name)
+
+    def _memory(self) -> CoreMemory:
+        """The memory, or a plain error the host shows."""
+        if self.memory is None:
+            raise ValueError("This agent has no memory: there are no facts to show.")
+        return self.memory
 
     @staticmethod
     def waiting(ctx: RunContext) -> list[Sent]:

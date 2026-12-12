@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
 from ...base.tools import CoreTool, ToolContext
 from ...loggers import ScopedLogger
@@ -56,6 +56,11 @@ class ToolDispatcher:
     ``record.approve()`` / ``record.reject()`` and dispatches it again.
     """
 
+    NOT_OPENED = (
+        "The sandbox could not be opened, so {tool} did not run. Try once more; "
+        "if it fails again, tell the user the sandbox is not available now."
+    )
+
     def __init__(
         self,
         registry: ToolRegistry,
@@ -67,9 +72,11 @@ class ToolDispatcher:
         skills: Sequence[str] = (),
         timeout: float = 360,
         max_parallel: int = 8,
+        open_sandbox: Callable[[], Awaitable[SandboxCore]] | None = None,
     ) -> None:
         self.registry = registry
         self.sandbox = sandbox
+        self.open_sandbox = open_sandbox  # gives the sandbox when a tool first needs it and there is none yet
         self.hook = hook or ToolHook()
         self.middleware = middleware
         self.source = "tool_dispatcher"  # who the events say they come from
@@ -283,7 +290,17 @@ class ToolDispatcher:
         if not ready:
             return None
 
-        # 3 and 4. Run it; the hook sees how it went.
+        # 3. A tool that works in the sandbox opens it the first time; one that
+        #    cannot be opened is an error the model reads, with the reason in the log.
+        if tool.sandbox and self.sandbox is None and self.open_sandbox is not None:
+            try:
+                self.sandbox = await self.open_sandbox()
+            except Exception:  # noqa: BLE001 — never ends the turn
+                logger.warning("The sandbox could not be opened for %s", tool.name, exc_info=True)
+                return ToolResult.execution_error(record.id, self.NOT_OPENED.format(tool=tool.name))
+        tool_ctx.sandbox = self.sandbox
+
+        # 4 and 5. Run it; the hook sees how it went.
         result = await self._execute(tool, record, tool_ctx, emit, cancellation_token)
         react = self.hook.after if result.success else self.hook.failed
         return await react(tool, record, tool_ctx, result)
@@ -312,7 +329,7 @@ class ToolDispatcher:
             return ToolResult.invalid_parameters(
                 record.id, validation.msg_error or "Invalid arguments"
             )
-        if tool.sandbox and self.sandbox is None:
+        if tool.sandbox and self.sandbox is None and self.open_sandbox is None:
             return ToolResult.execution_error(record.id, f"{tool.name} needs a sandbox")
         return tool
 

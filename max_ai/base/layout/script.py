@@ -605,12 +605,27 @@ def task_stop_all(request: Json) -> Json:
     return {}
 
 
+NOT_LISTED = (".git", "node_modules")  # folders that would fill the list of a session's files
+
+
+def files(request: Json) -> Json:
+    """The files under ``folder``, as paths inside it, sorted and cut at
+    ``max``. The folders of ``NOT_LISTED`` are not walked."""
+    root: str = request["folder"]
+    found: list[str] = []
+    for top, folders, names in os.walk(root):
+        folders[:] = [name for name in folders if name not in NOT_LISTED]
+        found += [os.path.relpath(os.path.join(top, name), root) for name in names]
+    return {"files": sorted(found)[: request["max"]]}
+
+
 OPERATIONS: dict[str, t.Callable[[Json], Json]] = {
     "create": create,
     "settings": settings,
     "upload": upload,
     "install": install,
     "hashes": hashes,
+    "files": files,
     "task_start": task_start,
     "task_list": task_list,
     "task_stop": task_stop,
