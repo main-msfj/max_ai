@@ -18,8 +18,8 @@ from ..retry import RetryPolicy
 from ..tokenizer import TokenCounter
 
 if t.TYPE_CHECKING:
+    from ...base.memory import CoreMemory
     from ...capabilities.loop import ReactLoop
-    from ...capabilities.memory import Memory
     from ..tool.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -71,9 +71,6 @@ class Harness:
     TASK_OUTLIVES_SANDBOX: t.ClassVar[str] = (
         "A background task may run {task:.0f} seconds (HARNESS_TASK_SECONDS) but a sandbox "
         "lives {sandbox:.0f} (HARNESS_SANDBOX_SECONDS); lower the first or raise the second."
-    )
-    MEMORY_NEEDS_SANDBOX: t.ClassVar[str] = (
-        "The memory is kept in a sandbox: pass sandbox=... to the agent."
     )
     SKILLS_NEED_SANDBOX: t.ClassVar[str] = (
         "Skills are read and run in a sandbox: pass sandbox=... to the agent."
@@ -160,12 +157,10 @@ class Harness:
         toolset: Sequence[CoreTool],
         sandbox: SandboxCore | None,
         skills: SkillsCore | None,
-        memory: "Memory | None" = None,
+        memory: "CoreMemory | None" = None,
     ) -> None:
-        """Commands, skills and the memory live in a sandbox; skills also need bash."""
+        """Commands and skills live in a sandbox; skills also need bash."""
         names = {tool.name for tool in toolset}
-        if memory is not None and sandbox is None:
-            raise HarnessError(cls.MEMORY_NEEDS_SANDBOX)
         if skills is not None and sandbox is None:
             raise HarnessError(cls.SKILLS_NEED_SANDBOX)
         if cls.BASH in names and sandbox is None:
@@ -179,12 +174,13 @@ class Harness:
         toolset: Sequence[CoreTool],
         sandbox: SandboxCore | None,
         skills: SkillsCore | None,
-        memory: "Memory | None" = None,
+        memory: "CoreMemory | None" = None,
     ) -> list[CoreTool]:
         """The tools the agent ends with: the developer's first, then ours.
         ``combination_rules`` already said the pieces go together."""
         from ...capabilities.tools.ask_user import AskUserTool
         from ...capabilities.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
+        from ...capabilities.tools.memory import DeleteMemoryTool, ReadMemoryTool, UpdateMemoryTool
         from ...capabilities.tools.skill import ReadSkillTool
         from ...capabilities.tools.tasks import StopTaskTool, TaskOutputTool
         from ...capabilities.tools.todos import WriteTodosTool
@@ -206,12 +202,16 @@ class Harness:
         if skills is not None:
             ours.append(ReadSkillTool())
 
-        # 3. Whoever runs commands can also work on a separate copy of the
+        # 3. An agent with a memory reads, saves and removes its facts with its own tools.
+        if memory is not None:
+            ours += [ReadMemoryTool(memory), UpdateMemoryTool(memory), DeleteMemoryTool(memory)]
+
+        # 4. Whoever runs commands can also work on a separate copy of the
         #    repository, and look at or stop what it left in the background.
         if cls.BASH in names:
             ours += [EnterWorktreeTool(), ExitWorktreeTool(), TaskOutputTool(), StopTaskTool()]
 
-        # 4. A tool of the developer with the same name wins.
+        # 5. A tool of the developer with the same name wins.
         return tools + [tool for tool in ours if tool.name not in names]
 
     @classmethod

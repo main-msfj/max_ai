@@ -36,7 +36,7 @@ class PromptBuilder:
         "call_tool": "call_tool",
         "skill_tool": "read_skill",
         "bash_tool": "bash",
-        "write_tool": "write_file",
+        "memory_tool": "update_memory",
     }
 
     def __init__(

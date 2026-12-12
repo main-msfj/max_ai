@@ -10,7 +10,7 @@ from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.types.run_context import RunContext
 
-ROOT = Path("./local/box")  # .agent/ is created inside: workspace, skills, memory
+ROOT = Path("./local/box")  # .agent/ is created inside: workspace, skills, tmp
 
 
 async def main() -> None:

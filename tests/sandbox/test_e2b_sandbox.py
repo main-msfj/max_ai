@@ -91,7 +91,7 @@ async def test_commands_run_in_the_users_machine(e2b, monkeypatch):
     await sandbox.prepare()
     result = await sandbox.execute_command("pwd; echo $MY_VARIABLE; ls .agent")
     assert result.stdout.split() == [
-        "/home/agent", "x", "memory", "setting.json", "skills", "tasks", "tmp", "workspace",
+        "/home/agent", "x", "setting.json", "skills", "tasks", "tmp", "workspace",
     ]
     assert (await sandbox.execute_command("cat", stdin=b"hello")).stdout == "hello"
     assert (await sandbox.execute_command("exit 3")).exit_code == 3
@@ -112,7 +112,7 @@ async def test_the_model_s_commands_have_no_privileges(e2b, skill_archive):
     assert (await sandbox.execute_command("id -un")).stdout.strip() == "agent"
 
     # It writes where it works...
-    for folder in (layout.workspace, layout.memory, layout.tmp):
+    for folder in (layout.workspace, layout.tmp):
         wrote = await sandbox.execute_command(f"mkdir -p {folder}/s1 && echo x > {folder}/s1/a.txt")
         assert wrote.exit_code == 0, wrote.stderr
     # ...and nowhere the harness decides from, nor in the system.

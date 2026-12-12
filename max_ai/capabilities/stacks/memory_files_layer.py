@@ -1,4 +1,4 @@
-"""Layer that shows the user's memory kept as files. Only for agents with memory."""
+"""Layer that shows the user's memory. Only for agents with memory."""
 import typing as t
 from pathlib import Path
 
@@ -9,12 +9,12 @@ from ...core.model.stacks import StackConfig
 
 class MemoryFilesLayer(Component[StackConfig], CoreLayer):
     """
-    Prompt layer with the memory kept as files in the sandbox. Renders
+    Prompt layer with the user's memory. Renders
     nothing when no ``memory`` is given, so it can always be in the stack.
 
     Template Variables:
-        memory (optional): what ``Memory.block(sandbox, index)`` gives: where
-            the memory is, how to use it and one line per file.
+        memory (optional): what ``CoreMemory.block(index)`` gives: how
+            to use the memory and one line per fact.
     """
 
     component_schema = StackConfig

@@ -23,7 +23,6 @@ class Layout:
     FOLDER: t.ClassVar[str] = ".agent"
     SETTINGS: t.ClassVar[str] = "setting.json"
     SKILLS: t.ClassVar[str] = "skills"
-    MEMORY_FILE_BYTES: t.ClassVar[int] = 100_000  # the most a memory file holds
 
     def __init__(self, base: str | PurePosixPath) -> None:
         self.root = PurePosixPath(base) / self.FOLDER
@@ -45,11 +44,6 @@ class Layout:
         return self.root / "tmp"
 
     @property
-    def memory(self) -> PurePosixPath:
-        """What the user's agent remembers between sessions: one file per fact."""
-        return self.root / "memory"
-
-    @property
     def tasks(self) -> PurePosixPath:
         """The background tasks of each session: one folder per task."""
         return self.root / "tasks"
@@ -64,8 +58,7 @@ class Layout:
         settings file with its first content."""
         return {
             "folders": [
-                str(self.skills), str(self.workspace), str(self.tmp), str(self.memory),
-                str(self.tasks),
+                str(self.skills), str(self.workspace), str(self.tmp), str(self.tasks),
             ],
             "settings": str(self.settings),
             "content": {"skills": {}},

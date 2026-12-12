@@ -6,12 +6,12 @@ import typing as t
 from mcp.types import CallToolResult
 
 from ....base.loop import AnyClient, LoopHook, LoopState
+from ....base.memory import CoreMemory
 from ....base.sandbox import SandboxCore, TaskState, TaskStatus
 from ....capabilities.a2a import A2AClientManager, A2AState, A2ATool
 from ....capabilities.a2a._model import A2AAnswer, A2ATask
 from ....capabilities.mcp import MCPClientManager
 from ....capabilities.mcp.task import MCPTask
-from ....capabilities.memory import Memory
 from ....capabilities.tools.tasks import TaskOutputTool
 from ....config import setting
 from ....errors.middleware import StopRun
@@ -57,7 +57,7 @@ class HarnessLoopHook(LoopHook):
     def __init__(
         self,
         *,
-        memory: Memory | None = None,
+        memory: CoreMemory | None = None,
         sandbox: SandboxCore | None = None,  # already bound to the user
         mcp: MCPClientManager | None = None,
         a2a: A2AClientManager | None = None,
@@ -74,8 +74,8 @@ class HarnessLoopHook(LoopHook):
 
     async def refresh_memory(self, ctx: RunContext) -> None:
         """Read the memory index again; also called when a session opens."""
-        if self.memory is not None and self.sandbox is not None:
-            ctx.memory_index = await self.memory.index(self.sandbox)
+        if self.memory is not None:
+            ctx.memory_index = await self.memory.index(ctx.user_id)
 
     async def leaving(
         self,
@@ -84,8 +84,8 @@ class HarnessLoopHook(LoopHook):
         client: AnyClient,
         middleware: MiddlewareChain | None,
     ) -> None:
-        # 1. Only with a memory that can be written, in a sandbox, and when it is on.
-        if self.memory is None or self.sandbox is None:
+        # 1. Only with a memory, and when it is on.
+        if self.memory is None:
             return
         if not setting.harness_memory_at_compaction:
             return
@@ -94,7 +94,7 @@ class HarnessLoopHook(LoopHook):
         #    a cheap model is enough, and without one the agent's own does it.
         try:
             saved = await self.memory.keep(
-                old, self.keeper or client, self.sandbox, ctx.memory_index or "",
+                ctx.user_id, old, self.keeper or client, ctx.memory_index or "",
                 ctx=ctx, middleware=middleware,
             )
         except StopRun:

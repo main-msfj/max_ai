@@ -1,27 +1,24 @@
-"""Memory: facts about the user, kept as files in their sandbox and shown to
-the model in every new session. Run it twice."""
+"""Memory: facts about the user, kept as Markdown files on this computer and
+shown to the model in every new session. Run it twice."""
 
 import asyncio
 from pathlib import Path
 
 from max_ai.agents import Agent
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
-from max_ai.capabilities.memory import Memory
-from max_ai.capabilities.sandbox.local import LocalSandbox
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.types.run_context import RunContext
 
-ROOT = Path("./local/box")
+ROOT = Path("./local/memory")  # one folder per user, one .md per fact: you can edit them
 
 
 async def main() -> None:
-    ROOT.mkdir(parents=True, exist_ok=True)
     agent = Agent(
         name="Assistant",
         description="An assistant that remembers its user.",
         instructions="Keep what the user tells you about themselves, and use it.",
         client=OpenAIChatCompletionClient(model="gpt-5.4-nano"),
-        memory=Memory(),  # saved with write_file; the files live in the sandbox
-        sandbox=LocalSandbox(root=str(ROOT)),
+        memory=LocalMemory(ROOT),  # saved with update_memory; no sandbox is needed
     )
     try:
         # A new session each time: what is remembered comes from the memory, not the history.

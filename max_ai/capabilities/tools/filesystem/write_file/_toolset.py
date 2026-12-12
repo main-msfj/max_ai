@@ -59,13 +59,13 @@ class WriteFileTool(CoreTool):
         path = tool_request.parameters["path"]
         content = tool_request.parameters["content"].encode("utf-8")
 
-        # 1. Where this session may write: its workspace, its tmp and the memory; not the skills.
+        # 1. Where this session may write: its workspace and its tmp; not the skills.
         sandbox = tool_ctx.sandbox
         if sandbox is None:
             return ToolResult.execution_error(tool_request.id, "write_file needs a sandbox.")
         paths = sandbox.session_paths(tool_ctx.session_id)
         seen = tool_ctx.run_context.files_seen
-        allowed = [paths["workspace"], paths["tmp"], str(sandbox.layout.memory)]
+        allowed = [paths["workspace"], paths["tmp"]]
         start = FilesSeen.write_start(tool_ctx, paths["workspace"], allowed)
         key = FilesSeen.key(start, path)
 
@@ -101,7 +101,6 @@ class WriteFileTool(CoreTool):
         the file was already there. A ValueError says why it could not."""
         request = {
             "path": path, "cwd": cwd, "allowed": allowed,
-            "memory": str(sandbox.layout.memory), "memory_max": sandbox.layout.MEMORY_FILE_BYTES,
             "sha256": hashlib.sha256(content).hexdigest(), "seen": seen, "replace": replace,
         }
         # 1. The content goes on stdin: an argument has a size limit, stdin does not.

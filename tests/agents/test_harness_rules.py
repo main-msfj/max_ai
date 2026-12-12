@@ -7,7 +7,7 @@ from max_ai.base.tools import ToolContext
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.compaction import SummaryCompaction
 from max_ai.capabilities.loop import ReactLoop
-from max_ai.capabilities.memory import Memory
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware.tracing import TracingMiddleware
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.stacks.custom_layer import CustomLayer
@@ -92,8 +92,11 @@ def test_skills_need_a_sandbox_and_bash(tmp_path):
         Harness.combination_rules([], None, skills)
     with pytest.raises(HarnessError, match="bash runs its commands in a sandbox"):
         Harness.combination_rules([BashTool()], None, None)
-    with pytest.raises(HarnessError, match="memory is kept in a sandbox"):
-        Harness.combination_rules([], None, None, Memory())
+    # The memory is on the host: it needs no sandbox, and brings its three tools.
+    memory = LocalMemory(tmp_path / "memory")
+    Harness.combination_rules([], None, None, memory)
+    given = [tool.name for tool in Harness.tool_combination([], None, None, memory)]
+    assert given[-3:] == ["read_memory", "update_memory", "delete_memory"]
     with pytest.raises(HarnessError, match="add BashTool"):
         Harness.combination_rules([], sandbox, skills)
     Harness.combination_rules([BashTool()], sandbox, skills)
