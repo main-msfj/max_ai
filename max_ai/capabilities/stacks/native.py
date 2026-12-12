@@ -22,7 +22,6 @@ from .workspace_layer import WorkspaceLayer
 if t.TYPE_CHECKING:
     from ...base.memory import CoreMemory
     from ...base.sandbox import SandboxCore
-    from ...base.skills import SkillsCore
 
 
 class NativePrompt:
@@ -52,8 +51,8 @@ class NativePrompt:
         variables: dict[str, t.Any],  # name, description, instructions, current_date
         *,
         session: str,
-        sandbox: SandboxCore | None = None,  # already bound to the user
-        skills: SkillsCore | None = None,
+        sandbox: SandboxCore | None = None,  # only its paths are read: it need not be open
+        skills: dict[str, dict[str, str]] | None = None,  # the installed ones, as ``ctx.skills`` saw them
         memory: CoreMemory | None = None,
         memory_index: str = "",  # as the model saw it when the session opened
         knowledge: bool = False,
@@ -72,14 +71,11 @@ class NativePrompt:
             layers.append(WorkspaceLayer())
             variables.update(sandbox.session_paths(session))
 
-        # 2. The skills the agent was given that are installed there.
-        if sandbox is not None and skills is not None:
+        # 2. The skills the agent was given that are installed in the sandbox.
+        if skills:
             layers.append(SkillsLayer())
-            installed = await sandbox.installed_skills()
             variables["skills"] = [
-                {"name": name, "description": installed[name]["description"]}
-                for name in skills.skills
-                if name in installed
+                {"name": name, "description": skill["description"]} for name, skill in skills.items()
             ]
 
         # 3. The memory, with its index.

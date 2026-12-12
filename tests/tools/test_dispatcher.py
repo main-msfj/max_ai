@@ -273,8 +273,8 @@ async def test_without_a_sandbox_a_long_result_shows_its_ends_and_says_the_rest_
     result = await ToolDispatcher(big_tools()).dispatch(call("export_report"), RunContext())
     assert result.result.startswith("[lines 1 to ") and "END" in result.result
     assert len(result.result) < 8_500
-    assert result.result.endswith("could not be saved, so the lines not shown are lost. "
-                                  "If you need them, run the tool again asking for less.]")
+    assert result.result.endswith("your answer may have errors because this result was cut. "
+                                  "If you need the lines not shown, run the tool again asking for less.]")
 
 
 async def test_with_a_sandbox_a_long_result_is_saved_whole_in_the_sessions_tmp(tmp_path):
@@ -356,8 +356,9 @@ async def test_a_long_line_that_is_not_json_is_split_at_the_width(tmp_path):
 async def test_without_a_sandbox_a_long_result_says_it_could_not_be_saved(tmp_path):
     shown, files = await shorten(tmp_path, "\n".join(f"row {n}" for n in range(2000)), sandbox=False)
     assert files == []
-    assert shown.endswith("[This result has 2000 lines. It could not be saved, so the lines "
-                          "not shown are lost. If you need them, run the tool again asking for less.]")
+    assert shown.endswith("[This result has 2000 lines and was cut because it is too long. The lines "
+                          "not shown are lost. Tell the user that your answer may have errors because this "
+                          "result was cut. If you need the lines not shown, run the tool again asking for less.]")
 
 
 async def test_a_long_result_that_is_short_once_laid_out_is_given_laid_out(tmp_path):
