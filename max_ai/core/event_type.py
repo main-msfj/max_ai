@@ -145,6 +145,7 @@ class ModelStreamChunkEvent(ModelEvent):
     EVENT_TYPE = "model_stream_chunk"
     chunk: str = Field(..., description="Incremental text chunk")
     thinking: str | None = Field(default=None, description="Incremental reasoning")
+    writing: str = Field(default="", description="A piece of a tool call's arguments")
     is_final: bool = Field(default=False, description="Whether this is the final chunk")
 
 

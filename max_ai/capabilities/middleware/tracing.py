@@ -207,7 +207,7 @@ class TracingMiddleware(CoreMiddleware):
         try:
             async for chunk in call_next(call):
                 # The first piece with something in it: how long the user waited to see the answer start.
-                if not first and (chunk.content or chunk.thinking or chunk.tool_call_chunk):
+                if not first and (chunk.content or chunk.thinking or chunk.writing or chunk.tool_call_chunk):
                     first = True
                     waited = int((time.monotonic() - started) * 1000)
                     span.set_attribute("max_ai.time_to_first_token_ms", waited)

@@ -174,7 +174,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
                 text.append(piece)
                 yield LLMChunk(content=piece, is_complete=False)
 
-            # 3. Tool calls are put together until the end.
+            # 3. Tool calls are put together until the end; each piece is told as it is written.
             raw_calls: list[t.Any] = self.get(delta, "tool_calls") or []
             for raw in raw_calls:
                 index = int(self.get(raw, "index") or 0)
@@ -182,7 +182,9 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
                 call["id"] = self.get(raw, "id") or call["id"]
                 function = self.get(raw, "function")
                 call["name"] = self.get(function, "name") or call["name"]
-                call["arguments"] += self.get(function, "arguments") or ""
+                if written := self.get(function, "arguments"):
+                    call["arguments"] += written
+                    yield LLMChunk(content="", writing=written, is_complete=False)
 
         # 4. Each whole tool call, then the closing piece with the usage.
         whole: list[dict[str, t.Any]] = [
@@ -289,7 +291,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             try:
                 parameters = json.loads(arguments) if arguments else {}
             except json.JSONDecodeError:
-                parameters = {"raw_error_content": arguments, "parsing_error": True}
+                parameters = ToolCall.unreadable(arguments)
             given: dict[str, str] = {"id": identifier} if (identifier := self.get(raw, "id")) else {}
             calls.append(ToolCall(tool_name=name, parameters=parameters, **given))
         return calls

@@ -187,9 +187,11 @@ async def test_a_stream_gives_thinking_and_text_then_whole_tool_calls_then_the_u
     made = client(answer(THOUGHT, {"type": "text", "text": "Let me see."}, CALL, stop="tool_use"), events=events)
     chunks = [chunk async for chunk in made.stream(HOLA, tools=[WEATHER])]
     assert [(c.thinking, c.content) for c in chunks[:2]] == [("I need", ""), (None, "Let me see.")]
-    assert chunks[2].tool_call_chunk == {"id": "toolu_1", "function": {"name": "weather", "arguments": '{"city": "Lima"}'}}
+    # What the model writes in a tool call is told as it comes, then the whole call.
+    assert chunks[2].writing == '{"ci'
+    assert chunks[3].tool_call_chunk == {"id": "toolu_1", "function": {"name": "weather", "arguments": '{"city": "Lima"}'}}
     last = chunks[-1]
-    assert last.is_complete and last.finish_reason == "tool_calls" and len(chunks) == 4
+    assert last.is_complete and last.finish_reason == "tool_calls" and len(chunks) == 5
     assert last.message.reasoning_state["messages"][0] == THOUGHT and last.usage.tokens_input == 12
 
 

@@ -1710,6 +1710,9 @@ class MaxAIApp(App[None]):
                 await self._write_thinking(event.thinking)
             if event.chunk and not event.is_final:
                 await self._write_assistant_chunk(event.chunk)
+            # What the model writes in a tool call is not drawn, only counted.
+            if event.writing:
+                self._turn_tokens += default_counter().count_text(event.writing)
             return
         if isinstance(event, ModelRetryEvent):
             await self._write_system(

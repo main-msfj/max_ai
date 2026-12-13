@@ -136,6 +136,8 @@ class ResponsesClient(OpenAISDKClient[ConfigT]):
                 yield LLMChunk(
                     content="", thinking=self.get(event, "delta") or "", is_complete=False
                 )
+            elif kind == "response.function_call_arguments.delta":
+                yield LLMChunk(content="", writing=self.get(event, "delta") or "", is_complete=False)
             # 2. The last event carries the whole answer: it is read as one not streamed.
             elif kind in ("response.completed", "response.incomplete", "response.failed"):
                 done = self.read(self.get(event, "response"), output_format, start)
@@ -261,7 +263,7 @@ class ResponsesClient(OpenAISDKClient[ConfigT]):
         try:
             parameters = json.loads(arguments) if arguments else {}
         except json.JSONDecodeError:
-            parameters = {"raw_error_content": arguments, "parsing_error": True}
+            parameters = ToolCall.unreadable(arguments)
         given: dict[str, str] = {"id": identifier} if (identifier := self.get(item, "call_id")) else {}
         return ToolCall(tool_name=self.get(item, "name"), parameters=parameters, **given)
 

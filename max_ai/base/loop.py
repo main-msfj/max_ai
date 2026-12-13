@@ -387,9 +387,10 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
             async for chunk in pieces:
                 for event in self.drain(retries):
                     yield event
-                if chunk.content or chunk.thinking:
+                if chunk.content or chunk.thinking or chunk.writing:
                     yield ModelStreamChunkEvent(
                         source=self.SOURCE, chunk=chunk.content, thinking=chunk.thinking,
+                        writing=chunk.writing,
                     )
                 if chunk.is_complete:
                     message, usage, finish = chunk.message, chunk.usage or usage, chunk.finish_reason

@@ -53,6 +53,7 @@ class LLMChunk(BaseModel):
 
     content: str = Field(..., description="Partial content from stream")
     thinking: str | None = Field(default=None, description="Reasoning")
+    writing: str = Field(default="", description="A piece of a tool call's arguments")
     is_complete: bool = Field(..., description="Indicates if this is the final chunk")
     tool_call_chunk: dict[str, t.Any] | None = Field(default=None)
     usage: Usage | None = Field(default=None, description="Token usage statistics")
