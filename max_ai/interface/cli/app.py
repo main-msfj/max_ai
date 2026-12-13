@@ -1104,7 +1104,7 @@ class MaxAIApp(App[None]):
         if kind == "task_running":
             sandbox = self.agent.sandbox
             bash = told["type"] == BackgroundType.BASH.value
-            asleep = bash and sandbox is not None and sandbox.snapshot
+            asleep = bash and sandbox is not None and sandbox.freeze
             text = self.HELD.format(id=told["id"], name=told["name"])
             await self._write_system(text + (self.HELD_ASLEEP if asleep else ""))
             return

@@ -75,6 +75,7 @@ def test_it_is_stored_with_the_name_of_the_key_never_the_key(monkeypatch):
     stored = E2BSandbox(networks=["pypi.org"]).serialize()
     assert stored.config == {
         "networks": ["pypi.org"], "api_key_env": "E2B_API_KEY", "extra_env": [],
+        "freeze": False,
     }
     assert "e2b_secret" not in stored.model_dump_json()
     again = SandboxCore.deserialize(stored.model_dump())
@@ -201,7 +202,7 @@ async def test_a_task_sleeps_with_the_machine_and_goes_on_when_it_wakes(e2b, mon
 
     monkeypatch.setattr(setting, "harness_sandbox_idle_seconds", 15)
     monkeypatch.setattr(setting, "harness_task_seconds", 20)
-    sandbox = e2b()
+    sandbox = e2b(freeze=True)
     await sandbox.prepare()
     work = sandbox.session_paths("s1")["workspace"]
     await sandbox.execute_command(f"mkdir -p {work}")
@@ -255,8 +256,10 @@ async def test_a_host_that_watches_lets_the_machine_sleep_with_its_task(monkeypa
     monkeypatch.setattr(setting, "harness_sandbox_idle_seconds", 15)
     monkeypatch.setattr(setting, "harness_task_seconds", 60)
     monkeypatch.setattr(setting, "harness_task_watch_seconds", 2)
+    monkeypatch.setattr(setting, "harness_task_watch_max_seconds", 30)
     user = f"test-watch-{int(time.time())}"
-    agent = Agent("a", "d", "i", FakeClient(say("ok")), toolset=[BashTool()], sandbox=E2BSandbox())
+    agent = Agent("a", "d", "i", FakeClient(say("ok")), toolset=[BashTool()],
+                  sandbox=E2BSandbox(freeze=True))
     ctx = RunContext(user_id=user, session_id="s1")
 
     async def running() -> bool:
@@ -275,10 +278,10 @@ async def test_a_host_that_watches_lets_the_machine_sleep_with_its_task(monkeypa
         ended = time.time()
         assert box._box is not None
         end = (await box._box.get_info()).end_at.timestamp()
-        # 2. The host watches: looks at 2, 6, 14 and 30 s, then says it still runs and stops.
+        # 2. The host watches: looks at 2, 6, 14, 30 and 60 s, then says it still runs and stops.
         told = [task async for task in BackgroundWatcher(agent).watch(ctx)]
         assert [task.state for task in told] == [TaskStatus.RUNNING]
-        assert 30 <= time.time() - ended < 55
+        assert 60 <= time.time() - ended < 85
         # 3. Its looks did not keep the machine on: its end is where the turn left it
         #    (a look near the end may move it a few seconds), and it sleeps at it.
         after = (await box._box.get_info()).end_at.timestamp()
@@ -306,3 +309,59 @@ async def test_without_networks_there_is_no_network_and_with_them_only_those(e2b
     sandbox = e2b(networks=["pypi.org"])
     assert (await sandbox.execute_command(FETCH.format("https://pypi.org"))).stdout.strip() == "200"
     assert (await sandbox.execute_command(FETCH.format("https://example.com"), timeout=30)).exit_code != 0
+
+
+def test_freeze_is_off_until_asked_and_is_saved_with_the_sandbox():
+    assert E2BSandbox().freeze is False
+    kept = E2BSandbox(freeze=True)
+    assert kept._to_config().freeze is True
+    assert E2BSandbox._from_config(kept._to_config()).bind("ana").freeze is True
+
+
+@needs_e2b
+@pytest.mark.integration
+async def test_a_task_that_ends_gives_the_machine_back_its_idle_time(monkeypatch):
+    from max_ai.agents import Agent
+    from max_ai.background import BackgroundWatcher
+    from max_ai.base.sandbox import TaskStatus
+    from max_ai.capabilities.tools.bash import BashTool
+    from max_ai.config import setting
+    from max_ai.types.run_context import RunContext
+    from tests.middleware.fakes import FakeClient, say
+
+    monkeypatch.setattr(setting, "harness_sandbox_idle_seconds", 15)
+    monkeypatch.setattr(setting, "harness_task_seconds", 20)
+    monkeypatch.setattr(setting, "harness_task_watch_seconds", 2)
+    monkeypatch.setattr(setting, "harness_task_watch_max_seconds", 5)
+    user = f"test-time-{int(time.time())}"
+    agent = Agent("a", "d", "i", FakeClient(say("ok"), say("ok"), say("ok"), say("ok")),
+                  toolset=[BashTool()], sandbox=E2BSandbox())
+    ctx = RunContext(user_id=user, session_id="s1")
+
+    async def left() -> float:
+        assert isinstance(box, E2BSandbox) and box._box is not None
+        return (await box._box.get_info()).end_at.timestamp() - time.time()
+
+    try:
+        box = await agent._sandbox(ctx)
+        work = box.session_paths("s1")["workspace"]
+        await box.execute_command(f"mkdir -p {work}")
+        # 1. A turn leaves a short task: the machine stays on for the task time and one look.
+        ctx.tasks[await box.start_task("s1", "sleep 4; echo finished", work)] = "sleep 4"
+        assert [event async for event in agent.run_stream_events("hi", ctx)]
+        assert 15 < await left() <= 25
+        # 2. The watcher sees it ended, and the turn that tells the model gives the time back.
+        told = [task async for task in BackgroundWatcher(agent).watch(ctx)]
+        assert [task.state for task in told] == [TaskStatus.DONE]
+        assert [event async for event in agent.tell_background(ctx)]
+        assert ctx.tasks == {} and await left() <= 15
+        # 3. A task that does not end in its time is stopped there, and the same happens.
+        ctx.tasks[await box.start_task("s1", "sleep 300", work)] = "sleep 300"
+        assert [event async for event in agent.run_stream_events("hi", ctx)]
+        told = [task async for task in BackgroundWatcher(agent).watch(ctx)]
+        assert [task.state for task in told] == [TaskStatus.CAP]
+        assert [event async for event in agent.tell_background(ctx)]
+        assert ctx.tasks == {} and await left() <= 15
+    finally:
+        await agent.close()
+        await E2BSandbox().bind(user).remove()

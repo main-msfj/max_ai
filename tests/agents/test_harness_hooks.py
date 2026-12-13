@@ -66,7 +66,7 @@ async def test_a_background_task_that_ended_is_told_once(tmp_path):
 
 async def test_where_a_pause_keeps_the_processes_a_running_task_is_said_to_have_slept(tmp_path):
     class Sleeping(LocalSandbox):
-        snapshot = True  # stands for E2B: only the flag is looked at
+        freeze = True  # stands for E2B: only the flag is looked at
 
     sandbox = Sleeping(root=str(tmp_path)).bind("u")
     await sandbox.prepare()

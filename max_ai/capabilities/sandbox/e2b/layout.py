@@ -36,6 +36,7 @@ class E2BSandboxConfig(BaseModel):
     networks: list[str] = Field(default_factory=list)
     api_key_env: str = "E2B_API_KEY"
     extra_env: list[str] = Field(default_factory=list)
+    freeze: bool = False
 
 
 class E2BSandbox(SandboxCore):
@@ -64,11 +65,15 @@ class E2BSandbox(SandboxCore):
     is read on this machine and never stored or sent into the sandbox.
     ``extra_env`` names variables of this machine that the commands also see.
 
+    ``freeze``: what happens to a background task that passes
+    ``harness_task_seconds``. False, it is stopped and the model is told, as
+    in any sandbox. True, it has no limit of its own: it sleeps when the
+    machine is paused and goes on when a command wakes it.
+
     Use it bound: ``sandbox.bind(identifier)``.
     """
 
     isolated = True
-    snapshot = True
 
     component_schema = E2BSandboxConfig
     component_provider_override = "max_ai.capabilities.sandbox.e2b.E2BSandbox"
@@ -79,8 +84,11 @@ class E2BSandbox(SandboxCore):
         networks: list[str] | None = None,
         api_key_env: str = "E2B_API_KEY",
         extra_env: list[str] | None = None,
+        freeze: bool = False,
     ) -> None:
         super().__init__(HOME, extra_env)
+        # A task past its time: stopped (False), or asleep until the user is back (True).
+        self.freeze = freeze
         self.template = template
         self.networks = list(networks or [])
         self.api_key_env = api_key_env
@@ -90,7 +98,7 @@ class E2BSandbox(SandboxCore):
     def _to_config(self) -> E2BSandboxConfig:
         return E2BSandboxConfig(
             template=self.template, networks=self.networks, api_key_env=self.api_key_env,
-            extra_env=self.extra_env,
+            extra_env=self.extra_env, freeze=self.freeze,
         )
 
     @classmethod

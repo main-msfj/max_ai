@@ -278,7 +278,7 @@ async def test_a_command_out_of_time_is_stopped_with_what_it_printed(tmp_path):
 
 async def test_where_a_pause_keeps_the_processes_a_waited_command_has_no_cap_either(tmp_path):
     class Sleeping(LocalSandbox):
-        snapshot = True  # stands for E2B: only the flag is looked at
+        freeze = True  # stands for E2B: only the flag is looked at
 
     sandbox = Sleeping(root=str(tmp_path)).bind("user-1")
     await sandbox.prepare()
@@ -381,7 +381,7 @@ async def test_what_is_asked_for_after_a_waited_command_runs_also_when_it_is_sto
 
 async def test_where_a_pause_keeps_the_processes_a_task_has_no_cap_and_is_not_lost(tmp_path, monkeypatch):
     class Sleeping(LocalSandbox):
-        snapshot = True  # stands for E2B: only the flag is looked at
+        freeze = True  # stands for E2B: only the flag is looked at
 
     monkeypatch.setattr(setting, "harness_task_seconds", 0.4)
     sandbox = Sleeping(root=str(tmp_path)).bind("user-1")

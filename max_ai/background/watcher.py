@@ -28,7 +28,7 @@ class BackgroundWatcher:
     async def watch(self, ctx: RunContext) -> AsyncGenerator[BackgroundTask]:
         told: set[tuple[BackgroundType, str]] = set()
         tasks: list[BackgroundTask] = []
-        # 1. One look after each wait: 5 s, 10 s, 20 s... inside the task time.
+        # 1. One look after each wait: 5 s, 10 s, 20 s, then every 30 s, past the task time.
         for wait in self.waits():
             if not self.expected(ctx):
                 return
@@ -54,12 +54,14 @@ class BackgroundWatcher:
 
     @staticmethod
     def waits() -> list[float]:
-        """Each wait twice the one before, while their sum stays under the task time."""
+        """Each wait twice the one before, never longer than the cap, until
+        the task time has passed: the last look sees how a task at its limit ended."""
         waits: list[float] = []
         wait, total = setting.harness_task_watch_seconds, 0.0
-        while total + wait < setting.harness_task_seconds:
+        while total < setting.harness_task_seconds:
             waits.append(wait)
-            total, wait = total + wait, wait * 2
+            total += wait
+            wait = min(wait * 2, setting.harness_task_watch_max_seconds)
         return waits
 
     async def look(self, ctx: RunContext) -> list[BackgroundTask]:

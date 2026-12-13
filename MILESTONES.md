@@ -4,7 +4,7 @@ What is still missing in `max_ai`, in the order it is meant to be done.
 `[ ]` not started, `[>]` in progress, `[x]` done. The README's roadmap is the
 short version of this file.
 
-Last updated: 2026-12-12.
+Last updated: 2026-12-13.
 
 ## 1. Gaps to close first
 
@@ -112,6 +112,13 @@ Planned, not started. Each one is designed before it is built.
     enters the sandbox, so they cannot be a sandbox process.
   - [ ] MCP `cancel_task` is kept, but nothing calls it yet: an MCP task
     cannot be stopped by the model.
+  - [x] **The time of the sandbox while a task runs.** Built 2026-12-13 on
+    `feat/task-time`: a task may run 240 s, the watcher looks every 30 s at
+    most until that time has passed, the count is by session, the sandbox
+    goes back to its idle time when the last task ended, and `freeze`
+    (`E2BSandbox(freeze=True)`) lets a task sleep with the machine instead
+    of being stopped. The rule, what E2B showed and what is open are in
+    `task_time.md`.
 - [>] **A2A.** Talk to agents of other frameworks over the Agent2Agent
   protocol. The client is built (a remote agent is one tool). What is left:
   - [ ] The server: this agent reached by others over A2A.
@@ -121,7 +128,7 @@ Planned, not started. Each one is designed before it is built.
   model is called, even for a greeting. What stood in the way is gone: the
   memory lives on the host (2026-12-11) and the skills and the session's
   files are photos in `ctx` (`ctx.skills`, `ctx.workspace_files`,
-  2026-12-12). What is left, on the branch `feat/ctx-photos`:
+  2026-12-12). Merged with PR 78 on 2026-12-13. What is left:
   - [x] The sandbox opens only when `ctx.skills` is empty of a photo, when
     the session has background tasks, or at the first tool that runs in it.
     A host that fills `ctx.skills` itself (the API, from its cache) never
@@ -135,8 +142,9 @@ Planned, not started. Each one is designed before it is built.
 - [ ] **Connect `CancellationToken`.** Nothing creates one today: a turn
   stops by cancelling its job. One token per turn, so one call can be
   stopped and the model told, without ending the turn. On its own branch.
-- [ ] **Memory from the CLI.** The user sees, writes and deletes their facts
-  by hand, through `AgentServer`. Open: routes over HTTP or only methods.
+- [>] **Memory from the CLI.** `/memory` and `/memory <name>` show the
+  user's facts (PR 79). Left: write, change and delete them by hand, through
+  `AgentServer`. Open: routes over HTTP or only methods.
 - [ ] **Memory in MongoDB**, next to `LocalMemory`.
 - [ ] **Images from the user.** A path, not bytes; where the host keeps them
   is open.
@@ -161,11 +169,60 @@ Planned, not started. Each one is designed before it is built.
   two calls that alternate; `default.yml` still names `memory` in three
   rules; `SkillsCore.blocks()` is used only by tests.
 
+### Left from the reviews of PR 78, 79 and 80 (2026-12-13)
+
+Merged knowing these are open.
+
+With **images from tools**:
+
+- [ ] A host tool (MCP) that returns a file before the sandbox was opened
+  loses it: the model is told "could not be kept". Open the sandbox when a
+  result has files.
+- [ ] The same for a long result: before the sandbox is opened it is cut and
+  not saved, so there is no copy to read.
+
+With **skill secrets**:
+
+- [ ] A sync that fails keeps the old photo, but the scripts of the skills
+  still run without asking in an isolated sandbox, and the sync may have
+  replaced one skill before another failed.
+
+Done in PR 80:
+
+- [x] `files` in `script.py`: a folder that cannot be read or looked at
+  fails the listing, and a session folder that is a link is refused.
+
+Looked at and left as they are:
+
+- A new sandbox whose first sync fails is not closed by the agent: another
+  program of the same user may be using it, and Docker and E2B stop it by
+  themselves.
+- "Listing the files shortens the time of a task on E2B" is not so: a run
+  showed a command never shortens the clock.
+- The server sends the pieces of a call's arguments before the call exists:
+  it is for local testing only.
+
 ## 5. CLI
 
 - [ ] Information shown twice.
 - [ ] A sidebar.
 - [ ] Tool calls shown by kind.
+- [x] **A compaction is seen while it runs** (PR 80): the loop tells when it
+  starts, the CLI shows one moving line and then the tokens before and
+  after.
+- [x] The token count moves while the model writes a long tool call (PR 80).
+- [ ] A long `/memory` cannot be scrolled with the keyboard (`InfoPanel`
+  takes no focus). It was so before PR 79.
+- [ ] **The runner example has no `ModelConfig`:** it runs with the default
+  window (128,000) and output (12,800), whatever the model's real limits
+  are. A long `write_file` was cut at 12,800 tokens in a run of 2026-12-13.
+- [ ] **The sandbox leaves no span.** `/activity` cannot say how many times a
+  turn went to the sandbox, when it was opened or why.
+- [ ] **The runner example has no memory** (`memory=`), so nothing is kept at
+  compaction and `/memory` has nothing to show. Its `box/.agent/memory` is a
+  leftover of the old design.
+- [ ] "Could not load session None" when a session cannot be read: the text
+  should name the session.
 - [ ] The CLI still reaches the sandbox and the agent by itself (it syncs
   the skills on its own); it should go through `AgentServer`.
 - [ ] Cached tokens in the usage line.

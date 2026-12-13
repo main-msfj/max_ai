@@ -517,7 +517,9 @@ Security:
 - **`E2BSandbox`** runs a cloud machine per user; commands run as a user
   without sudo, with the same network allowlist model. The machine pauses when
   nobody uses it and the next command wakes it, with its files and with what
-  was running (`snapshot = True`): a background task sleeps with it and goes on.
+  was running. A background task is stopped at `HARNESS_TASK_SECONDS` as in
+  any sandbox; with `E2BSandbox(freeze=True)` it has no limit of its own: it
+  sleeps with the machine and goes on when the user comes back.
 - Only variables named in `extra_env` (and the skills' `skill_env`) reach the
   commands.
 
@@ -542,21 +544,25 @@ depends on the agent's process staying alive. Its record is the folder
 - **How it ends:** `done` (by itself, with its exit code), `cap` (stopped at
   `HARNESS_TASK_SECONDS`), `stopped` (by `stop_task` or by closing the agent)
   or `lost` (it is not running and never said how it ended).
-- **How long the sandbox stays on:** at the end of each turn the harness tells
-  it: `HARNESS_TASK_SECONDS` when the conversation left a task running,
-  `HARNESS_SANDBOX_IDLE_SECONDS` when not (`sandbox.keep(seconds)`; today only
-  `E2BSandbox` follows it). Where a pause keeps the processes (`snapshot = True`)
-  a task has no `cap`: when that time passes the machine sleeps, the task with
-  it, and it goes on when the user comes back. Anywhere else it is stopped at
-  the cap and its report stays.
+- **How long the sandbox stays on:** a turn that leaves a task running tells
+  the sandbox to stay on for `HARNESS_TASK_SECONDS` and one more look of the
+  watcher; the turn that finds its tasks ended puts it back to
+  `HARNESS_SANDBOX_IDLE_SECONDS`, unless another conversation of the user
+  still has one. A conversation that never had a task tells it nothing
+  (`sandbox.keep(seconds)`; today only `E2BSandbox` follows it).
+- **A task past its time:** it is stopped (`cap`) and its report stays. A
+  sandbox with `freeze = True` (`E2BSandbox(freeze=True)`) gives it no limit:
+  when the time passes the machine sleeps, the task with it, and it goes on
+  when the user comes back.
 - **The model is told:** before each model call the harness checks the tasks
   the conversation still expects and adds one `[harness]` message for each
   that ended, with how it ended and its last lines. On the first model call
   of a turn it also says which ones are still running.
 - **While nobody writes:** a host (a CLI, a web page, an API) watches with
   `BackgroundWatcher`. It looks at bash's tasks and the MCP servers' after
-  5 s, 10 s, 20 s... (`HARNESS_TASK_WATCH_SECONDS`, doubling, never past
-  `HARNESS_TASK_SECONDS`, so a sandbox that sleeps is not woken) and gives
+  5 s, 10 s, 20 s, then every 30 s (`HARNESS_TASK_WATCH_SECONDS`, doubling up
+  to `HARNESS_TASK_WATCH_MAX_SECONDS`, until `HARNESS_TASK_SECONDS` has
+  passed, so the last look sees how a task at its limit ended) and gives
   out a `BackgroundTask` (`type`, `id`, `state`, `name`) for each one that
   ended, once. After the last look it gives out the ones still running and
   stops until the next turn. `agent.tell_background(ctx)` runs the turn that
@@ -746,8 +752,9 @@ ones the code uses today:
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
-| `HARNESS_TASK_SECONDS` | 600 | how long a sandbox stays on for a background task: then the task is stopped, or sleeps where the sandbox keeps its processes |
-| `HARNESS_TASK_WATCH_SECONDS` | 5 | the first wait before a host looks at the background tasks; each next wait is twice as long, inside `HARNESS_TASK_SECONDS` |
+| `HARNESS_TASK_SECONDS` | 240 | how long a background task may run: then it is stopped, or sleeps with a sandbox that freezes |
+| `HARNESS_TASK_WATCH_SECONDS` | 5 | the first wait before a host looks at the background tasks; each next wait is twice as long, up to `HARNESS_TASK_WATCH_MAX_SECONDS` |
+| `HARNESS_TASK_WATCH_MAX_SECONDS` | 30 | the longest wait between two looks at the background tasks |
 | `HARNESS_TASK_MAX` | 3 | background tasks one session may have running at once |
 | `HARNESS_TASK_OUTPUT_CHARS` | 100000 | most that is kept of what a background task prints |
 | `HARNESS_RETRY_ATTEMPTS` | 3 | tries per model call |
