@@ -129,6 +129,12 @@ class ToolCall(BaseModel):
         would fill the conversation each time the model tries again."""
         return {cls.UNREADABLE: True, "raw_error_content": arguments[: cls.UNREADABLE_KEPT]}
 
+    @classmethod
+    def is_unreadable(cls, parameters: dict[str, t.Any]) -> bool:
+        """True for the parameters ``unreadable`` made, and only for those: a
+        tool may have a parameter of its own with the same name."""
+        return set(parameters) == {cls.UNREADABLE, "raw_error_content"} and parameters[cls.UNREADABLE] is True
+
 
 # -------- CORE MESSAGE -----------------------------------------------------------
 class CoreMessage(BaseModel):

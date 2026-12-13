@@ -598,7 +598,7 @@ class MaxAIApp(App[None]):
         await self._transcript().remove_children()
         self._rail = self._summary = None
         self._tools.clear()
-        self._todos = None
+        self._todos = self._compacting = None  # one that ends later draws its line anew
         await self._write_system("Screen cleared (the conversation is kept — /clear resets it).")
 
     def action_scroll_transcript(self, direction: int) -> None:
@@ -2168,7 +2168,7 @@ class MaxAIApp(App[None]):
             await self._transcript().remove_children()
             self._rail = self._summary = None
             self._tools.clear()
-            self._todos = None
+            self._todos = self._compacting = None
             await self._replay(self.context)
             self._refresh_usage()
             self._refresh_workspace()

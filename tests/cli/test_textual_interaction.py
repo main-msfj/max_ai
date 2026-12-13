@@ -741,3 +741,12 @@ async def test_a_compaction_is_shown_while_it_runs_and_then_with_its_tokens(tmp_
         await app._turn_ends()
         await asyncio.sleep(0)
         assert len(app.query(CompactionBlock)) == 1 and app._compacting is None
+        # 4. The screen cleared while it runs: its end still draws the line.
+        await app._write_event(CompactionStartEvent(source="loop", strategy="SummaryCompaction"))
+        await app.action_clear_chat()
+        await app._write_event(CompactionEvent(
+            source="loop", strategy="SummaryCompaction", changed=True, kept_message_count=4,
+            tokens_before=9_000, tokens_after=3_000,
+        ))
+        await asyncio.sleep(0)
+        assert len(app.query(CompactionBlock)) == 1 and "Window slid" in app.query_one(CompactionBlock)._header().plain

@@ -142,6 +142,15 @@ async def test_a_session_folder_that_is_a_link_is_not_listed(tmp_path):
         await sandbox.workspace_files("s1")
 
 
+def test_a_session_folder_that_cannot_be_looked_at_fails_the_listing(tmp_path, monkeypatch):
+    def denied(path: str):
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(os, "lstat", denied)
+    with pytest.raises(PermissionError):
+        script.files({"folder": str(tmp_path / "s1"), "max": 10})
+
+
 def test_a_folder_that_cannot_be_read_fails_the_listing(tmp_path, monkeypatch):
     (tmp_path / "inner").mkdir()
     (tmp_path / "a.txt").write_text("x")

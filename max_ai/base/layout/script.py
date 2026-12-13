@@ -618,7 +618,10 @@ def files(request: Json) -> Json:
     ``max``. The folders of ``NOT_LISTED`` are not walked."""
     root: str = request["folder"]
     # 1. A session that made no file yet has no folder: nothing to list.
-    if not os.path.lexists(root):
+    #    One that cannot be looked at is an error, never an empty list.
+    try:
+        os.lstat(root)
+    except FileNotFoundError:
         return {"files": []}
     # 2. The folder must be the session's own: one that is a link is refused.
     if os.path.islink(root):

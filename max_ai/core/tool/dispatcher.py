@@ -328,7 +328,7 @@ class ToolDispatcher:
         if tool is None:
             return ToolResult.execution_error(record.id, "Unknown tool")
         # Arguments that were not JSON: said plainly, before any other check.
-        if record.parameters.get(ToolCall.UNREADABLE):
+        if ToolCall.is_unreadable(record.parameters):
             return ToolResult.invalid_parameters(record.id, self.NOT_READ.format(tool=tool.name))
         try:
             validation = tool.validate_parameters(record)

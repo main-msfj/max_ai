@@ -87,6 +87,9 @@ async def test_a_call_whose_arguments_were_cut_is_told_to_send_less():
     result = await ToolDispatcher(registry()).dispatch(record, RunContext())
     assert not result.success and "not valid JSON" in result.error
     assert "several smaller calls" in result.error and "required property" not in result.error
+    # A tool's own parameter with that name is not the mark: the call is checked as any other.
+    assert not ToolCall.is_unreadable({"parsing_error": True})
+    assert not ToolCall.is_unreadable({"parsing_error": True, "raw_error_content": "x", "a": 1})
 
 
 async def test_a_sandbox_tool_without_a_sandbox_says_so_and_does_not_run():
