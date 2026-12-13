@@ -174,15 +174,15 @@ async def test_the_prompt_shows_the_skills_of_the_photo_and_a_source_that_fails_
     assert (await agent.run("dos", ana)).finish_reason == "stop"
     assert ana.skills == photo and "The skills of ana could not be synced" in caplog.text
     await agent.close()
-    # 3. It fails on the first message: the turn fails, and the sandbox made now is
-    #    closed and not kept.
+    # 3. It fails on the first message: the turn fails and the sandbox made now is not
+    #    kept. It is not closed either: another program of the user may be using it.
     CountedSandbox.closed = 0
     agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
                   sandbox=CountedSandbox(str(tmp_path / "work")),
                   skills=CountedSkills(str(tmp_path / "source"), ["pdf"]))
     with pytest.raises(RuntimeError):
         await agent.run("hola", RunContext(user_id="ana"))
-    assert agent._boxes == {} and CountedSandbox.closed == 1
+    assert agent._boxes == {} and CountedSandbox.closed == 0
     await agent.close()
 
 

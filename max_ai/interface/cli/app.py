@@ -595,10 +595,12 @@ class MaxAIApp(App[None]):
 
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:
+        # Before the wait: a compaction that ends meanwhile draws its line anew.
+        self._compacting = None
         await self._transcript().remove_children()
         self._rail = self._summary = None
         self._tools.clear()
-        self._todos = self._compacting = None  # one that ends later draws its line anew
+        self._todos = None
         await self._write_system("Screen cleared (the conversation is kept — /clear resets it).")
 
     def action_scroll_transcript(self, direction: int) -> None:
@@ -2165,10 +2167,11 @@ class MaxAIApp(App[None]):
         # 4. Heard from now and drawn after the replay: nothing it tells meanwhile is lost.
         await self._hear_held()
         try:
+            self._compacting = None
             await self._transcript().remove_children()
             self._rail = self._summary = None
             self._tools.clear()
-            self._todos = self._compacting = None
+            self._todos = None
             await self._replay(self.context)
             self._refresh_usage()
             self._refresh_workspace()

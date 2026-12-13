@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import time
@@ -503,22 +502,13 @@ class Agent(ComponentBase[AgentSpec]):
         async with self._lock(ctx, self.SANDBOX_LOCK):
             # 1. Made ready the first time, and again after it was idle.
             box = self._boxes.get(ctx.user_id)
-            made = box is None
             if box is None:
                 variables = self.skills.variables() if self.skills is not None else None
                 box = self.sandbox.bind(ctx.user_id, variables)
-            try:
-                if made:
-                    await box.prepare()
-                # 2. Under the lock: two turns of the user never install at once.
-                if sync:
-                    await self._sync_skills(box, ctx)
-            except BaseException:
-                # A new one that could not be made ready is closed: nothing stays running.
-                if made:
-                    with contextlib.suppress(Exception):
-                        await box.close()
-                raise
+                await box.prepare()
+            # 2. Under the lock: two turns of the user never install at once.
+            if sync:
+                await self._sync_skills(box, ctx)
             # 3. Kept only once it is ready: a failure tries again next turn.
             self._boxes[ctx.user_id] = box
             self._used[ctx.user_id] = time.monotonic()
