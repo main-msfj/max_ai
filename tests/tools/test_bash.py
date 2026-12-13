@@ -294,3 +294,17 @@ async def test_telling_a_command_that_already_ended_changes_nothing(sandbox, ctx
     dispatcher.send_to_background()
     assert result.result == "exit code: 0\nhi" and ctx.tasks == {}
     assert (await bash(sandbox, ctx, "echo again")).result == "exit code: 0\nagain"
+
+
+async def test_no_command_is_waited_for_longer_than_a_task_may_run(sandbox, ctx, monkeypatch):
+    from max_ai.config import setting
+
+    # 1. The model reads the real number, and the default never passes it.
+    monkeypatch.setattr(setting, "harness_task_seconds", 60)
+    tool = BashTool()
+    told = tool.parameters["properties"]["timeout"]
+    assert told["maximum"] == 60 and "Default 60, at most 60" in told["description"]
+    assert tool.timeout == 70
+    # 2. A call that asks for more does not run: the model is told the maximum.
+    result = await bash(sandbox, ctx, "sleep 30", timeout=500)
+    assert not result.success and "greater than the maximum of 60" in (result.error or "")

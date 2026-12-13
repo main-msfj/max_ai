@@ -752,7 +752,7 @@ ones the code uses today:
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
-| `HARNESS_TASK_SECONDS` | 240 | how long a background task may run: then it is stopped, or sleeps with a sandbox that freezes |
+| `HARNESS_TASK_SECONDS` | 240 | how long a background task may run: then it is stopped, or sleeps with a sandbox that freezes. Also the longest `timeout` a `bash` call may ask for |
 | `HARNESS_TASK_WATCH_SECONDS` | 5 | the first wait before a host looks at the background tasks; each next wait is twice as long, up to `HARNESS_TASK_WATCH_MAX_SECONDS` |
 | `HARNESS_TASK_WATCH_MAX_SECONDS` | 30 | the longest wait between two looks at the background tasks |
 | `HARNESS_TASK_MAX` | 3 | background tasks one session may have running at once |

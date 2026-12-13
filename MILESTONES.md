@@ -87,6 +87,23 @@ through OpenRouter): 19 of 20 examples and the bookkeeper agent ran.
 
 Planned, not started. Each one is designed before it is built.
 
+### The order of what is next (decided 2026-12-13)
+
+1. **Three small ones, in one branch:**
+   - Tell the model why a call was denied: the user said no, a rule denied
+     it, or the command is dangerous.
+   - Tell the model its output limit, with the rule to follow: long work
+     goes in several smaller calls.
+   - Take `reasoning=` out of `Agent`.
+2. **Text and images in a message.** The user sends an image, and a tool
+   (MCP too) returns one.
+3. **The A2A server**: this agent reached by others.
+4. **`CancellationToken`**: kept and connected, one per turn.
+5. **Secrets through `Deps`.** A big change: decide first whether they are
+   given in `run_stream` or when the agent is built, so it serves the
+   multi-agent model. It closes the skill secrets; item 2 closes the two
+   comments on images left from PR 78 and 79.
+
 - [ ] **Agent spawn and multi-agent.** An agent starts other agents and
   gathers their work, on the stateless `Agent`. To be talked through before
   anything is built. Decided so far (2026-12-06): a sub-agent is a task on
@@ -119,6 +136,9 @@ Planned, not started. Each one is designed before it is built.
     (`E2BSandbox(freeze=True)`) lets a task sleep with the machine instead
     of being stopped. The rule, what E2B showed and what is open are in
     `task_time.md`.
+  - [ ] **The watcher looks every 30 s, from the first look** (asked
+    2026-12-13). Today it looks after 5, 10 and 20 s and then every 30. What
+    is lost: a task that ends in 3 s is told at 30 s, not at 5.
 - [>] **A2A.** Talk to agents of other frameworks over the Agent2Agent
   protocol. The client is built (a remote agent is one tool). What is left:
   - [ ] The server: this agent reached by others over A2A.
@@ -204,6 +224,13 @@ Looked at and left as they are:
 
 ## 5. CLI
 
+- [ ] **Memory and skills in the CLI and the web** (decided 2026-12-13).
+  Both are read from the `ctx`, which is brought up to date every turn. To
+  create, edit or delete a memory the host needs the store itself, so it is
+  given to it (`memory=` on the CLI or the web). Without it the host only
+  reads. The server can do the same on its own. Skills are read only for
+  now: taking one away would mean taking it out of the agent's JSON or
+  YAML, which is left for later.
 - [ ] Information shown twice.
 - [ ] A sidebar.
 - [ ] Tool calls shown by kind.

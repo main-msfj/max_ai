@@ -57,7 +57,8 @@ class BackgroundWatcher:
         """Each wait twice the one before, never longer than the cap, until
         the task time has passed: the last look sees how a task at its limit ended."""
         waits: list[float] = []
-        wait, total = setting.harness_task_watch_seconds, 0.0
+        wait = min(setting.harness_task_watch_seconds, setting.harness_task_watch_max_seconds)
+        total = 0.0
         while total < setting.harness_task_seconds:
             waits.append(wait)
             total += wait
