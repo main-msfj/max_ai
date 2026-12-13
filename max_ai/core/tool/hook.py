@@ -21,8 +21,9 @@ SAVED = (
     'To read a part: read_file("{path}", offset={first}, limit={limit})]'
 )
 NOT_SAVED = (
-    "[This result has {total} lines. It could not be saved, so the lines not shown "
-    "are lost. If you need them, run the tool again asking for less.]"
+    "[This result has {total} lines and was cut because it is too long. The lines not "
+    "shown are lost. Tell the user that your answer may have errors because this result "
+    "was cut. If you need the lines not shown, run the tool again asking for less.]"
 )
 MAX_FILE_BYTES = 20 * 1024 * 1024
 FILES = "The tool returned {count} file(s):"

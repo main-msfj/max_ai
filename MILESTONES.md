@@ -4,7 +4,7 @@ What is still missing in `max_ai`, in the order it is meant to be done.
 `[ ]` not started, `[>]` in progress, `[x]` done. The README's roadmap is the
 short version of this file.
 
-Last updated: 2026-11-28.
+Last updated: 2026-12-12.
 
 ## 1. Gaps to close first
 
@@ -88,7 +88,10 @@ through OpenRouter): 19 of 20 examples and the bookkeeper agent ran.
 Planned, not started. Each one is designed before it is built.
 
 - [ ] **Agent spawn and multi-agent.** An agent starts other agents and
-  gathers their work, on the stateless `Agent`.
+  gathers their work, on the stateless `Agent`. To be talked through before
+  anything is built. Decided so far (2026-12-06): a sub-agent is a task on
+  the host while the program is open, never a process in the sandbox; a
+  question of a sub-agent reaches only its parent.
 - [>] **Background tasks.** Built on 2026-11-28 and run in Local, Docker and
   E2B: `bash(background=true)`, `task_output`, `stop_task`, the time limit,
   three at once, the output kept, the model told when one ends, closing
@@ -109,25 +112,62 @@ Planned, not started. Each one is designed before it is built.
     enters the sandbox, so they cannot be a sandbox process.
   - [ ] MCP `cancel_task` is kept, but nothing calls it yet: an MCP task
     cannot be stopped by the model.
-- [ ] **A2A.** Talk to agents of other frameworks over the Agent2Agent
-  protocol, as a client and as a server.
+- [>] **A2A.** Talk to agents of other frameworks over the Agent2Agent
+  protocol. The client is built (a remote agent is one tool). What is left:
+  - [ ] The server: this agent reached by others over A2A.
 - [ ] **Always-on agent.** An agent that stays up and wakes on a schedule or
   an event, not only on a user message.
-- [ ] **Sandbox on first use.** A turn starts the user's sandbox before the
-  model is called, even for a greeting. The open question is the memory
-  index, which lives inside the sandbox. Measure the first message on Docker
-  and E2B before building.
+- [>] **Sandbox on first use.** A turn starts the user's sandbox before the
+  model is called, even for a greeting. What stood in the way is gone: the
+  memory lives on the host (2026-12-11) and the skills and the session's
+  files are photos in `ctx` (`ctx.skills`, `ctx.workspace_files`,
+  2026-12-12). What is left, on the branch `feat/ctx-photos`:
+  - [x] The sandbox opens only when `ctx.skills` is empty of a photo, when
+    the session has background tasks, or at the first tool that runs in it.
+    A host that fills `ctx.skills` itself (the API, from its cache) never
+    opens it for the skills.
+  - [x] The skills are synced when the turn opens the sandbox. With a photo
+    already taken, a source that fails is only logged; without one, the turn
+    fails.
+  - [ ] Measure the first message on Docker and E2B.
+  - [ ] The CLI still opens its own sandbox at start to load the skills; it
+    should read `ctx.skills`.
+- [ ] **Connect `CancellationToken`.** Nothing creates one today: a turn
+  stops by cancelling its job. One token per turn, so one call can be
+  stopped and the model told, without ending the turn. On its own branch.
+- [ ] **Memory from the CLI.** The user sees, writes and deletes their facts
+  by hand, through `AgentServer`. Open: routes over HTTP or only methods.
+- [ ] **Memory in MongoDB**, next to `LocalMemory`.
+- [ ] **Images from the user.** A path, not bytes; where the host keeps them
+  is open.
+- [ ] **Tell the model why a call was denied.** Today it only reads "The
+  tool call was denied."
+- [ ] **Secrets of the skills.** Today a skill's secret is in the
+  environment of every bash command and nothing cleans what a command
+  prints. In order: the judge reads the whole command and can refuse it,
+  what a tool returns is cleaned of the real values, the credential travels
+  in `ctx` and not in the sandbox's environment.
+- [ ] **The API.** One agent per user, about 15,000 users; it keeps the
+  cache of the skills and fills `ctx.skills`.
+- [ ] **Commands outside the CLI** (`/new`, `/resume`, the skills as
+  commands) for other hosts.
+- [ ] **Evaluations**, after multi-agent.
 - [ ] **Memory "dream".** Tidy and merge the memory files between sessions.
 - [ ] **Images from tools.** The image stays in the history; after a
   compaction it becomes "image omitted" and its path.
-- [ ] **`ask_user`:** an unanswered question should not block the turn;
-  questions with several answers.
+- [>] **`ask_user`:** questions with several answers are built. Left: an
+  unanswered question should not block the turn.
+- [ ] Small: remove `reasoning=` from `Agent`; the repeat rule does not see
+  two calls that alternate; `default.yml` still names `memory` in three
+  rules; `SkillsCore.blocks()` is used only by tests.
 
 ## 5. CLI
 
 - [ ] Information shown twice.
 - [ ] A sidebar.
 - [ ] Tool calls shown by kind.
+- [ ] The CLI still reaches the sandbox and the agent by itself (it syncs
+  the skills on its own); it should go through `AgentServer`.
 - [ ] Cached tokens in the usage line.
 - [ ] `bash` always asks: check the judge model setting.
 - [ ] The rule for files of keys, seen working in the CLI.

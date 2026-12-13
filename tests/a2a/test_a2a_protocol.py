@@ -184,7 +184,7 @@ async def test_an_agent_given_a_remote_agent_has_its_tool_keeps_it_when_stored_a
     said = [str(message.text()) for message in ctx.messages if message.role == "tool"]
     assert len(said) == 1 and "It is 40 USD." in said[0]
     # The prompt names it once, with the rules of talking to another agent.
-    prompt = await host._prompt(ctx, None, await host._registry())
+    prompt = await host._prompt(ctx, await host._registry())
     assert prompt.count("<REMOTE_AGENTS>") == 1 and "`agent_billing`" in prompt and "for the user" in prompt
     # 2. Stored, it names the env var and never its value; loaded, it is the same agent.
     stored = host.to_json()
@@ -210,7 +210,7 @@ async def test_an_agent_whose_remote_agent_is_down_still_answers(monkeypatch):
     registry = await host._registry()
     assert registry.get("agent_billing") is None
     # No agent to talk to: the prompt says nothing about them.
-    assert "<REMOTE_AGENTS>" not in await host._prompt(ctx, None, registry)
+    assert "<REMOTE_AGENTS>" not in await host._prompt(ctx, registry)
     await host.close()
 
 

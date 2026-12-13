@@ -88,6 +88,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
     })
     isolated: t.ClassVar[bool] = False  # True when a command cannot reach the host's own files
     TASK_LIST_SECONDS: t.ClassVar[float] = 20  # a look is short: it must not keep a sandbox on
+    WORKSPACE_FILES_MAX: t.ClassVar[int] = 500  # paths kept of a session's files; the rest are left out
     snapshot: t.ClassVar[bool] = False  # True when a pause keeps the processes: a task sleeps and goes on
     WAIT_MARGIN: t.ClassVar[float] = 15  # seconds a waited command's call outlives its wait
     WAITED_OUTPUT_CHARS: t.ClassVar[int] = 10_000_000  # output kept of a waited command
@@ -152,6 +153,15 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
             "workspace": str(self.layout.workspace / session_id),
             "tmp": str(self.layout.tmp / session_id),
         }
+
+    async def workspace_files(self, session_id: str) -> list[str]:
+        """The files of the session's folder, as paths inside it, sorted and
+        at most ``WORKSPACE_FILES_MAX``. Listed as the user, like any command."""
+        answer = await self._run(
+            "files", timeout=self.TASK_LIST_SECONDS,
+            folder=self.session_paths(session_id)["workspace"], max=self.WORKSPACE_FILES_MAX,
+        )
+        return answer["files"]
 
     async def upload_file(
         self, session_id: str, path: str, content: bytes, *, temporary: bool = False

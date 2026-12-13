@@ -20,6 +20,9 @@ def conversation(user: str = "alice", session: str = "s1", first: str = "arma un
     ])
     ctx.compaction.compactions = 2
     ctx.plan = AgentPlan(rationale="r", steps=[{"id": 1, "description": "paso", "status": "active"}])
+    # The photos of the sandbox are saved with the session.
+    ctx.skills = {"pdf": {"key": "k1", "description": "Work with pdf files"}}
+    ctx.workspace_files = ["b.txt", "d/a.txt"]
     return ctx
 
 def grown(ctx: RunContext) -> RunContext:

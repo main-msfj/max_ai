@@ -49,6 +49,8 @@ class RunContext(BaseModel):
     summary: Summary | None = None  # what is kept of the messages compaction removed
     position: str | None = None  # folder and todos as they were when messages last left
     memory_index: str | None = None  # the memory index the model saw; renewed after compaction
+    skills: dict[str, dict[str, str]] | None = None  # installed skills: name -> key, description; None: not looked at
+    workspace_files: list[str] | None = None  # the session's files as last seen, for the host; None: not looked at
     inbox: list[str] = Field(
         default_factory=list,
         description=(

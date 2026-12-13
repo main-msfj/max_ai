@@ -8,7 +8,7 @@ from max_ai.capabilities.sandbox.docker import DockerSandbox
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.filesystem import ReadFileTool
-from max_ai.core.harness.hook import HarnessToolHook
+from max_ai.core.harness.hook import HarnessLoopHook, HarnessToolHook
 from max_ai.core.harness.permission import AgentPolicy, Judge, PermissionPolicy, UserPermissions
 from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
@@ -118,7 +118,7 @@ async def test_the_agent_gives_its_policy_to_the_hook_and_never_stores_it(tmp_pa
     # What the user chose is theirs: it is not part of what is stored with the agent.
     assert agent.policy.mode is ALWAYS and "always-approve" not in agent.to_json(full=True)
     box = await agent._sandbox(ctx)
-    hook = (await agent._dispatcher(await agent._registry(), box, ctx)).hook
+    hook = (await agent._dispatcher(await agent._registry(), box, ctx, HarnessLoopHook())).hook
     assert isinstance(hook, HarnessToolHook)
     assert hook.mode is ALWAYS and hook.isolated is False  # a local sandbox does not isolate
     assert hook.permissions.skills == []  # so no script is trusted
@@ -145,7 +145,7 @@ async def test_a_sandbox_that_isolates_trusts_the_scripts_of_the_skills_the_agen
                   skills=LocalSkills(str(tmp_path / "source"), ["pdf"]))
     ctx = RunContext(user_id="ana", session_id="s1")
     box = await agent._sandbox(ctx)
-    hook = (await agent._dispatcher(await agent._registry(), box, ctx)).hook
+    hook = (await agent._dispatcher(await agent._registry(), box, ctx, HarnessLoopHook())).hook
     assert isinstance(hook, HarnessToolHook) and box is not None
     # Only the skill it was given, whatever else is in the folder.
     assert hook.permissions.skills == [str(box.layout.skills / "pdf")]
@@ -158,7 +158,7 @@ async def test_a_change_of_mode_reaches_the_turn_that_is_running():
 
     agent = Agent("a", "d", "i", FakeClient(), policy=chose(ALWAYS))
     ctx = RunContext(user_id="ana", session_id="s1")
-    dispatcher = await agent._dispatcher(await agent._registry(), None, ctx)
+    dispatcher = await agent._dispatcher(await agent._registry(), None, ctx, HarnessLoopHook())
     # The host lowers it while the turn runs: the hook reads it at its next call.
     agent.policy.permission.mode = ASK
     assert isinstance(dispatcher.hook, HarnessToolHook) and dispatcher.hook.mode is ASK
