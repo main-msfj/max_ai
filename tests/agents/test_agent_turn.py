@@ -120,11 +120,11 @@ async def test_the_sandbox_opens_only_for_the_first_photo_and_for_a_tool_that_ne
     await agent.run("bye", ana)
     assert len(CountedSandbox.trips) == trips and "ana" in agent._boxes
 
-    # 5. While a background task of the user has time left, a chat turn still
-    #    tells the sandbox to stay on: another turn may have moved its time.
+    # 5. Also while a background task of the user has time left: E2B showed no
+    #    command shortens that time, so a chat turn has nothing to renew.
     agent._kept_until["ana"] = time.monotonic() + 60
     await agent.run("bye", ana)
-    assert CountedSandbox.trips[trips:] == ["keep"]
+    assert len(CountedSandbox.trips) == trips
     await agent.close()
 
 

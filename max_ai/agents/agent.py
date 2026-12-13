@@ -423,18 +423,13 @@ class Agent(ComponentBase[AgentSpec]):
                     ctx.inbox.pop()
                 raise
             finally:
-                # 4. A turn that used the sandbox looks at it again: the session's
+                # 4. Only a turn that used the sandbox looks at it again: the session's
                 #    files, and its idle time counted from now.
                 dispatcher = self._dispatchers.pop((ctx.user_id, ctx.session_id or ctx.run_id), None)
                 box = dispatcher.sandbox if dispatcher is not None else None
                 if box is not None:
                     await self._take_files(box, ctx)
                     self._used[ctx.user_id] = time.monotonic()
-                # 5. One that did not, while a background task has time left, still
-                #    tells the sandbox to stay on: another turn may have moved its time.
-                elif self._kept_until.get(ctx.user_id, 0) > time.monotonic():
-                    box = self._boxes.get(ctx.user_id)
-                if box is not None:
                     await self._keep(box, ctx)
 
     async def _steps(self, ctx: RunContext, state: LoopState, stream: bool) -> AsyncGenerator[CoreEvent]:
