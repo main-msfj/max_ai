@@ -9,7 +9,7 @@ from max_ai.base.tools import ToolContext
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.core.event_type import ToolApprovalEvent, ToolCallResponseEvent
-from max_ai.core.messages import ToolMessage
+from max_ai.core.messages import ToolCall, ToolMessage
 from max_ai.core.tool import ToolDispatcher, ToolHook, ToolRegistry
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord, ToolResult
@@ -79,6 +79,17 @@ async def test_an_unknown_tool_and_bad_parameters_are_answered_not_raised():
     wrong = await dispatcher.dispatch(call("add", a="two", b=3), RunContext())
     assert not unknown.success and "Unknown tool" in unknown.error
     assert not wrong.success
+
+
+async def test_a_call_whose_arguments_were_cut_is_told_to_send_less():
+    # The model's answer reached its limit in the middle of the call: what arrived is not JSON.
+    record = ToolCallRecord(tool_name="add", parameters=ToolCall.unreadable('{"a": 2, "b'))
+    result = await ToolDispatcher(registry()).dispatch(record, RunContext())
+    assert not result.success and "not valid JSON" in result.error
+    assert "several smaller calls" in result.error and "required property" not in result.error
+    # A tool's own parameter with that name is not the mark: the call is checked as any other.
+    assert not ToolCall.is_unreadable({"parsing_error": True})
+    assert not ToolCall.is_unreadable({"parsing_error": True, "raw_error_content": "x", "a": 1})
 
 
 async def test_a_sandbox_tool_without_a_sandbox_says_so_and_does_not_run():

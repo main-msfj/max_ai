@@ -21,7 +21,7 @@ from ..event_type import (
     ToolCallResponseEvent,
     UserInputRequestEvent,
 )
-from ..messages import ToolMessage
+from ..messages import ToolCall, ToolMessage
 from .hook import ToolHook
 from .registry import ToolRegistry
 
@@ -56,6 +56,12 @@ class ToolDispatcher:
     ``record.approve()`` / ``record.reject()`` and dispatches it again.
     """
 
+    NOT_READ = (
+        "the arguments of this call to {tool} are not valid JSON, so nothing ran. Either "
+        "the JSON was written wrong, or your answer reached its length limit and the call "
+        "was cut. Call {tool} again with valid JSON. If the arguments were long, send less "
+        "in each call and do the work in several smaller calls."
+    )
     NOT_OPENED = (
         "The sandbox could not be opened, so {tool} did not run. Try once more; "
         "if it fails again, tell the user the sandbox is not available now."
@@ -321,6 +327,9 @@ class ToolDispatcher:
         tool = self.registry.get(record.tool_name)
         if tool is None:
             return ToolResult.execution_error(record.id, "Unknown tool")
+        # Arguments that were not JSON: said plainly, before any other check.
+        if ToolCall.is_unreadable(record.parameters):
+            return ToolResult.invalid_parameters(record.id, self.NOT_READ.format(tool=tool.name))
         try:
             validation = tool.validate_parameters(record)
         except (ValueError, TypeError) as error:

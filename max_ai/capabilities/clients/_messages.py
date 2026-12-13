@@ -226,7 +226,7 @@ class MessagesClient(CoreLLMClient[ConfigT]):
     ) -> t.AsyncGenerator[LLMChunk, None]:
         start = time.monotonic()
         async with self.call(self.request(messages, tools, output_format)) as stream:
-            # 1. Text and thinking go out as they arrive.
+            # 1. Text, thinking and what is written in a tool call go out as they arrive.
             async for event in stream:
                 if self.get(event, "type") != "content_block_delta":
                     continue
@@ -235,6 +235,8 @@ class MessagesClient(CoreLLMClient[ConfigT]):
                     yield LLMChunk(content=piece, is_complete=False)
                 elif thought := self.get(delta, "thinking"):
                     yield LLMChunk(content="", thinking=thought, is_complete=False)
+                elif written := self.get(delta, "partial_json"):
+                    yield LLMChunk(content="", writing=written, is_complete=False)
 
             # 2. The whole answer is read as one not streamed.
             done = self.read(await stream.get_final_message(), output_format, start)

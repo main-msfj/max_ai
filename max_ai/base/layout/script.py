@@ -608,12 +608,27 @@ def task_stop_all(request: Json) -> Json:
 NOT_LISTED = (".git", "node_modules")  # folders that would fill the list of a session's files
 
 
+def fail(error: OSError) -> None:
+    """For ``os.walk``: a folder that cannot be read is an error, never skipped."""
+    raise error
+
+
 def files(request: Json) -> Json:
     """The files under ``folder``, as paths inside it, sorted and cut at
     ``max``. The folders of ``NOT_LISTED`` are not walked."""
     root: str = request["folder"]
+    # 1. A session that made no file yet has no folder: nothing to list.
+    #    One that cannot be looked at is an error, never an empty list.
+    try:
+        os.lstat(root)
+    except FileNotFoundError:
+        return {"files": []}
+    # 2. The folder must be the session's own: one that is a link is refused.
+    if os.path.islink(root):
+        raise ValueError(f"{root} is a link")
+    # 3. A folder that cannot be read ends the listing: never a short list.
     found: list[str] = []
-    for top, folders, names in os.walk(root):
+    for top, folders, names in os.walk(root, onerror=fail):
         folders[:] = [name for name in folders if name not in NOT_LISTED]
         found += [os.path.relpath(os.path.join(top, name), root) for name in names]
     return {"files": sorted(found)[: request["max"]]}

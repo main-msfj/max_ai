@@ -710,3 +710,43 @@ async def test_ctrl_g_sends_the_command_that_is_waited_for_to_the_background(tmp
         # A command the model itself left running never offers the key.
         asked = ToolBlock("bash", {**call, "background": True})
         assert not asked.can_send
+
+
+@pytest.mark.asyncio
+async def test_a_compaction_is_shown_while_it_runs_and_then_with_its_tokens(tmp_path):
+    from max_ai.core.event_type import CompactionEvent, CompactionStartEvent
+    from max_ai.interface.cli.blocks import CompactionBlock
+
+    app = make_app(tmp_path)
+    async with app.run_test():
+        app._begin_busy()
+        # 1. It starts: a line says so while the summary is written.
+        await app._write_event(CompactionStartEvent(source="loop", strategy="SummaryCompaction"))
+        block = app.query_one(CompactionBlock)
+        assert "Compacting context" in block._header().plain and block.has_class("-collapsed")
+        frame = block._frame
+        app._tick()  # it moves while it waits
+        assert block._frame == frame + 1
+        # 2. It ends: the same line tells what it kept and the tokens before and after.
+        await app._write_event(CompactionEvent(
+            source="loop", strategy="SummaryCompaction", changed=True, kept_message_count=4,
+            tokens_before=87_917, tokens_after=32_577, summary="Goal: g", removed=34,
+        ))
+        assert "Compacted" in block._header().plain and "tokens" in block._header().plain
+        assert len(app.query(CompactionBlock)) == 1
+        # 3. One that took nothing out leaves no line, and one the turn was stopped in neither.
+        await app._write_event(CompactionStartEvent(source="loop", strategy="SummaryCompaction"))
+        await app._write_event(CompactionEvent(source="loop", strategy="SummaryCompaction"))
+        await app._write_event(CompactionStartEvent(source="loop", strategy="SummaryCompaction"))
+        await app._turn_ends()
+        await asyncio.sleep(0)
+        assert len(app.query(CompactionBlock)) == 1 and app._compacting is None
+        # 4. The screen cleared while it runs: its end still draws the line.
+        await app._write_event(CompactionStartEvent(source="loop", strategy="SummaryCompaction"))
+        await app.action_clear_chat()
+        await app._write_event(CompactionEvent(
+            source="loop", strategy="SummaryCompaction", changed=True, kept_message_count=4,
+            tokens_before=9_000, tokens_after=3_000,
+        ))
+        await asyncio.sleep(0)
+        assert len(app.query(CompactionBlock)) == 1 and "Window slid" in app.query_one(CompactionBlock)._header().plain

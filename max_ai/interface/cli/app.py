@@ -43,6 +43,7 @@ from ...capabilities.tools.todos import WriteTodosTool
 from ...config import setting
 from ...core.event_type import (
     CompactionEvent,
+    CompactionStartEvent,
     CoreEvent,
     LoopNoticeEvent,
     ModelCallEvent,
@@ -338,6 +339,7 @@ class MaxAIApp(App[None]):
         # The line that closed the last turn, while nothing came after it.
         self._summary: tuple[NoteLine, Text] | None = None
         self._todos: TodoBlock | None = None
+        self._compacting: CompactionBlock | None = None  # a compaction that has not ended
         self._tasks_shown = 0  # background tasks the usage line counts now
         self._skills: list[tuple[str, str]] = []  # name and description
         self._tools: dict[str, ToolBlock] = {}
@@ -494,6 +496,8 @@ class MaxAIApp(App[None]):
         self._frame += 1
         for block in self._tools.values():
             block.tick()
+        if self._compacting is not None:
+            self._compacting.tick()
         self._refresh_status()
         # A background task started or ended: the count below follows.
         if self._tasks_running() != self._tasks_shown:
@@ -591,6 +595,8 @@ class MaxAIApp(App[None]):
 
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:
+        # Before the wait: a compaction that ends meanwhile draws its line anew.
+        self._compacting = None
         await self._transcript().remove_children()
         self._rail = self._summary = None
         self._tools.clear()
@@ -1135,6 +1141,10 @@ class MaxAIApp(App[None]):
 
     async def _turn_ends(self) -> None:
         await self._finish_assistant()
+        # A compaction the turn was stopped in never ends: its line goes.
+        if self._compacting is not None:
+            await self._compacting.remove()
+            self._compacting = None
         self._close_finished_blocks()
         self._in_turn, self._rail = False, None
         self._refresh_workspace()
@@ -1702,6 +1712,9 @@ class MaxAIApp(App[None]):
                 await self._write_thinking(event.thinking)
             if event.chunk and not event.is_final:
                 await self._write_assistant_chunk(event.chunk)
+            # What the model writes in a tool call is not drawn, only counted.
+            if event.writing:
+                self._turn_tokens += default_counter().count_text(event.writing)
             return
         if isinstance(event, ModelRetryEvent):
             await self._write_system(
@@ -1733,6 +1746,11 @@ class MaxAIApp(App[None]):
             await self._write_tool_event(event)
             return
         # 3. Compaction, and everything else as one line.
+        if isinstance(event, CompactionStartEvent):
+            await self._finish_assistant()
+            self._compacting = CompactionBlock(event.strategy)
+            await self._mount(self._compacting)
+            return
         if isinstance(event, CompactionEvent):
             await self._render_compaction(event)
             return
@@ -1878,12 +1896,18 @@ class MaxAIApp(App[None]):
                 del self._tools[call_id]
 
     async def _render_compaction(self, event: CompactionEvent) -> None:
-        """One folded line per compaction; its body is the summary."""
+        """The line a compaction ends as: what it kept and the tokens before and
+        after; its body is the summary. One that took nothing out leaves no line."""
         await self._finish_assistant()
+        block, self._compacting = self._compacting, None
         if not event.changed:
+            if block is not None:
+                await block.remove()
             return
-        block = CompactionBlock(event.strategy)
-        await self._mount(block)
+        # A session told from its middle has no block waiting: one is made now.
+        if block is None:
+            block = CompactionBlock(event.strategy)
+            await self._mount(block)
         block.finish(event)
         self._refresh_usage()
 
@@ -2143,6 +2167,7 @@ class MaxAIApp(App[None]):
         # 4. Heard from now and drawn after the replay: nothing it tells meanwhile is lost.
         await self._hear_held()
         try:
+            self._compacting = None
             await self._transcript().remove_children()
             self._rail = self._summary = None
             self._tools.clear()

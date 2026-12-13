@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pytest
+
 from max_ai.base.component import ComponentBase
 from max_ai.base.loop import LoopHook, LoopState
 from max_ai.capabilities.compaction import SlidingWindowCompaction, SummaryCompaction
@@ -137,6 +139,9 @@ async def test_the_loop_compacts_before_the_model_and_leaves_ctx_in_order():
     model = Model(Summary(goal="build fizz"), "all done", "really done")
     loop, state = ReactLoop(compaction=SummaryCompaction()), LoopState()
     events = [e async for e in loop.run(ctx, "p", model, ToolDispatcher(ToolRegistry([])), hook=Watches(), state=state)]
+    # It is told when it starts, before the summary is written, and when it ends.
+    kinds = [e.event_type for e in events]
+    assert kinds.count("compaction_start") == 1 and kinds.index("compaction_start") < kinds.index("compaction")
     told = [e for e in events if e.event_type == "compaction"]
     assert len(told) == 1 and told[0].tokens_after < told[0].tokens_before and "build fizz" in told[0].summary
     assert 50 <= told[0].duration_ms < 5000  # all of it is timed, also what the hook does after
@@ -183,6 +188,25 @@ async def test_a_model_that_refuses_the_conversation_as_too_long_gets_it_compact
     events = [e async for e in ReactLoop().run(ctx, "p", model, ToolDispatcher(ToolRegistry([])), state=state)]
     assert [e.event_type for e in events].count("compaction") == 1 and state.finish_reason == "stop"
     assert ctx.position is not None and ctx.messages[-1].content == "ok"
+
+
+async def test_a_conversation_that_fits_tells_no_compaction():
+    ctx = RunContext(user_id="u", session_id="s", messages=conversation(1, size=5))
+    events = [e async for e in ReactLoop().run(ctx, "p", Model("ok"), ToolDispatcher(ToolRegistry([])), state=LoopState())]
+    assert not [e for e in events if e.event_type.startswith("compaction")]
+
+
+async def test_a_forced_compaction_with_nothing_to_take_out_says_so_and_the_refusal_stands():
+    # One message only: the last ones never leave, so there is nothing to compact.
+    ctx = RunContext(user_id="u", session_id="s", messages=[UserMessage(source="u", content="hi")])
+    model = Model(ClientError.token_limit_exceeded(), window=128_000)
+    events, state = [], LoopState()
+    with pytest.raises(ClientError):
+        async for event in ReactLoop().run(ctx, "p", model, ToolDispatcher(ToolRegistry([])), state=state):
+            events.append(event)
+    told = [e for e in events if e.event_type.startswith("compaction")]
+    assert [e.event_type for e in told] == ["compaction_start", "compaction"] and not told[1].changed
+    assert state.compactions == 0
 
 
 async def test_the_summary_is_told_its_room_a_part_of_the_window_of_the_agent():

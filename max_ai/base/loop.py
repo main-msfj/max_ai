@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from ..core.event_type import (
     CompactionEvent,
+    CompactionStartEvent,
     CoreEvent,
     LoopNoticeEvent,
     ModelCallEvent,
@@ -386,9 +387,10 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
             async for chunk in pieces:
                 for event in self.drain(retries):
                     yield event
-                if chunk.content or chunk.thinking:
+                if chunk.content or chunk.thinking or chunk.writing:
                     yield ModelStreamChunkEvent(
                         source=self.SOURCE, chunk=chunk.content, thinking=chunk.thinking,
+                        writing=chunk.writing,
                     )
                 if chunk.is_complete:
                     message, usage, finish = chunk.message, chunk.usage or usage, chunk.finish_reason
@@ -580,7 +582,7 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
         told = [self.note(ctx, state, Note(text, rule="note")) for text in await hook.notes(ctx, state)]
         for event in told:
             yield event
-        if event := await self.compact(ctx, prompt, client, dispatcher, state, hook):
+        async for event in self.compact(ctx, prompt, client, dispatcher, state, hook):
             yield event
         try:
             async for event in self.call_model(ctx, prompt, client, dispatcher, state, **options):
@@ -588,10 +590,13 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
         except Exception as error:
             if getattr(error, "kind", None) != "token_limit":
                 raise
-            forced = await self.compact(ctx, prompt, client, dispatcher, state, hook, force=True)
-            if forced is None:
+            # Compacted by force; when nothing could leave, the model's refusal stands.
+            changed = False
+            async for event in self.compact(ctx, prompt, client, dispatcher, state, hook, force=True):
+                changed = isinstance(event, CompactionEvent) and event.changed
+                yield event
+            if not changed:
                 raise
-            yield forced
             async for event in self.call_model(ctx, prompt, client, dispatcher, state, **options):
                 yield event
 
@@ -604,24 +609,37 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
         state: LoopState,
         hook: LoopHook,
         force: bool = False,
-    ) -> CompactionEvent | None:
+    ) -> t.AsyncGenerator[CompactionStartEvent | CompactionEvent]:
         """Make the conversation fit and leave ``ctx`` in order, with the
-        window's parts in ``ctx.context``. The event that tells a
-        compaction, or None when nothing changed."""
+        window's parts in ``ctx.context``. Nothing is told when it fits; when
+        not, that a compaction starts and then how it ended."""
         # 1. What else goes in the call: the system prompt and the tools.
         count = self.compaction.counter
-        tools = dispatcher.registry.tokens(count)
-        # 2. Compact; what it kept and what it cost stay in ctx and in the run.
+        words, tools = count.count_text(self.system(ctx, prompt)), dispatcher.registry.tokens(count)
+        # 2. It fits: nothing to do and nothing to tell.
+        ctx.context = self.compaction.measure(ctx.messages, client, words, tools)
+        if not force and ctx.context.messages <= ctx.context.capacity:
+            return
+        # 3. Told before the work: writing the summary takes seconds.
+        strategy = type(self.compaction).__name__
+        yield CompactionStartEvent(
+            source=self.SOURCE, strategy=strategy, tokens_before=ctx.context.messages
+        )
+        # 4. Compact; what it kept and what it cost stay in ctx and in the run.
         started = time.monotonic()
         result = await self.compaction.compact(
-            ctx.messages, client, summary=ctx.summary,
-            prompt_tokens=count.count_text(self.system(ctx, prompt)), tool_tokens=tools,
+            ctx.messages, client, summary=ctx.summary, prompt_tokens=words, tool_tokens=tools,
             force=force, ctx=ctx, middleware=dispatcher.middleware,
             leaving=lambda old: hook.leaving(ctx, old, client, dispatcher.middleware),
         )
         ctx.context = result.context
+        # 5. No old message could leave: told too, so whoever shows it stops waiting.
         if not result.changed:
-            return None
+            yield CompactionEvent(
+                source=self.SOURCE, strategy=strategy, tokens_before=result.tokens_before,
+                tokens_after=result.tokens_after, kept_message_count=len(ctx.messages),
+            )
+            return
         # A provider may refuse its old thinking once the conversation changed.
         state.removed += ctx.messages[: result.removed]  # for a store that keeps them all
         ctx.messages[:] = client.edited(result.messages)
@@ -630,13 +648,13 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
         state.usage = state.usage + result.usage
         state.compactions += 1
         ctx.compaction.compactions += 1  # the session's own count, kept with it
-        # 3. Where the agent is goes to the system prompt; the model forgot the files it read.
+        # 6. Where the agent is goes to the system prompt; the model forgot the files it read.
         ctx.position = self.position(ctx)
         self.measure(ctx, prompt, client, dispatcher)
         ctx.files_seen.clear()
         await hook.after_compact(ctx, state)
-        return CompactionEvent(
-            source=self.SOURCE, strategy=type(self.compaction).__name__,
+        yield CompactionEvent(
+            source=self.SOURCE, strategy=strategy,
             changed=True, tokens_before=result.tokens_before,
             tokens_after=result.tokens_after, kept_message_count=len(result.messages),
             summary=result.summary.text() if result.summary else None, usage=result.usage,

@@ -145,6 +145,7 @@ class ModelStreamChunkEvent(ModelEvent):
     EVENT_TYPE = "model_stream_chunk"
     chunk: str = Field(..., description="Incremental text chunk")
     thinking: str | None = Field(default=None, description="Incremental reasoning")
+    writing: str = Field(default="", description="A piece of a tool call's arguments")
     is_final: bool = Field(default=False, description="Whether this is the final chunk")
 
 
@@ -196,8 +197,16 @@ class UserInputRequestEvent(ReasoningEvent):
 # -------- -----------------------------------------------------------
 
 
+class CompactionStartEvent(AgentEvent):
+    """Emitted when a compaction starts: a summary takes seconds, so it is told before."""
+
+    EVENT_TYPE = "compaction_start"
+    strategy: str = Field(..., description="Compaction strategy class name")
+    tokens_before: int = Field(default=0, description="Live tokens before compacting")
+
+
 class CompactionEvent(AgentEvent):
-    """Emitted when a compaction ends and changed the conversation."""
+    """Emitted when a compaction ends. ``changed`` is False when no message could leave."""
 
     EVENT_TYPE = "compaction"
     strategy: str = Field(..., description="Compaction strategy class name")
