@@ -5,6 +5,7 @@ import os
 
 import pytest
 
+from max_ai.base.layout import script
 from max_ai.base.sandbox import SandboxCore
 from max_ai.capabilities.sandbox.local import LocalSandbox
 
@@ -126,3 +127,31 @@ async def test_the_session_s_files_are_listed_sorted_cut_and_without_git(tmp_pat
     # 3. Cut at the limit, with no notice.
     monkeypatch.setattr(SandboxCore, "WORKSPACE_FILES_MAX", 1)
     assert await sandbox.workspace_files("s1") == ["b.txt"]
+
+
+async def test_a_session_folder_that_is_a_link_is_not_listed(tmp_path):
+    sandbox = LocalSandbox(root=str(tmp_path)).bind("user-1")
+    await sandbox.prepare()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("x")
+    workspace = tmp_path / ".agent" / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "s1").symlink_to(outside)
+    with pytest.raises(Exception, match="is a link"):
+        await sandbox.workspace_files("s1")
+
+
+def test_a_folder_that_cannot_be_read_fails_the_listing(tmp_path, monkeypatch):
+    (tmp_path / "inner").mkdir()
+    (tmp_path / "a.txt").write_text("x")
+    scan = os.scandir
+
+    def denied(path: str):
+        if str(path).endswith("inner"):
+            raise PermissionError(13, "Permission denied", path)
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", denied)
+    with pytest.raises(PermissionError):
+        script.files({"folder": str(tmp_path), "max": 10})

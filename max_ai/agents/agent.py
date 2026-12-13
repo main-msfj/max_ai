@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -422,13 +423,18 @@ class Agent(ComponentBase[AgentSpec]):
                     ctx.inbox.pop()
                 raise
             finally:
-                # 4. Only a turn that used the sandbox looks at it again: the session's
+                # 4. A turn that used the sandbox looks at it again: the session's
                 #    files, and its idle time counted from now.
                 dispatcher = self._dispatchers.pop((ctx.user_id, ctx.session_id or ctx.run_id), None)
                 box = dispatcher.sandbox if dispatcher is not None else None
                 if box is not None:
                     await self._take_files(box, ctx)
                     self._used[ctx.user_id] = time.monotonic()
+                # 5. One that did not, while a background task has time left, still
+                #    tells the sandbox to stay on: another turn may have moved its time.
+                elif self._kept_until.get(ctx.user_id, 0) > time.monotonic():
+                    box = self._boxes.get(ctx.user_id)
+                if box is not None:
                     await self._keep(box, ctx)
 
     async def _steps(self, ctx: RunContext, state: LoopState, stream: bool) -> AsyncGenerator[CoreEvent]:
@@ -502,13 +508,22 @@ class Agent(ComponentBase[AgentSpec]):
         async with self._lock(ctx, self.SANDBOX_LOCK):
             # 1. Made ready the first time, and again after it was idle.
             box = self._boxes.get(ctx.user_id)
+            made = box is None
             if box is None:
                 variables = self.skills.variables() if self.skills is not None else None
                 box = self.sandbox.bind(ctx.user_id, variables)
-                await box.prepare()
-            # 2. Under the lock: two turns of the user never install at once.
-            if sync:
-                await self._sync_skills(box, ctx)
+            try:
+                if made:
+                    await box.prepare()
+                # 2. Under the lock: two turns of the user never install at once.
+                if sync:
+                    await self._sync_skills(box, ctx)
+            except BaseException:
+                # A new one that could not be made ready is closed: nothing stays running.
+                if made:
+                    with contextlib.suppress(Exception):
+                        await box.close()
+                raise
             # 3. Kept only once it is ready: a failure tries again next turn.
             self._boxes[ctx.user_id] = box
             self._used[ctx.user_id] = time.monotonic()

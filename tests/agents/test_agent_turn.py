@@ -5,6 +5,7 @@ kept before any turn ran."""
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -63,6 +64,7 @@ async def test_a_turn_that_cannot_start_keeps_nothing_for_the_next_one(tmp_path)
 
 class CountedSandbox(LocalSandbox):
     prepared = 0
+    closed = 0
     trips: list[str] = []  # every command and keep: each one a round trip to the sandbox
 
     async def prepare(self) -> None:
@@ -75,6 +77,9 @@ class CountedSandbox(LocalSandbox):
 
     async def keep(self, seconds: float) -> None:
         CountedSandbox.trips.append("keep")
+
+    async def close(self) -> None:
+        CountedSandbox.closed += 1
 
 
 def asks_bash(call_id: str, command: str) -> AssistantMessage:
@@ -99,7 +104,7 @@ async def test_the_sandbox_opens_only_for_the_first_photo_and_for_a_tool_that_ne
     await agent.close()
 
     # 2. With the photo taken, a "hello" never prepares the sandbox: the prompt reads the photo.
-    agent = agent_with(say("hola"), asks_bash("c1", "touch a.txt"), say("done"), say("bye"))
+    agent = agent_with(say("hola"), asks_bash("c1", "touch a.txt"), say("done"), say("bye"), say("bye"))
     await agent.run("hola", ana)
     assert CountedSandbox.prepared == 1 and agent._boxes == {}
 
@@ -114,6 +119,12 @@ async def test_the_sandbox_opens_only_for_the_first_photo_and_for_a_tool_that_ne
     trips = len(CountedSandbox.trips)
     await agent.run("bye", ana)
     assert len(CountedSandbox.trips) == trips and "ana" in agent._boxes
+
+    # 5. While a background task of the user has time left, a chat turn still
+    #    tells the sandbox to stay on: another turn may have moved its time.
+    agent._kept_until["ana"] = time.monotonic() + 60
+    await agent.run("bye", ana)
+    assert CountedSandbox.trips[trips:] == ["keep"]
     await agent.close()
 
 
@@ -163,13 +174,15 @@ async def test_the_prompt_shows_the_skills_of_the_photo_and_a_source_that_fails_
     assert (await agent.run("dos", ana)).finish_reason == "stop"
     assert ana.skills == photo and "The skills of ana could not be synced" in caplog.text
     await agent.close()
-    # 3. It fails on the first message: the turn fails and the sandbox made now is not kept.
+    # 3. It fails on the first message: the turn fails, and the sandbox made now is
+    #    closed and not kept.
+    CountedSandbox.closed = 0
     agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
-                  sandbox=LocalSandbox(str(tmp_path / "work")),
+                  sandbox=CountedSandbox(str(tmp_path / "work")),
                   skills=CountedSkills(str(tmp_path / "source"), ["pdf"]))
     with pytest.raises(RuntimeError):
         await agent.run("hola", RunContext(user_id="ana"))
-    assert agent._boxes == {}
+    assert agent._boxes == {} and CountedSandbox.closed == 1
     await agent.close()
 
 
