@@ -446,7 +446,7 @@ async def test_the_model_is_told_each_task_that_no_longer_runs_and_how_it_stands
 
 async def test_a_turn_cancelled_while_the_sandbox_is_asked_forgets_no_task_that_had_ended():
     class SlowBox:
-        snapshot = False
+        freeze = False
 
         async def tasks(self, session: str, lines: int = 0):
             await asyncio.sleep(30)

@@ -122,7 +122,7 @@ async def test_the_sandbox_opens_only_for_the_first_photo_and_for_a_tool_that_ne
 
     # 5. Also while a background task of the user has time left: E2B showed no
     #    command shortens that time, so a chat turn has nothing to renew.
-    agent._kept_until["ana"] = time.monotonic() + 60
+    agent._kept_until["ana"] = {"s9": time.monotonic() + 60}
     await agent.run("bye", ana)
     assert len(CountedSandbox.trips) == trips
     await agent.close()
@@ -425,27 +425,50 @@ async def test_the_end_of_a_turn_tells_the_sandbox_how_long_to_stay_on(tmp_path,
     agent = Agent("a", "d", "i", FakeClient(), toolset=[BashTool()],
                   sandbox=KeptSandbox(str(tmp_path / "work")), skills=pdf_skill(tmp_path))
     ana = RunContext(user_id="ana", session_id="s1")
-    # 1. Nothing left running: the idle time.
+    # 1. A session that never left a task: the time is not this turn's to set.
     await agent.run("uno", ana)
-    assert KeptSandbox.kept == [setting.harness_sandbox_idle_seconds]
-    # 2. A task left running: the task time.
+    assert KeptSandbox.kept == []
+    # 2. A task left running: the task time and one more look of the watcher.
+    task = setting.harness_task_seconds + setting.harness_task_watch_max_seconds
     box = agent._boxes["ana"]
     ana.tasks[await box.start_task("s1", "sleep 30", str(tmp_path / "work"))] = "sleep 30"
     await agent.run("dos", ana)
-    assert KeptSandbox.kept[-1] == pytest.approx(setting.harness_task_seconds, abs=1)
-    # Another session of hers ends with nothing running: the task keeps what is left of its time.
+    assert KeptSandbox.kept == [pytest.approx(task, abs=1)]
+    # Another session of hers, with no task, and another user: nothing is told.
     await agent.run("otra", RunContext(user_id="ana", session_id="s9"))
-    assert KeptSandbox.kept[-1] == pytest.approx(setting.harness_task_seconds, abs=5)
-    # Another user is not given that time.
     await agent.run("hola", RunContext(user_id="luis", session_id="s1"))
-    assert KeptSandbox.kept[-1] == setting.harness_sandbox_idle_seconds
-    # 3. Another session of hers is at work: its commands keep it on, nothing is told.
+    assert len(KeptSandbox.kept) == 1
+    # 3. Its task ended while another session of hers still has one: that one's time stays.
+    agent._kept_until["ana"]["s9"] = time.monotonic() + 100
+    await box.stop_task("s1", "1")
+    await agent.run("tres", ana)
+    assert ana.tasks == {} and len(KeptSandbox.kept) == 1
+    # That one ends too: back to the idle time, once.
+    agent._kept_until["ana"]["s9"] = time.monotonic() - 1
+    work = str(tmp_path / "work")
+
+    async def task_that_ended() -> None:
+        task_id = await box.start_task("s1", "sleep 30", work)
+        ana.tasks[task_id] = "sleep 30"
+        await agent.run("left running", ana)
+        await box.stop_task("s1", task_id)
+
+    await task_that_ended()
+    await agent.run("cuatro", ana)
+    assert KeptSandbox.kept[2:] == [setting.harness_sandbox_idle_seconds]
+    assert agent._kept_until["ana"] == {}
+    # 4. Its task ended while another turn of hers is at work: nothing is told now,
+    #    and the next turn of hers that uses the sandbox gives the time back.
+    await task_that_ended()
     told = len(KeptSandbox.kept)
     async with agent._lock(RunContext(user_id="ana", session_id="s2")):
-        await agent.run("tres", ana)
-    assert len(KeptSandbox.kept) == told
-    # 4. A sandbox that cannot be told does not break the turn.
+        await agent.run("cinco", ana)
+    assert ana.tasks == {} and len(KeptSandbox.kept) == told
+    other = RunContext(user_id="ana", session_id="s3")
+    await agent.run("seis", other)  # the first message of a session opens the sandbox
+    assert KeptSandbox.kept[told:] == [setting.harness_sandbox_idle_seconds]
+    # 5. A sandbox that cannot be told does not break the turn.
+    await task_that_ended()
     KeptSandbox.fails = True
-    assert (await agent.run("cuatro", ana)).finish_reason == "stop"
-    await box.stop_task("s1", "1")
+    assert (await agent.run("siete", ana)).finish_reason == "stop"
     await agent.close()

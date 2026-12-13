@@ -89,7 +89,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
     isolated: t.ClassVar[bool] = False  # True when a command cannot reach the host's own files
     TASK_LIST_SECONDS: t.ClassVar[float] = 20  # a look is short: it must not keep a sandbox on
     WORKSPACE_FILES_MAX: t.ClassVar[int] = 500  # paths kept of a session's files; the rest are left out
-    snapshot: t.ClassVar[bool] = False  # True when a pause keeps the processes: a task sleeps and goes on
+    freeze: bool = False  # True: a task past its time sleeps with the sandbox and goes on when it wakes
     WAIT_MARGIN: t.ClassVar[float] = 15  # seconds a waited command's call outlives its wait
     WAITED_OUTPUT_CHARS: t.ClassVar[int] = 10_000_000  # output kept of a waited command
 
@@ -187,7 +187,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         answer = await self._run(
             "task_start", folder=str(self.layout.tasks / session_id),
             command=command, cwd=cwd, home=self.session_paths(session_id)["workspace"],
-            seconds=0 if self.snapshot else setting.harness_task_seconds,
+            seconds=0 if self.freeze else setting.harness_task_seconds,
             max=setting.harness_task_max, limit=setting.harness_task_output_chars,
         )
         self._started_tasks = True
@@ -232,7 +232,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
                 folder=str(self.layout.tasks / session_id), command=command, cwd=cwd,
                 home=self.session_paths(session_id)["workspace"],
                 # The cap of a task never comes before the wait is over.
-                seconds=0 if self.snapshot else max(setting.harness_task_seconds, wait + self.WAIT_MARGIN),
+                seconds=0 if self.freeze else max(setting.harness_task_seconds, wait + self.WAIT_MARGIN),
                 max=setting.harness_task_max, limit=self.WAITED_OUTPUT_CHARS,
                 wait=wait, token=token, chars=chars, log=log, after=after,
             )
