@@ -143,7 +143,7 @@ class TracingMiddleware(CoreMiddleware):
                     finish = event.finish_reason
                 elif isinstance(event, ReasoningIterationEvent):
                     self._steps[ctx.run_id] = event.iteration
-                elif isinstance(event, CompactionEvent):
+                elif isinstance(event, CompactionEvent) and event.changed:
                     self._compacted(ctx, event)
                 elif (marked := self._mark(event)) is not None:
                     # Something that happened at one moment: a span with no length, shown as an event.
