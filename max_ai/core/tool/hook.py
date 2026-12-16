@@ -8,8 +8,9 @@ import re
 import typing as t
 
 from ...errors.sandbox import SandboxError
-from ...types.tool_call import ToolCallRecord, ToolResult
+from ...types.tool_call import ToolCallRecord, ToolFile, ToolResult
 from ...types.tools import ToolApprovalMode
+from ..inputs.image import ImagePart
 
 if t.TYPE_CHECKING:
     from ...base.tools import CoreTool, ToolContext
@@ -28,6 +29,7 @@ NOT_SAVED = (
 MAX_FILE_BYTES = 20 * 1024 * 1024
 FILES = "The tool returned {count} file(s):"
 NOT_KEPT = "could not be kept, so it cannot be shown"
+NOT_SAVED_IMAGE = "not saved in a file"  # the model still gets the image itself
 
 
 class ToolHook:
@@ -36,6 +38,7 @@ class ToolHook:
     is shortened."""
 
     max_result_chars: int = 8_000  # a longer result is saved to a file and shown cut
+    max_images: int = 5  # of one result, shown to the model; the rest are only saved
     line_chars: int = 200  # longest line in the saved copy
     read_lines: int = 250  # the limit the note tells the model to read with
 
@@ -72,23 +75,41 @@ class ToolHook:
         self, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult
     ) -> ToolResult:
         """Each file the tool returned goes to the sandbox, and the model gets
-        where it is. Without a sandbox it gets what the file was."""
+        where it is. Without a sandbox it gets what the file was. An image
+        also goes to the model as an image."""
         if not result.files:
             return result
-        lines = []
+        lines: list[str] = []
+        images: list[ImagePart] = []
         for number, file in enumerate(result.files, 1):
             what = f"{file.mime_type}, {len(file.data) / 1024:,.0f} KB"
             path = None
             if len(file.data) <= MAX_FILE_BYTES:
                 extension = mimetypes.guess_extension(file.mime_type) or ".bin"
                 path = await _save(file.data, f"{_safe(record.id)}-{number}{extension}", tool_ctx)
-            lines.append(f"- {what}: {path or NOT_KEPT}")
+            # The model sees it too; of a failed call it gets only the text.
+            image = None
+            if result.success and len(images) < self.max_images:
+                image = await self.image(file)
+            if image is not None:
+                images.append(image)
+            lines.append(f"- {what}: {path or (NOT_SAVED_IMAGE if image else NOT_KEPT)}")
         note = "\n".join([FILES.format(count=len(lines)), *lines])
         text = _as_text(result)
         shown = f"{text}\n\n{note}" if text else note
         return result.model_copy(
-            update={"result" if result.success else "error": shown, "files": []}
+            update={"result" if result.success else "error": shown, "files": [], "images": images}
         )
+
+    @staticmethod
+    async def image(file: ToolFile) -> ImagePart | None:
+        """``file`` as an image that fits; None when it is not one or is damaged."""
+        if not file.mime_type.startswith("image/"):
+            return None
+        try:
+            return await ImagePart(data=file.data).fit()
+        except ValueError:
+            return None
 
     async def shorten(
         self, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult

@@ -21,7 +21,7 @@ class ModelConfig(BaseModel):
     output_cost_per_mtok: float | None = Field(default=None, ge=0)
 
     # Capabilities
-    supports_vision: bool = Field(default=False)
+    supports_vision: bool = Field(default=True)  # False: a message with an image is refused
     supports_audio: bool = Field(default=False)
     supports_function_calling: bool = Field(default=True)
     supports_thinking: bool = Field(default=False)

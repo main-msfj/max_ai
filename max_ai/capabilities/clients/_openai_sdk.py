@@ -18,7 +18,8 @@ from openai import (
 
 from ...base.clients import CoreLLMClient
 from ...base.component import ConfigT
-from ...core.messages import ImagePart, Message, SystemMessage
+from ...core.inputs.image import ImagePart
+from ...core.messages import Message, SystemMessage
 from ...core.model.llm import ModelConfig
 from ...core.retry import RetryPolicy
 from ...errors.client import ClientError
@@ -103,8 +104,5 @@ class OpenAISDKClient(CoreLLMClient[ConfigT]):
     # -------- HELPERS --------------------------------------------------------------
     @staticmethod
     def image_url(part: ImagePart) -> str:
-        """The image's address, or the image itself as a data URL."""
-        if part.url is not None:
-            return part.url
-        assert part.data is not None
+        """The image as a data URL."""
         return f"data:{part.mime_type};base64,{base64.b64encode(part.data).decode()}"

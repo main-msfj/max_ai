@@ -4,7 +4,7 @@ What is still missing in `max_ai`, in the order it is meant to be done.
 `[ ]` not started, `[>]` in progress, `[x]` done. The README's roadmap is the
 short version of this file.
 
-Last updated: 2026-12-13.
+Last updated: 2026-12-16.
 
 ## 1. Gaps to close first
 
@@ -89,15 +89,16 @@ Planned, not started. Each one is designed before it is built.
 
 ### The order of what is next (decided 2026-12-13)
 
-1. **Three small ones, in one branch** (built 2026-12-16 on
-   `feat/model-told-why`):
+1. [x] **Three small ones** (merged 2026-12-16, PR 82):
    - Tell the model why a call was denied: the user said no, a rule denied
      it, or the command is dangerous.
    - Tell the model its output limit, with the rule to follow: long work
      goes in several smaller calls.
    - Take `reasoning=` out of `Agent`.
-2. **Text and images in a message.** The user sends an image, and a tool
-   (MCP too) returns one.
+2. [>] **Text and images in a message** (built 2026-12-16 on
+   `feat/text-and-images`). The user sends an image, and a tool (MCP too)
+   returns one. Left: the image of an MCP task that ends in the background
+   is not shown, only its text.
 3. **The A2A server**: this agent reached by others.
 4. **`CancellationToken`**: kept and connected, one per turn.
 5. **Secrets through `Deps`.** A big change: decide first whether they are
@@ -169,10 +170,6 @@ Planned, not started. Each one is designed before it is built.
   user's facts (PR 79). Left: write, change and delete them by hand, through
   `AgentServer`. Open: routes over HTTP or only methods.
 - [ ] **Memory in MongoDB**, next to `LocalMemory`.
-- [ ] **Images from the user.** A path, not bytes; where the host keeps them
-  is open.
-- [ ] **Tell the model why a call was denied.** Today it only reads "The
-  tool call was denied."
 - [ ] **Secrets of the skills.** Today a skill's secret is in the
   environment of every bash command and nothing cleans what a command
   prints. In order: the judge reads the whole command and can refuse it,
@@ -184,13 +181,11 @@ Planned, not started. Each one is designed before it is built.
   commands) for other hosts.
 - [ ] **Evaluations**, after multi-agent.
 - [ ] **Memory "dream".** Tidy and merge the memory files between sessions.
-- [ ] **Images from tools.** The image stays in the history; after a
-  compaction it becomes "image omitted" and its path.
 - [>] **`ask_user`:** questions with several answers are built. Left: an
   unanswered question should not block the turn.
-- [ ] Small: the repeat rule does not see
-  two calls that alternate; `default.yml` still names `memory` in three
-  rules; `SkillsCore.blocks()` is used only by tests.
+- [ ] Small: the repeat rule does not see two calls that alternate;
+  `default.yml` still names `memory` in three rules; `SkillsCore.blocks()`
+  is used only by tests.
 
 ### Left from the reviews of PR 78, 79 and 80 (2026-12-13)
 
@@ -243,11 +238,11 @@ Looked at and left as they are:
 - [x] The token count moves while the model writes a long tool call (PR 80).
 - [ ] A long `/memory` cannot be scrolled with the keyboard (`InfoPanel`
   takes no focus). It was so before PR 79.
-- [ ] **Every agent runs with the same model limits:** window 128,000 and
+- [x] **Every agent runs with the same model limits:** window 128,000 and
   output 12,800, whatever the model's real ones are. `Harness.model_rules`
   replaces what a `ModelConfig` gives. A long `write_file` was cut at 12,800
-  tokens in a run of 2026-12-13. To decide: keep it, or let the model's own
-  limits through.
+  tokens in a run of 2026-12-13. Decided on 2026-12-16: it stays, a tenth of
+  the window.
 - [ ] **The sandbox leaves no span.** `/activity` cannot say how many times a
   turn went to the sandbox, when it was opened or why.
 - [ ] **The runner example has no memory** (`memory=`), so nothing is kept at

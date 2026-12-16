@@ -12,9 +12,9 @@ from pydantic import BaseModel
 
 from ...base.component import ConfigT
 from ...core.ids import short_id
+from ...core.inputs.image import ImagePart
 from ...core.messages import (
     AssistantMessage,
-    ImagePart,
     Message,
     SystemMessage,
     TextPart,
@@ -46,9 +46,9 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
         if isinstance(message, SystemMessage):
             return {"role": "system", "content": message.text()}
         if isinstance(message, UserMessage):
-            return {"role": "user", "content": self.user_content(message)}
+            return {"role": "user", "content": self.content(message)}
         if isinstance(message, ToolMessage):
-            return {"role": "tool", "tool_call_id": message.tool_call_id, "content": message.text()}
+            return {"role": "tool", "tool_call_id": message.tool_call_id, "content": self.tool_content(message)}
         if isinstance(message, AssistantMessage):
             said: dict[str, t.Any] = {"role": "assistant", "content": message.text()}
             if message.tool_calls:
@@ -64,7 +64,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             return said
         raise ClientError.unsupported_feature(f"message type {type(message).__name__}", self.model)
 
-    def user_content(self, message: UserMessage) -> str | list[dict[str, t.Any]]:
+    def content(self, message: UserMessage | ToolMessage) -> str | list[dict[str, t.Any]]:
         """Plain text as it is; text and images as a list of parts."""
         if isinstance(message.content, str):
             return message.content
@@ -78,6 +78,11 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
                 kind = "vision" if isinstance(part, ImagePart) else type(part).__name__
                 raise ClientError.unsupported_feature(kind, self.model)
         return parts
+
+    def tool_content(self, message: ToolMessage) -> str | list[dict[str, t.Any]]:
+        """What a tool returned. A model that does not read images gets its
+        text, which says where each one was saved."""
+        return self.content(message) if self.config.supports_vision else message.text()
 
     # -------- TOOLS, USAGE, ERRORS -----------------------------------------------------
     def build_tool_schema(self, tools: list[CoreToolDefinition]) -> list[dict[str, t.Any]]:
