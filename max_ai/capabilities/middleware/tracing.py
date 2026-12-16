@@ -114,8 +114,10 @@ class TracingMiddleware(CoreMiddleware):
 
     # -------- TURN ---------------------------------------------------------------------
     async def turn(self, ctx: RunContext, call_next: NextTurn) -> AsyncGenerator[CoreEvent]:
+        from ...core.messages import UserMessage
+
         # 1. The turn's span: what the user said is waiting in the inbox.
-        task = "\n".join(ctx.inbox) or None
+        task = "\n".join(UserMessage(source=ctx.user_id, content=said).shown() for said in ctx.inbox) or None
         span = self._tracer.start_span(
             f"invoke_agent {self.agent}",
             kind=SpanKind.INTERNAL,
@@ -331,7 +333,7 @@ class TracingMiddleware(CoreMiddleware):
         return None
 
     def _model_span(self, ctx: RunContext, call: ModelCall) -> Span:
-        messages = [{"role": m.role, "content": m.text()} for m in call.messages]
+        messages = [{"role": m.role, "content": m.shown()} for m in call.messages]
         return self._child(ctx, f"chat {call.model}", {
             "gen_ai.operation.name": "chat",
             "gen_ai.request.model": call.model,

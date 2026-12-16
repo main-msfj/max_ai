@@ -89,7 +89,7 @@ class SummaryCompaction(CoreCompaction[SummaryCompactionConfig]):
         """``messages`` as text: who said what, each one cut, the newest kept."""
         lines: list[str] = []
         for message in messages:
-            text = message.text()
+            text = message.shown()
             if isinstance(message, AssistantMessage) and message.tool_calls:
                 calls = ", ".join(f"{c.tool_name}({c.parameters})" for c in message.tool_calls)
                 text = f"{text}\n[called: {calls}]".strip()

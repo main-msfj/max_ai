@@ -125,7 +125,7 @@ async def test_an_image_needs_a_model_that_sees():
     assert parts[0] == {"type": "text", "text": "what is it?"}
     assert parts[1]["image_url"]["url"] == "data:image/png;base64,cG5n"
     with pytest.raises(ClientError):
-        await client(answer()).run(picture)
+        await client(answer(), config=ModelConfig(supports_vision=False)).run(picture)
 
 
 async def test_a_stream_gives_the_text_then_whole_tool_calls_then_the_usage():

@@ -33,6 +33,7 @@ from pydantic import (
 )
 
 from .ids import short_id
+from .inputs.image import ImagePart
 
 # Source of messages the harness itself writes (gate rejections, limits),
 # as opposed to the user or the model.
@@ -49,23 +50,6 @@ HARNESS_TAG = "[harness]"
 class TextPart(BaseModel):
     type: Literal["text"] = "text"
     text: str
-
-
-class ImagePart(BaseModel):
-    """An image. Provide EITHER a url OR raw bytes in `data`."""
-
-    type: Literal["image"] = "image"
-    url: str | None = None
-    data: bytes | None = None
-    mime_type: str = Field(
-        default="image/png", description="e.g. image/png, image/jpeg"
-    )
-
-    @model_validator(mode="after")
-    def _one_source(self):
-        if (self.url is None) == (self.data is None):
-            raise ValueError("ImagePart requires exactly one of: url or data")
-        return self
 
 
 class AudioPart(BaseModel):
@@ -162,6 +146,13 @@ class CoreMessage(BaseModel):
         if isinstance(self.content, str):
             return self.content
         return "".join(p.text for p in self.content if isinstance(p, TextPart))
+
+    def shown(self) -> str:
+        """The content as text, with a mark where each part that is not text
+        was: for who reads the conversation and cannot see it."""
+        if isinstance(self.content, str):
+            return self.content
+        return "\n".join(p.text if isinstance(p, TextPart) else f"[{p.type}]" for p in self.content)
 
     def parts(self) -> list[ContentPart]:
         """Always return a list of parts (wrapping a string in a TextPart)."""

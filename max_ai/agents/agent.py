@@ -39,6 +39,7 @@ from ..core.event_type import CoreEvent, FatalErrorEvent, ModelStreamChunkEvent
 from ..core.harness.hook import HarnessLoopHook, HarnessToolHook
 from ..core.harness.permission import AgentPolicy, Permissions
 from ..core.harness.rules import Harness
+from ..core.inputs.message import InputMessage, UserInput
 from ..core.middleware.chain import MiddlewareChain
 from ..core.model.agent import AgentSpec
 from ..core.model.json_schema import model_from_schema, schema_of
@@ -220,7 +221,7 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def run(
         self,
-        task: str | None = None,
+        task: UserInput | None = None,
         ctx: RunContext | None = None,
     ) -> LoopState:
         """Run one turn to its end. The answer is ``state.message``, why it
@@ -232,7 +233,7 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def run_stream(
         self,
-        task: str | None = None,
+        task: UserInput | None = None,
         ctx: RunContext | None = None,
         *,
         state: LoopState | None = None,
@@ -245,17 +246,24 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def run_stream_events(
         self,
-        task: str | None = None,
+        task: UserInput | None = None,
         ctx: RunContext | None = None,
         *,
         state: LoopState | None = None,
         stream: bool = False,
     ) -> AsyncGenerator[CoreEvent]:
         """Run one turn and give out what happens. ``task`` is what the user
-        says now; None goes on with ``ctx`` (an approval was answered).
-        ``state`` is filled with how the turn ended;"""
+        says now: text, an image, or a list of them; None goes on with ``ctx``
+        (an approval was answered). ``state`` is filled with how the turn ended."""
         async for event in self._events(task, ctx, state or LoopState(), stream):
             yield event
+
+    async def say(self, ctx: RunContext, message: UserInput) -> None:
+        """Leave what the user says in ``ctx.inbox``, each image made to fit: the
+        turn that runs reads it before its next model call. What cannot be
+        sent is a ValueError and is not kept."""
+        vision = self.client.config.supports_vision
+        ctx.inbox.append(await InputMessage.content(message, vision=vision))
 
     async def background(self, ctx: RunContext) -> list[BackgroundTask]:
         """How each background task ``ctx`` expects is now: bash's, the MCP
@@ -321,7 +329,7 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _events(
         self,
-        task: str | None,
+        task: UserInput | None,
         ctx: RunContext | None,
         state: LoopState,
         stream: bool,
@@ -384,7 +392,7 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _turn(
         self,
-        task: str | None,
+        task: UserInput | None,
         ctx: RunContext | None,
         state: LoopState,
         stream: bool,
@@ -400,8 +408,10 @@ class Agent(ComponentBase[AgentSpec]):
                 return
             # 2. What the user says enters as steering: the loop puts it in the
             #    conversation and closes a question left without answer.
+            said = None
             if task is not None:
-                ctx.inbox.append(task)
+                await self.say(ctx, task)
+                said = ctx.inbox[-1]
             # 3. The turn, with the middlewares around all of it.
             try:
                 async for event in self._chain.turn(ctx, lambda: self._steps(ctx, state, stream)):
@@ -415,7 +425,7 @@ class Agent(ComponentBase[AgentSpec]):
                 )
             except Exception:
                 # It failed before the loop took what the user said: a new try sends it again.
-                if task is not None and ctx.inbox and ctx.inbox[-1] == task:
+                if said is not None and ctx.inbox and ctx.inbox[-1] == said:
                     ctx.inbox.pop()
                 raise
             finally:

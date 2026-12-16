@@ -20,9 +20,9 @@ from pydantic import BaseModel
 
 from ...base.clients import CoreLLMClient
 from ...base.component import ConfigT
+from ...core.inputs.image import ImagePart
 from ...core.messages import (
     AssistantMessage,
-    ImagePart,
     Message,
     SystemMessage,
     TextPart,
@@ -132,7 +132,7 @@ class MessagesClient(CoreLLMClient[ConfigT]):
         if isinstance(message, SystemMessage):
             return {"role": "system", "content": message.text()}
         if isinstance(message, UserMessage):
-            return {"role": "user", "content": self.user_content(message)}
+            return {"role": "user", "content": self.content(message)}
         if isinstance(message, AssistantMessage):
             return self.assistant(message)
         raise ClientError.unsupported_feature(f"message type {type(message).__name__}", self.model)
@@ -153,7 +153,7 @@ class MessagesClient(CoreLLMClient[ConfigT]):
         ]
         return {"role": "assistant", "content": blocks} if blocks else None
 
-    def user_content(self, message: UserMessage) -> str | list[dict[str, t.Any]]:
+    def content(self, message: UserMessage | ToolMessage) -> str | list[dict[str, t.Any]]:
         """Plain text as it is; text and images as a list of blocks."""
         if isinstance(message.content, str):
             return message.content
@@ -168,11 +168,16 @@ class MessagesClient(CoreLLMClient[ConfigT]):
                 raise ClientError.unsupported_feature(kind, self.model)
         return parts
 
-    @staticmethod
-    def tool_result(message: ToolMessage) -> dict[str, t.Any]:
+    def tool_content(self, message: ToolMessage) -> str | list[dict[str, t.Any]]:
+        """What a tool returned. A model that does not read images gets its
+        text, which says where each one was saved."""
+        return self.content(message) if self.config.supports_vision else message.text()
+
+    def tool_result(self, message: ToolMessage) -> dict[str, t.Any]:
         """A tool's answer as a block; a failed one says so."""
         result: dict[str, t.Any] = {
-            "type": "tool_result", "tool_use_id": message.tool_call_id, "content": message.text(),
+            "type": "tool_result", "tool_use_id": message.tool_call_id,
+            "content": self.tool_content(message),
         }
         if not message.success:
             result["is_error"] = True
@@ -180,10 +185,7 @@ class MessagesClient(CoreLLMClient[ConfigT]):
 
     @staticmethod
     def image_source(part: ImagePart) -> dict[str, t.Any]:
-        """The image's address, or the image itself in base64."""
-        if part.url is not None:
-            return {"type": "url", "url": part.url}
-        assert part.data is not None
+        """The image in base64."""
         data = base64.b64encode(part.data).decode()
         return {"type": "base64", "media_type": part.mime_type, "data": data}
 

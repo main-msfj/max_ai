@@ -256,6 +256,28 @@ Methods:
 - `await agent.close()` refuses new runs, waits for running ones, then closes MCP
   connections, the users' sandboxes and the client. `Agent` has no `async with`.
 
+What the user says may be text, an image, or a list of them in the order the
+model reads them. An image is its bytes: downloading one from a link is the
+host's work.
+
+```python
+from pathlib import Path
+
+from max_ai.core.inputs.image import ImagePart
+
+photo = ImagePart(data=Path("receipt.jpg").read_bytes())
+await agent.run(["How much did I pay?", photo], ctx)
+await agent.say(ctx, photo)   # while a turn runs: read before its next model call
+```
+
+JPEG, PNG, WebP and GIF (its first picture). Each image is turned upright and
+made smaller, to 1,200 pixels on its longest side, and counts 1,500 tokens. It
+stays in the conversation until a compaction takes its message out. The images
+a tool or an MCP server returns go the same way, next to its text: at most
+five of one result, the rest only saved in the sandbox. A damaged image, or any
+image when the model has `ModelConfig(supports_vision=False)`, is a
+`ValueError` before anything is kept; from a tool it stays as text.
+
 Pausing for the user:
 
 ```python

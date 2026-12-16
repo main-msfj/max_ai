@@ -21,7 +21,7 @@ from ..event_type import (
     ToolCallResponseEvent,
     UserInputRequestEvent,
 )
-from ..messages import ToolCall, ToolMessage
+from ..messages import TextPart, ToolCall, ToolMessage
 from .hook import ToolHook
 from .registry import ToolRegistry
 
@@ -163,17 +163,18 @@ class ToolDispatcher:
     @staticmethod
     def tool_message(record: ToolCallRecord, result: ToolResult) -> ToolMessage:
         """The message that answers ``record``'s call in the conversation."""
+        text = (
+            json.dumps(result.result, ensure_ascii=False, default=str)
+            if result.success
+            else result.error or "Tool failed"
+        )
         return ToolMessage(
             source=record.tool_name,
             tool_call_id=record.id,
             tool_name=record.called_as or record.tool_name,
             success=result.success,
             error=result.error or None,
-            content=(
-                json.dumps(result.result, ensure_ascii=False, default=str)
-                if result.success
-                else result.error or "Tool failed"
-            ),
+            content=[TextPart(text=text), *result.images] if result.images else text,
         )
 
     @classmethod
