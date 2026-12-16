@@ -89,7 +89,8 @@ Planned, not started. Each one is designed before it is built.
 
 ### The order of what is next (decided 2026-12-13)
 
-1. **Three small ones, in one branch:**
+1. **Three small ones, in one branch** (built 2026-12-16 on
+   `feat/model-told-why`):
    - Tell the model why a call was denied: the user said no, a rule denied
      it, or the command is dangerous.
    - Tell the model its output limit, with the rule to follow: long work
@@ -136,9 +137,11 @@ Planned, not started. Each one is designed before it is built.
     (`E2BSandbox(freeze=True)`) lets a task sleep with the machine instead
     of being stopped. The rule, what E2B showed and what is open are in
     `task_time.md`.
-  - [ ] **The watcher looks every 30 s, from the first look** (asked
-    2026-12-13). Today it looks after 5, 10 and 20 s and then every 30. What
-    is lost: a task that ends in 3 s is told at 30 s, not at 5.
+  - [ ] **Later: ten minutes, and the watcher turns the sandbox off**
+    (decided 2026-12-13, not built). The limit goes up to 10 minutes and the
+    watcher looks all that time, every 10 s, always the same wait. When a look finds the task
+    ended, the sandbox is turned off then, without waiting for the idle
+    time. A task that has not ended at 10 minutes is failed.
 - [>] **A2A.** Talk to agents of other frameworks over the Agent2Agent
   protocol. The client is built (a remote agent is one tool). What is left:
   - [ ] The server: this agent reached by others over A2A.
@@ -185,7 +188,7 @@ Planned, not started. Each one is designed before it is built.
   compaction it becomes "image omitted" and its path.
 - [>] **`ask_user`:** questions with several answers are built. Left: an
   unanswered question should not block the turn.
-- [ ] Small: remove `reasoning=` from `Agent`; the repeat rule does not see
+- [ ] Small: the repeat rule does not see
   two calls that alternate; `default.yml` still names `memory` in three
   rules; `SkillsCore.blocks()` is used only by tests.
 
@@ -240,9 +243,11 @@ Looked at and left as they are:
 - [x] The token count moves while the model writes a long tool call (PR 80).
 - [ ] A long `/memory` cannot be scrolled with the keyboard (`InfoPanel`
   takes no focus). It was so before PR 79.
-- [ ] **The runner example has no `ModelConfig`:** it runs with the default
-  window (128,000) and output (12,800), whatever the model's real limits
-  are. A long `write_file` was cut at 12,800 tokens in a run of 2026-12-13.
+- [ ] **Every agent runs with the same model limits:** window 128,000 and
+  output 12,800, whatever the model's real ones are. `Harness.model_rules`
+  replaces what a `ModelConfig` gives. A long `write_file` was cut at 12,800
+  tokens in a run of 2026-12-13. To decide: keep it, or let the model's own
+  limits through.
 - [ ] **The sandbox leaves no span.** `/activity` cannot say how many times a
   turn went to the sandbox, when it was opened or why.
 - [ ] **The runner example has no memory** (`memory=`), so nothing is kept at

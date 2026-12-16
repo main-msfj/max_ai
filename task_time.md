@@ -61,6 +61,22 @@ an open network connection, and a pause of hours.
 - With `freeze=False` a long task on E2B is stopped at 240 s, though the
   machine could have kept it asleep.
 
+## Later
+
+**Later, decided 2026-12-13, not built:** the limit goes up to 10 minutes
+and the watcher looks all that time, every 10 s, always the same wait. When a look finds the task ended, the
+sandbox is turned off then, without waiting for the idle time. A task that
+has not ended at 10 minutes is failed.
+
+Talked about for that same work, nothing decided:
+
+- A look in the last 90 s raises the machine's time back to the idle time
+  (read in the code, not measured). Ways out: no look in the last 100 s (a
+  task ending there is not seen), or the last look turns the sandbox off.
+- Marvin's idea: when the turn the watcher starts ends with no task left
+  and nobody else uses the sandbox, pause it at once, without the idle
+  time. To measure first: how long E2B takes to pause and to wake.
+
 ## Decided not to do
 
 - Freezing on Docker (`docker pause`, or `docker checkpoint` with the

@@ -60,7 +60,7 @@ class Permissions:
     WHY_DANGEROUS: t.ClassVar[str] = "{command} deletes or takes control: always asked"
     WHY_PIPED: t.ClassVar[str] = "{command} runs code given on its input: always asked"
     WHY_ASK: t.ClassVar[str] = "one of your rules asks for it"
-    WHY_DENY: t.ClassVar[str] = "one of your rules denies it"
+    WHY_DENY: t.ClassVar[str] = "a rule of the user denies it"
     SHELLS: t.ClassVar[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash"})
     PREFIX: t.ClassVar[str] = ":*"  # how a rule that allows a prefix ends
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern

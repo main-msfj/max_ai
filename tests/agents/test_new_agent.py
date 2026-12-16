@@ -21,9 +21,9 @@ def agent(**pieces):
     return Agent("helper", "Answers questions.", "Be brief.", pieces.pop("client", client()), **pieces)
 
 
-def test_an_agent_takes_its_pieces_and_the_loop_has_a_default(tmp_path):
+def test_an_agent_takes_its_pieces_and_the_loop_is_the_harness_one(tmp_path):
     made = agent(memory=LocalMemory(tmp_path / "memory"), sandbox=LocalSandbox(str(tmp_path)))
-    assert isinstance(made.reasoning, ReactLoop)
+    assert isinstance(made._loop, ReactLoop)
     assert made.toolset == [] and isinstance(made.memory, LocalMemory)
     assert agent().sandbox is None
 
@@ -32,7 +32,6 @@ def test_an_agent_takes_its_pieces_and_the_loop_has_a_default(tmp_path):
     ("piece", "value", "said"),
     [
         ("client", "gpt", "client must be a CoreLLMClient; got str"),
-        ("reasoning", object(), "reasoning must be a CoreLoop"),
         ("toolset", [len], "toolset must be a CoreTool"),
         ("mcp", [{"url": "x"}], "mcp must be a MCPServerConfig; got dict"),
         ("memory", True, "memory must be a CoreMemory; got bool"),
@@ -57,14 +56,14 @@ def test_an_agent_without_a_name_is_refused():
 def test_an_agent_is_stored_and_built_again(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-env")  # only the variable's name is stored
     made = agent(
-        reasoning=ReactLoop(max_iterations=7), memory=LocalMemory(tmp_path / "memory"),
+        memory=LocalMemory(tmp_path / "memory"),
         sandbox=LocalSandbox(str(tmp_path)), output_format=Answer,
     )
     stored = made.serialize().model_dump_json()
     assert "sk-test" not in stored  # the key never leaves the object
     again = Agent.deserialize(stored)
     assert isinstance(again, Agent) and (again.name, again.instructions) == ("helper", "Be brief.")
-    assert again.client.model == "openai/gpt-test" and again.reasoning.max_iterations == 7
+    assert again.client.model == "openai/gpt-test"
     assert isinstance(again.memory, LocalMemory) and "city" in again.output_format.model_json_schema()["properties"]
 
 
@@ -161,3 +160,12 @@ async def test_run_stream_gives_only_the_text_as_it_is_written():
     made = agent()
     made.client.stream = model
     assert [text async for text in made.run_stream("hi")] == ["Hel", "lo"]
+
+
+async def test_the_prompt_says_how_much_one_answer_may_have():
+    from max_ai.types.run_context import RunContext
+
+    made = agent()
+    prompt = await made._prompt(RunContext(user_id="u", session_id="s"), await made._registry())
+    assert "at most 12800\ntokens" in prompt and "about 512 lines" in prompt
+    await made.close()

@@ -18,7 +18,7 @@ from ..base.clients import CoreLLMClient
 from ..base.component import ComponentBase
 from ..base.knowledge import CoreKnowledgeRegistry
 from ..base.layer import CoreLayer
-from ..base.loop import CoreLoop, LoopState, Stop
+from ..base.loop import LoopState, Stop
 from ..base.memory import CoreMemory
 from ..base.middleware import CoreMiddleware
 from ..base.sandbox import SandboxCore, TaskStatus
@@ -47,7 +47,6 @@ from ..errors.middleware import StopRun
 from ..types.run_context import RunContext
 
 AnyClient = CoreLLMClient[t.Any]
-AnyLoop = CoreLoop[t.Any]
 ServerConfig = StdioMCPServerConfig | HTTPServerConfig
 
 
@@ -76,7 +75,6 @@ class Agent(ComponentBase[AgentSpec]):
     # What each piece must be; True when the agent may go without it.
     PIECES: t.ClassVar[tuple[tuple[str, type, bool], ...]] = (
         ("client", CoreLLMClient, False),
-        ("reasoning", CoreLoop, False),
         ("memory", CoreMemory, True),
         ("skills", SkillsCore, True),
         ("sandbox", SandboxCore, True),
@@ -104,14 +102,13 @@ class Agent(ComponentBase[AgentSpec]):
         memory: CoreMemory | None = None,
         knowledge: Sequence[CoreKnowledgeRegistry] | None = None,
         skills: SkillsCore | None = None,
-        reasoning: AnyLoop | None = None,
         middlewares: Sequence[CoreMiddleware] | None = None,
         output_format: type[BaseModel] | None = None,
         prompt_layers: Sequence[CoreLayer] | None = None,
         sandbox: SandboxCore | None = None,
         policy: AgentPolicy | None = None,
     ) -> None:
-        # 1. Keep what was given; the loop is the only piece with a default.
+        # 1. Keep what was given.
         self.name = name
         self.description = description
         self.instructions = instructions
@@ -122,8 +119,6 @@ class Agent(ComponentBase[AgentSpec]):
         self.memory = memory
         self.knowledge = list(knowledge or ())
         self.skills = skills
-        # The loop the harness gives when none is passed.
-        self.reasoning: AnyLoop = reasoning if reasoning is not None else Harness.loop_rules()
         self.middlewares = list(middlewares or ())
         self.output_format = output_format
         self.prompt_layers = list(prompt_layers or ())
@@ -186,7 +181,8 @@ class Agent(ComponentBase[AgentSpec]):
 
     def _build(self) -> None:
         """What the agent is made of once its pieces are known to be right."""
-        # 1. What the harness adds: tracing first, and its own tools.
+        # 1. What the harness adds: the loop, tracing first, and its own tools.
+        self._loop = Harness.loop_rules()
         self.middlewares = Harness.middleware_rules(self.middlewares, self.name)
         self._chain = MiddlewareChain(self.middlewares)
         self.tools = Harness.tool_combination(
@@ -414,7 +410,7 @@ class Agent(ComponentBase[AgentSpec]):
                 # A middleware ended it: nothing is kept for the next turn.
                 ctx.inbox.clear()
                 ToolDispatcher.close_interrupted(ctx, f"Interrupted by the system: {error.label}.")
-                yield self.reasoning.end(
+                yield self._loop.end(
                     ctx, state, Stop(reason=error.finish_reason, answer=error.message)
                 )
             except Exception:
@@ -446,7 +442,7 @@ class Agent(ComponentBase[AgentSpec]):
             #    needs the sandbox opens it. The dispatcher is the turn's from now.
             registry = await self._registry()
             # The model that writes the summaries also keeps the memory at compaction.
-            keeper = getattr(self.reasoning.compaction, "client", None)
+            keeper = getattr(self._loop.compaction, "client", None)
             loop_hook = HarnessLoopHook(
                 memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper
             )
@@ -457,10 +453,10 @@ class Agent(ComponentBase[AgentSpec]):
                 await loop_hook.refresh_memory(ctx)
             prompt = await self._prompt(ctx, registry)
             # 4. The harness's limits, and the window known before the model.
-            counter = self.reasoning.compaction.counter
+            counter = self._loop.compaction.counter
             Harness.tools_total_rules(registry.tokens(counter))
             Harness.prompt_rules(counter.count_text(prompt), self.client.config.max_context_window)
-            self.reasoning.measure(ctx, prompt, self.client, dispatcher)
+            self._loop.measure(ctx, prompt, self.client, dispatcher)
         except Exception as error:
             state.finish_reason = "error"
             yield FatalErrorEvent(
@@ -468,7 +464,7 @@ class Agent(ComponentBase[AgentSpec]):
             )
             raise
         # 5. The loop; while it goes, its dispatcher can be told from outside.
-        events = self.reasoning.run(
+        events = self._loop.run(
             ctx, prompt, self.client, dispatcher, stream=stream, hook=loop_hook,
             state=state, output_format=self.output_format,
             retry=Harness.retry_rules(self.client.retry),
@@ -667,6 +663,7 @@ class Agent(ComponentBase[AgentSpec]):
             "name": self.name, "description": self.description,
             "instructions": self.instructions,
             "current_date": datetime.now(UTC).date().isoformat(),
+            "max_output_tokens": self.client.config.max_output_tokens,
         }
         return await NativePrompt.build(
             registry, variables,
@@ -688,7 +685,6 @@ class Agent(ComponentBase[AgentSpec]):
             description=self.description,
             instructions=self.instructions,
             client=dump(self.client, "client"),
-            reasoning=dump(self.reasoning, "reasoning"),
             toolset=[dump(tool, "tool") for tool in self.toolset],
             mcp=json.loads(serialize_mcp_servers(self.mcp)),
             a2a=list(self.a2a),
@@ -711,7 +707,6 @@ class Agent(ComponentBase[AgentSpec]):
             description=config.description,
             instructions=config.instructions,
             client=load(config.client),
-            reasoning=load(config.reasoning),
             toolset=[load(tool) for tool in config.toolset],
             mcp=list(config.mcp),
             a2a=list(config.a2a),

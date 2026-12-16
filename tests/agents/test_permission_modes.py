@@ -10,6 +10,8 @@ from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.filesystem import ReadFileTool
 from max_ai.core.harness.hook import HarnessLoopHook, HarnessToolHook
 from max_ai.core.harness.permission import AgentPolicy, Judge, PermissionPolicy, UserPermissions
+from max_ai.core.tool.dispatcher import ToolDispatcher
+from max_ai.core.tool.registry import ToolRegistry
 from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
@@ -162,3 +164,16 @@ async def test_a_change_of_mode_reaches_the_turn_that_is_running():
     # The host lowers it while the turn runs: the hook reads it at its next call.
     agent.policy.permission.mode = ASK
     assert isinstance(dispatcher.hook, HarnessToolHook) and dispatcher.hook.mode is ASK
+
+
+async def test_the_model_is_told_why_the_rules_denied_a_call():
+    policy = AgentPolicy(permission=UserPermissions(deny=["bash(wget*)"]))
+    for command, why in (("sudo ls", "sudo takes over"), ("wget http://x", "a rule of the user denies it")):
+        record = ToolCallRecord(tool_name="bash", parameters={"command": command, "description": "d"})
+        dispatcher = ToolDispatcher(ToolRegistry([BashTool()]), hook=HarnessToolHook(policy=policy), open_sandbox=never)
+        result = await dispatcher.dispatch(record, RunContext(user_id="u", session_id="s"))
+        assert f"Reason: {why}" in (result.error or "") and "nothing ran" in (result.error or "")
+
+
+async def never():
+    raise AssertionError("a denied call opens no sandbox")

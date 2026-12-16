@@ -37,6 +37,10 @@ Emit = Callable[[Any], None]
 
 # What the model reads. General on purpose: who denied and why is the hook's to say.
 DENIED = "The tool call was denied."
+USER_SAID_NO = (
+    "The user said no to this call, so nothing ran. Do not repeat it. Go on "
+    "without it, or ask the user what they want instead."
+)
 INTERRUPTED = (
     "The tool call was interrupted and may not have finished. Check before calling it again."
 )
@@ -271,8 +275,8 @@ class ToolDispatcher:
             )
         )
         if record.is_rejected:
-            reason = record.approval_reason or "User declined approval"
-            return ToolResult.approval_denied(record.id, reason)
+            said = f" They said: {record.approval_reason}" if record.approval_reason else ""
+            return ToolResult.approval_denied(record.id, USER_SAID_NO + said)
         if cancellation_token is not None and cancellation_token.is_cancelled():
             return ToolResult.cancelled_before_start(record.id)
 
@@ -377,7 +381,7 @@ class ToolDispatcher:
                 )
                 return False
             if answer is False:
-                return ToolResult.approval_denied(record.id, DENIED)
+                return ToolResult.approval_denied(record.id, record.approval_reason or DENIED)
             record.auto_approve()
             emit(
                 ToolAutoApprovalEvent(

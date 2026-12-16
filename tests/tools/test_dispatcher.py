@@ -178,6 +178,11 @@ async def test_permission_can_run_a_call_alone_deny_it_or_ask_the_user():
     )
     assert not denied.success and "The tool call was denied." in denied.error
 
+    # What the user said no to is told as theirs, with their words when they gave some.
+    for said, told in ((None, "what they want instead."), ("wrong account", "They said: wrong account")):
+        no = await ToolDispatcher(registry()).dispatch(call("delete_everything").reject(said), RunContext())
+        assert (no.error or "").startswith("The user said no") and (no.error or "").endswith(told)
+
     waiting = call("delete_everything")
     assert await ToolDispatcher(registry(), hook=Harness(None)).dispatch(waiting, RunContext()) is None
     assert waiting.is_pending_approval

@@ -1,5 +1,4 @@
-"""Most pieces together: a tool, a sandbox, memory, a summary when the
-conversation grows, logging and a saved session."""
+"""Most pieces together: a tool, a sandbox, memory, logging and a saved session."""
 
 import asyncio
 import logging
@@ -7,8 +6,6 @@ from pathlib import Path
 
 from max_ai.agents import Agent
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
-from max_ai.capabilities.compaction import SummaryCompaction
-from max_ai.capabilities.loop.react import ReactLoop
 from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware import LoggingMiddleware
 from max_ai.capabilities.sandbox.local import LocalSandbox
@@ -39,8 +36,6 @@ async def main() -> None:
         toolset=[interest],
         memory=LocalMemory(LOCAL / "memory"),
         sandbox=LocalSandbox(root=str(LOCAL / "box")),
-        # When the conversation fills the window, the old part becomes a summary.
-        reasoning=ReactLoop(compaction=SummaryCompaction()),
         middlewares=[LoggingMiddleware()],
     )
     store = LocalSessionStore(LOCAL / "sessions")
