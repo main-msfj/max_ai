@@ -20,8 +20,9 @@ class ImagePart(BaseModel):
     FORMATS: t.ClassVar[dict[str, str]] = {
         "JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "GIF": "image/gif",
     }
-    NOT_READ: t.ClassVar[str] = "The image cannot be read: it must be a whole JPEG, PNG, WebP or GIF."
-    TOO_LARGE: t.ClassVar[str] = "The image is too large: {width}x{height} pixels."
+    NOT_READ: t.ClassVar[str] = (
+        "The image cannot be read: it must be a whole JPEG, PNG, WebP or GIF of at most 50 megapixels."
+    )
 
     # In JSON the bytes are base64: that is how a session keeps them.
     model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
@@ -33,28 +34,25 @@ class ImagePart(BaseModel):
     async def fit(self) -> t.Self:
         """This image with its longest side at most ``MAX_SIDE``. A smaller
         one keeps its bytes; one that cannot be read is a ValueError."""
-        data, mime_type = await asyncio.to_thread(self._fit, self.data)
+        # A damaged file makes Pillow fail in many ways: here all are one.
+        try:
+            data, mime_type = await asyncio.to_thread(self._fit, self.data)
+        except Exception as error:
+            raise ValueError(self.NOT_READ) from error
         return self.model_copy(update={"data": data, "mime_type": mime_type})
 
     @classmethod
     def _fit(cls, data: bytes) -> tuple[bytes, str]:
         # 1. Opening reads only the header: the size is known before the pixels.
-        try:
-            image = Image.open(io.BytesIO(data), formats=list(cls.FORMATS))
-        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
-            raise ValueError(cls.NOT_READ) from error
-        with image:
+        with Image.open(io.BytesIO(data), formats=list(cls.FORMATS)) as image:
             # "MPO" is the JPEG of some phones, with a second picture inside.
             kind = "JPEG" if image.format == "MPO" else image.format or ""
             width, height = image.size
             if width * height > cls.MAX_PIXELS:
-                raise ValueError(cls.TOO_LARGE.format(width=width, height=height))
+                raise ValueError(f"{width}x{height} pixels")
 
             # 2. The pixels: a file that was cut fails here.
-            try:
-                image.load()  # pyright: ignore[reportUnknownMemberType]
-            except (OSError, SyntaxError, ValueError) as error:
-                raise ValueError(cls.NOT_READ) from error
+            image.load()  # pyright: ignore[reportUnknownMemberType]
 
             # 3. Small, upright and a single picture: it goes as it came.
             several = getattr(image, "is_animated", False)

@@ -261,6 +261,8 @@ model reads them. An image is its bytes: downloading one from a link is the
 host's work.
 
 ```python
+from pathlib import Path
+
 from max_ai.core.inputs.image import ImagePart
 
 photo = ImagePart(data=Path("receipt.jpg").read_bytes())

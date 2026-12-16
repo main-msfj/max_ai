@@ -1,4 +1,6 @@
 import io
+import struct
+import zlib
 
 import pytest
 from PIL import Image
@@ -55,7 +57,7 @@ async def test_what_is_not_a_whole_image_of_a_known_format_is_refused(data):
 
 async def test_an_image_of_too_many_pixels_is_refused_before_it_is_opened(monkeypatch):
     monkeypatch.setattr(ImagePart, "MAX_PIXELS", 100)
-    with pytest.raises(ValueError, match="too large: 20x20"):
+    with pytest.raises(ValueError, match="at most 50 megapixels"):
         await ImagePart(data=made((20, 20))).fit()
 
 
@@ -104,3 +106,11 @@ async def test_an_empty_text_next_to_an_image_is_not_sent():
     assert await InputMessage.content(["", image], vision=True) == [image]
     with pytest.raises(ValueError, match="empty"):
         await InputMessage.content([""], vision=True)
+
+
+async def test_an_image_with_broken_metadata_is_refused_like_any_damaged_one():
+    body = b"eXIf" + bytes(range(8))
+    chunk = struct.pack(">I", 8) + body + struct.pack(">I", zlib.crc32(body))
+    whole = made((800, 600))
+    with pytest.raises(ValueError, match="cannot be read"):
+        await ImagePart(data=whole[:33] + chunk + whole[33:]).fit()  # 33: after the header

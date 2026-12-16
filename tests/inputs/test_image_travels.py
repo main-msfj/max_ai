@@ -108,7 +108,6 @@ def told(client_type, vision: bool):
 async def test_each_client_sends_the_image_of_a_tool_in_its_own_format():
     data = base64.b64encode(b"png").decode()
     url = f"data:image/png;base64,{data}"
-    assert told(OpenAIChatCompletionClient, True)["content"][1] == {"type": "image_url", "image_url": {"url": url}}
     assert told(OpenAIResponsesClient, True)["output"] == [
         {"type": "input_text", "text": "Saved at /x.png"}, {"type": "input_image", "image_url": url},
     ]
@@ -121,6 +120,22 @@ async def test_a_model_without_vision_gets_only_the_text_of_the_tool():
     assert told(OpenAIChatCompletionClient, False)["content"] == "Saved at /x.png"
     assert told(OpenAIResponsesClient, False)["output"] == "Saved at /x.png"
     assert told(AnthropicClient, False)["content"][0]["content"] == "Saved at /x.png"
+
+
+async def test_in_chat_completions_the_images_go_after_all_the_answers_of_the_round():
+    def answer(call: str) -> ToolMessage:
+        parts = [TextPart(text="Done."), ImagePart(data=b"png")]
+        return ToolMessage(source=call, tool_call_id=call, tool_name=call, success=True, content=parts)
+
+    client = OpenAIChatCompletionClient("m", api_key="none")
+    round_of_two = [answer("map"), answer("chart")]
+    sent = client.build_api_messages([*round_of_two, UserMessage(source="u", content="and?")])
+    assert [message["role"] for message in sent] == ["tool", "tool", "user", "user"]
+    assert sent[0]["content"] == "Done."  # a tool answers only with text
+    assert [part["type"] for part in sent[2]["content"]] == ["text", "image_url"] * 2
+    assert "map" in sent[2]["content"][0]["text"] and "chart" in sent[2]["content"][2]["text"]
+    # The round may be the last thing said: that is what the next call sends.
+    assert [m["role"] for m in client.build_api_messages(round_of_two)] == ["tool", "tool", "user"]
 
 
 # -------- TOKENS AND COMPACTION ------------------------------------------------------

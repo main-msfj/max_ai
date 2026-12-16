@@ -14,6 +14,7 @@ from ...base.component import ConfigT
 from ...core.ids import short_id
 from ...core.inputs.image import ImagePart
 from ...core.messages import (
+    HARNESS_TAG,
     AssistantMessage,
     Message,
     SystemMessage,
@@ -35,11 +36,34 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
     format. A subclass is one service: its address, its key, its config and
     what it does differently (``body``, ``thinking``, ``check``)."""
 
+    TOOL_IMAGE: t.ClassVar[str] = HARNESS_TAG + " Image returned by the tool {tool}:"
     JOINED: t.ClassVar[frozenset[str]] = frozenset({"text", "summary"})  # fields that arrive in parts
 
     # -------- MESSAGES ---------------------------------------------------------------
     def build_api_messages(self, messages: list[Message]) -> list[dict[str, t.Any]]:
-        return [self.message(message) for message in messages]
+        """The conversation in OpenAI's format, where a tool answers only with
+        text: the images of a round of tools go after it, in a user message."""
+        built: list[dict[str, t.Any]] = []
+        images: list[dict[str, t.Any]] = []
+        for message in messages:
+            # 1. The round ended: the model sees its images.
+            if images and not isinstance(message, ToolMessage):
+                built.append({"role": "user", "content": images})
+                images = []
+            built.append(self.message(message))
+            # 2. A tool's images wait until every call of the round has its answer.
+            if isinstance(message, ToolMessage) and self.config.supports_vision:
+                images += self.tool_images(message)
+        return [*built, {"role": "user", "content": images}] if images else built
+
+    def tool_images(self, message: ToolMessage) -> list[dict[str, t.Any]]:
+        """Each image a tool returned, after a line that says whose it is."""
+        said = {"type": "text", "text": self.TOOL_IMAGE.format(tool=message.tool_name)}
+        images = [self.image(part) for part in message.parts() if isinstance(part, ImagePart)]
+        return [part for image in images for part in (said, image)]
+
+    def image(self, part: ImagePart) -> dict[str, t.Any]:
+        return {"type": "image_url", "image_url": {"url": self.image_url(part)}}
 
     def message(self, message: Message) -> dict[str, t.Any]:
         """One message in OpenAI's format."""
@@ -48,7 +72,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
         if isinstance(message, UserMessage):
             return {"role": "user", "content": self.content(message)}
         if isinstance(message, ToolMessage):
-            return {"role": "tool", "tool_call_id": message.tool_call_id, "content": self.tool_content(message)}
+            return {"role": "tool", "tool_call_id": message.tool_call_id, "content": message.text()}
         if isinstance(message, AssistantMessage):
             said: dict[str, t.Any] = {"role": "assistant", "content": message.text()}
             if message.tool_calls:
@@ -64,7 +88,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             return said
         raise ClientError.unsupported_feature(f"message type {type(message).__name__}", self.model)
 
-    def content(self, message: UserMessage | ToolMessage) -> str | list[dict[str, t.Any]]:
+    def content(self, message: UserMessage) -> str | list[dict[str, t.Any]]:
         """Plain text as it is; text and images as a list of parts."""
         if isinstance(message.content, str):
             return message.content
@@ -73,16 +97,11 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             if isinstance(part, TextPart):
                 parts.append({"type": "text", "text": part.text})
             elif isinstance(part, ImagePart) and self.config.supports_vision:
-                parts.append({"type": "image_url", "image_url": {"url": self.image_url(part)}})
+                parts.append(self.image(part))
             else:
                 kind = "vision" if isinstance(part, ImagePart) else type(part).__name__
                 raise ClientError.unsupported_feature(kind, self.model)
         return parts
-
-    def tool_content(self, message: ToolMessage) -> str | list[dict[str, t.Any]]:
-        """What a tool returned. A model that does not read images gets its
-        text, which says where each one was saved."""
-        return self.content(message) if self.config.supports_vision else message.text()
 
     # -------- TOOLS, USAGE, ERRORS -----------------------------------------------------
     def build_tool_schema(self, tools: list[CoreToolDefinition]) -> list[dict[str, t.Any]]:
