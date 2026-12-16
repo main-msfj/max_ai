@@ -23,8 +23,10 @@ class WriteFileTool(CoreTool):
     TOOL_NAME: t.ClassVar[str] = "write_file"
     DESCRIPTION: t.ClassVar[str] = (
         "Create a text file, or replace an existing one, with the full content "
-        "given. It does not append: what was in the file is lost. Read an "
-        "existing file before replacing it. Missing folders are created. "
+        "given. It does not append: what was in the file is lost. For a long file, "
+        "write the first part and add the next ones with edit_file: old_text is the "
+        "last lines, new_text those lines and the new part. Read an existing file "
+        "before replacing it. Missing folders are created. "
         "For text only (code, markdown, JSON, CSV)."
     )
 
