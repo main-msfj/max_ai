@@ -310,7 +310,7 @@ class ToolCallRecord(BaseModel):
                 f"Tool call {self.id} cannot be rejected from status {self.status}."
             )
         self.status = ToolCallStatus.REJECTED
-        self.approval_reason = reason or "Rejected from UI."
+        self.approval_reason = reason
         self.approval_decided_at = datetime.now(timezone.utc)
         return self
 

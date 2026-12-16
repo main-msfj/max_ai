@@ -1,6 +1,7 @@
 """Around each tool: who decides whether a call runs."""
 
 import logging
+import typing as t
 
 from ....base.tools import CoreTool, ToolContext
 from ....config import setting
@@ -20,6 +21,13 @@ CHARS_PER_TOKEN = 3  # measured: 2.2 (terminal, JSON) to 4.2 (prose, code)
 class HarnessToolHook(ToolHook):
     """Around each tool: the rules decide the permission; a call without a rule
     that would ask goes to the judge when there is one."""
+
+    # What the model reads of a call the rules deny.
+    DENIED: t.ClassVar[str] = (
+        "This call was denied and nothing ran. Reason: {reason}. Do not repeat it or "
+        "write it another way to get around this. Go on without it, or tell the user "
+        "what you could not do."
+    )
 
     def __init__(
         self,
@@ -54,6 +62,7 @@ class HarnessToolHook(ToolHook):
         # 1. What the rules deny never runs, in any mode.
         verdict = self.permissions.decide(record.tool_name, record.parameters)
         if verdict.action is Action.DENY:
+            record.approval_reason = self.DENIED.format(reason=verdict.reason)  # said to the model
             return False
         # 2. What the rules ask. In always-approve the user's own ask is not asked, and
         #    what the harness calls dangerous runs only where the sandbox isolates; a

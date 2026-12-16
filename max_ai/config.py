@@ -182,7 +182,7 @@ class Settings(BaseSettings):
     )
     harness_task_seconds: float = Field(
         default=240,
-        gt=0,
+        ge=1,
         validation_alias="HARNESS_TASK_SECONDS",
         description="How long a background task may run: then it is stopped, or sleeps "
         "with a sandbox that freezes.",

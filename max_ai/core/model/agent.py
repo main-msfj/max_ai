@@ -21,7 +21,6 @@ class AgentSpec(BaseModel):
     description: str
     instructions: str
     client: dict[str, t.Any]
-    reasoning: dict[str, t.Any] | None = None
     sandbox: dict[str, t.Any] | None = None
     memory: dict[str, t.Any] | None = None
     skills: dict[str, t.Any] | None = None

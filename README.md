@@ -225,7 +225,7 @@ result, and the turn goes on.
 Agent(
     name, description, instructions, client,
     *, toolset=None, mcp=None, memory=None, knowledge=None, skills=None,
-    reasoning=None, middlewares=None, output_format=None, prompt_layers=None,
+    middlewares=None, output_format=None, prompt_layers=None,
     sandbox=None,
 )
 ```
@@ -238,7 +238,6 @@ Agent(
 | `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox` |
 | `skills` | `SkillsCore` | `LocalSkills`, `GitHubSkills`; needs a sandbox and `BashTool()` |
 | `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; needs no sandbox |
-| `reasoning` | `CoreLoop` | default `ReactLoop(compaction=SummaryCompaction(...))` |
 | `middlewares` | list of `CoreMiddleware` | `LoggingMiddleware`, `BudgetMiddleware`, `TracingMiddleware` |
 | `output_format` | pydantic `BaseModel` class | structured final answer in `state.message.structured_output` |
 | `prompt_layers` | list of `CoreLayer` | your own prompt text, e.g. `CustomLayer("...")` |
@@ -643,8 +642,8 @@ For another storage, inherit from `CoreMemory` and write `_list`, `_get`,
 
 ### Compaction
 
-`ReactLoop(max_iterations=50, compaction=...)`. The default loop uses
-`SummaryCompaction`: when the messages fill `threshold` (0.8) of the room, long
+The loop is the harness's: at most `HARNESS_MAX_ITERATIONS` model calls a
+turn, and the `COMPACTION_*` settings. It uses `SummaryCompaction`: when the messages fill `threshold` (0.8) of the room, long
 old tool results are cut, then old messages are replaced by a summary. The
 summary model is `SUMMARY_MODEL` on OpenRouter if that variable and
 `OPENROUTER_API_KEY` are set, otherwise the agent's own model.

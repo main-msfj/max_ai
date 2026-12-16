@@ -17,6 +17,7 @@ class AgentPolicyLayer(Component[StackConfig], CoreLayer):
         name: The agent's display name.
         description: The agent's specific role or area of expertise.
         instructions: Core behavioral guidelines and constraints.
+        max_output_tokens (optional): The most one answer may have.
 
     Example:
         Typical template structure (Jinja2, saved as .j2):
@@ -67,3 +68,6 @@ class AgentPolicyLayer(Component[StackConfig], CoreLayer):
 
     def _required_variables(self) -> set[str]:
         return {"name", "description", "instructions"}
+
+    def _optional_variables(self) -> set[str]:
+        return {"max_output_tokens"}
