@@ -101,7 +101,7 @@ mongodb = [
 e2b = [
     "e2b>=2.64.0",
 ]
-# Calling remote agents over the A2A protocol (max_ai.capabilities.a2a).
+# A2A: calling remote agents (max_ai.capabilities.a2a) and being called (max_ai.interface.a2a).
 a2a = [
-    "a2a-sdk>=1.4.0",
+    "a2a-sdk[http-server]>=1.4.0",
 ]

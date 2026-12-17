@@ -56,6 +56,10 @@ class A2AAgentConfig(BaseModel):
     @field_validator("url")
     @classmethod
     def _safe_url(cls, value: str) -> str:
+        return cls.address(value)
+
+    @classmethod
+    def address(cls, value: str) -> str:
         """https, or plain http only to this same machine; never with a user or password in it."""
         parts = urlsplit(value)
         # Said without the address: it holds a password.
