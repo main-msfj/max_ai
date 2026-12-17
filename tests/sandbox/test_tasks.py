@@ -317,8 +317,10 @@ async def test_a_waited_command_is_not_one_of_the_sessions_tasks(tmp_path):
     assert await sandbox.start_task("s1", "true", str(tmp_path)) == "4"
 
 
-async def test_dropping_a_command_waits_for_its_watcher_to_leave(tmp_path):
+async def test_dropping_a_command_waits_for_its_watcher_to_leave(tmp_path, monkeypatch):
     sandbox = await box(tmp_path)
+    # A shorter limit for the tools does not cut the wait.
+    monkeypatch.setattr(setting, "tool_timeout_seconds", 0.2)
     folder = Path(str(sandbox.layout.tasks)) / "s1" / "waited-tok1"
     folder.mkdir(parents=True)
     # A watcher that takes half a second to leave, of a command that already ended.

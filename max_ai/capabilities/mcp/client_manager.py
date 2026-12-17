@@ -412,7 +412,13 @@ class MCPClientManager:
                 await self.connect(server_id)  # reconnects a dropped connection
             future = asyncio.get_running_loop().create_future()
             await server.requests.put((method, args, future))
-            return await future
+            try:
+                result = await future
+            except MCPConnectionLost:
+                server.problem = server.problem or ConnectionProblem.NOT_REACHED
+                raise
+            server.problem = None  # it works
+            return result
 
         # Lost mid-request, it may have run: only read-only calls go again.
         policy = self.retry if again else RetryPolicy(attempts=1)

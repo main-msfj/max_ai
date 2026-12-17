@@ -35,7 +35,6 @@ from ...capabilities.loop import ReactLoop
 from ...capabilities.tools.ask_user import AskUserTool
 from ...capabilities.tools.todos import WriteTodosTool
 from ...config import setting
-from ...core.inputs.image import ImagePart
 from ...core.inputs.message import InputMessage
 from ...core.tool.dispatcher import ToolDispatcher
 from ...errors.a2a import A2AConfigError
@@ -58,7 +57,7 @@ class A2AServer(AgentExecutor):
     VERSION: t.ClassVar[str] = "1"
     DENIALS: t.ClassVar[int] = 5  # times a turn goes on after calls that needed approval
     NO_APPROVAL: t.ClassVar[str] = "this agent was not given permission for it, and nobody here can give it."
-    ONLY: t.ClassVar[str] = "Only text, data and images sent as bytes are read here."
+    ONLY: t.ClassVar[str] = "Only text and data are read here: no files, images or links."
     FAILED: t.ClassVar[str] = "The agent failed and did not finish."
     NO_ANSWER: t.ClassVar[str] = "The agent ended without an answer."
 
@@ -99,12 +98,15 @@ class A2AServer(AgentExecutor):
 
     # -------- WHO MAY CALL ------------------------------------------------------------
     def guard(self, app: ASGIApp) -> ASGIApp:
-        """``app`` only for who sends the secret. Without a secret, never for a web page."""
+        """``app`` only for who sends the secret. Without a secret, only for
+        this same machine and never for a web page."""
 
         async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
             headers = Request(scope).headers
             if self.secret is None:
-                allowed = "origin" not in headers
+                # Where it really comes from: the address we tell may not be the one it listens on.
+                host, _ = scope.get("client") or ("", 0)
+                allowed = host in A2AAgentConfig.LOCAL and "origin" not in headers
             else:
                 ((name, value),) = self.secret.headers().items()
                 allowed = hmac.compare_digest(headers.get(name, "").encode(), value.encode())
@@ -117,14 +119,13 @@ class A2AServer(AgentExecutor):
 
     def card(self, skills: Mapping[str, str]) -> AgentCard:
         """What others read about the agent: what it is, what it can do and what it reads."""
-        images = list(ImagePart.FORMATS.values()) if self.agent.client.config.supports_vision else []
         card = AgentCard(
             name=self.agent.name, description=self.agent.description, version=self.VERSION,
             supported_interfaces=[
                 AgentInterface(url=self.url, protocol_binding="JSONRPC", protocol_version="1.0")
             ],
             capabilities=AgentCapabilities(streaming=False),
-            default_input_modes=["text/plain", "application/json", *images],
+            default_input_modes=["text/plain", "application/json"],
             default_output_modes=["text/plain"],
             skills=[
                 AgentSkill(id=name, name=name, description=what, tags=[name]) for name, what in skills.items()
@@ -153,7 +154,7 @@ class A2AServer(AgentExecutor):
         try:
             said = self.read(message)
             async with self._locks.setdefault(talk_id, asyncio.Lock()):
-                asks, text = await self.turn(talk_id, said)
+                asks, text = await self.turn(talk_id, said, answering=context.current_task is not None)
         except NotHeard as error:
             await task.reject(task.new_agent_message([new_text_part(str(error))]))
             return
@@ -175,23 +176,22 @@ class A2AServer(AgentExecutor):
         await TaskUpdater(event_queue, context.task_id or "", context.context_id or "").cancel()
 
     @classmethod
-    def read(cls, message: Message) -> list[str | ImagePart]:
-        """What was said, in its order. Nothing is ever downloaded: a link is refused."""
-        said: list[str | ImagePart] = []
+    def read(cls, message: Message) -> str:
+        """What was said, in its order: text and data only, anything else is refused."""
+        said: list[str] = []
         for part in message.parts:
             if part.HasField("text"):
                 said.append(part.text)
             elif part.HasField("data"):
                 said += [json.dumps(data, ensure_ascii=False) for data in get_data_parts([part])]
-            elif part.HasField("raw") and part.media_type.startswith("image/"):
-                said.append(ImagePart(data=part.raw))
             else:
                 raise NotHeard(cls.ONLY)
-        return said
+        return "\n".join(said)
 
-    async def turn(self, talk_id: str, said: list[str | ImagePart]) -> tuple[bool, str]:
+    async def turn(self, talk_id: str, said: str, *, answering: bool = False) -> tuple[bool, str]:
         """One turn of the conversation, saved however it ends. Whether it
-        asks something, and its question or its answer."""
+        asks something, and its question or its answer. ``answering``: it was
+        said to a task that waits, so it may be the answer to its question."""
         # 1. The conversation: the one saved, or a new one.
         try:
             validate_id("context_id", talk_id)
@@ -201,7 +201,7 @@ class A2AServer(AgentExecutor):
         ctx = ctx or RunContext(user_id=self.user_id, session_id=talk_id)
         if ctx.compaction.compactions >= setting.harness_session_compactions:
             raise NotHeard(AgentServer.FULL)
-        await self.hear(ctx, said)
+        await self.hear(ctx, said, answering)
         # 2. The agent works.
         runs: list[LoopState] = []  # each keeps what its compactions took out, for the store
         try:
@@ -212,25 +212,31 @@ class A2AServer(AgentExecutor):
             ToolDispatcher.close_interrupted(ctx)
             raise
         finally:
-            await self.store.save(ctx, [message for run in runs for message in run.removed])
+            # A cancel that comes now waits: the turn is saved before the next one loads it.
+            saving = asyncio.create_task(self.store.save(ctx, [m for run in runs for m in run.removed]))
+            try:
+                await asyncio.shield(saving)
+            except asyncio.CancelledError:
+                await asyncio.wait({saving})
+                raise
         return bool(asked), asked or runs[-1].text
 
-    async def hear(self, ctx: RunContext, said: list[str | ImagePart]) -> None:
-        """What was said goes in ``ctx``: as the answer when the agent had asked, else as a message."""
-        asked = [record for record in ctx.tool_state.records.values() if record.is_awaiting_input]
-        # 1. The text answers the questions; an image goes as a message also then.
-        text = "\n".join(piece for piece in said if isinstance(piece, str)).strip()
-        rest = [piece for piece in said if isinstance(piece, ImagePart)] if asked and text else said
-        try:
-            if rest:
-                await self.agent.say(ctx, rest)
-            elif not asked:
-                raise NotHeard(InputMessage.EMPTY)
-        except ValueError as error:
-            raise NotHeard(str(error)) from error
+    async def hear(self, ctx: RunContext, said: str, answering: bool) -> None:
+        """What was said goes in ``ctx``: as the answer to what the task had
+        asked, else as a message. A question of another task, one that was
+        cancelled, is closed by the loop without an answer."""
+        if not said.strip():
+            raise NotHeard(InputMessage.EMPTY)
+        asked = [r for r in ctx.tool_state.records.values() if r.is_awaiting_input] if answering else []
+        # 1. Nothing was asked: it is a message.
+        if not asked:
+            try:
+                await self.agent.say(ctx, said)
+            except ValueError as error:
+                raise NotHeard(str(error)) from error
         # 2. One text for all the questions: the model tells them apart.
-        for record in asked if text else []:
-            answers: dict[str, str | list[str]] = {q["question"]: text for q in record.parameters["questions"]}
+        for record in asked:
+            answers: dict[str, str | list[str]] = {q["question"]: said for q in record.parameters["questions"]}
             record.store_result(AskUserTool.answer(record, answers))
 
     async def work(self, ctx: RunContext, runs: list[LoopState]) -> str:

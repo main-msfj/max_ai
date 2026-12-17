@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 import uvicorn
+from a2a.helpers.proto_helpers import new_text_message
+from a2a.types.a2a_pb2 import AgentCard, StreamResponse
 from mcp.server import MCPServer
 from mcp.shared.exceptions import MCPError
 from starlette.applications import Starlette
@@ -17,15 +19,23 @@ from starlette.routing import Route
 
 from max_ai.agents import Agent
 from max_ai.base import Secret
-from max_ai.capabilities.a2a import A2AAgentConfig
+from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager
 from max_ai.capabilities.mcp import HTTPServerConfig, MCPClientManager
 from max_ai.core.event_type import ConnectionErrorEvent
+from max_ai.errors.client import ClientError
 from max_ai.types.connection import ConnectionProblem
 from max_ai.types.run_context import RunContext
 from tests.middleware.fakes import FakeClient, say
 
 GIVEN = Secret(type="bearer", keys={"KEY": "ended-SECRET"})  # type: ignore[arg-type]
 MISSING = Secret(type="bearer", keys=["NOT_GIVEN_KEY"])
+
+
+class Answers:
+    """A remote agent already reached that answers everything."""
+
+    async def send_message(self, request, *, context):
+        yield StreamResponse(message=new_text_message("ok"))
 
 
 @asynccontextmanager
@@ -89,6 +99,37 @@ async def test_each_one_that_is_not_connected_is_told_with_why_and_the_turn_goes
     await agent.close()
 
 
+async def test_what_stopped_working_is_told_also_when_the_model_fails(monkeypatch):
+    agent = Agent("a", "d", "i", FakeClient())
+    events = []
+
+    async def fails(*args):
+        agent._mcp.add_server(HTTPServerConfig(server_id="x", url="http://localhost:1"))
+        agent._mcp._servers["x"].problem = ConnectionProblem.KEY_REFUSED
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(agent.client, "complete", fails)
+    with pytest.raises(ClientError, match="provider down"):
+        async for event in agent.run_stream_events("hi", RunContext(user_id="u", session_id="s1")):
+            events.append(event)
+    assert [event.name for event in events if isinstance(event, ConnectionErrorEvent)] == ["x"]
+    await agent.close()
+
+
+async def test_a_refused_key_of_a_remote_agent_is_told_until_a_call_works(monkeypatch):
+    manager = A2AClientManager()
+    manager.add_agent(A2AAgentConfig(agent_id="x", url="http://localhost:1"))
+    remote = manager._remotes["x"]
+    remote.client, remote.card = Answers(), AgentCard(name="x")
+    for problem, kept in ((ConnectionProblem.KEY_REFUSED, True), (ConnectionProblem.NOT_REACHED, False)):
+        remote.problem = problem
+        await manager.get_tools()  # reached already: its key is not tried
+        assert (manager.problems == {"x": problem}) is kept
+    remote.problem = ConnectionProblem.KEY_REFUSED
+    await manager.send("x", "hi")
+    assert manager.problems == {}
+
+
 async def test_a_key_that_ends_in_the_middle_of_a_turn_is_told_when_it_ends(monkeypatch):
     agent = Agent("a", "d", "i", FakeClient(say("Here."), say("Again.")),
                   a2a=[A2AAgentConfig(agent_id="x", url="http://localhost:1", secret=GIVEN)])
@@ -145,6 +186,30 @@ async def test_a_connected_mcp_server_that_refuses_the_key_is_told_and_one_tool_
         refused.clear()
         await manager.call_tool("x", "look", {})
         assert manager.problems == {}
+        await manager.disconnect_all()
+
+
+async def test_a_key_refused_over_sse_is_told_too():
+    refused: list[int] = []
+    inner = MCPServer("x").sse_app()
+
+    async def app(scope, receive, send):
+        if scope["type"] == "http" and refused:
+            await JSONResponse({"error": "no"}, status_code=refused[0])(scope, receive, send)
+        else:
+            await inner(scope, receive, send)
+
+    async with serving(app) as port:
+        manager = MCPClientManager()
+        manager.add_server(HTTPServerConfig(
+            server_id="x", url=f"http://127.0.0.1:{port}/sse", transport_protocol="sse"
+        ))
+        await manager.connect("x")
+        refused.append(401)
+        # The SDK only logs it, so the call itself gets no answer.
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(manager.call_tool("x", "look", {}), 1)
+        assert manager.problems == {"x": ConnectionProblem.KEY_REFUSED}
         await manager.disconnect_all()
 
 

@@ -132,7 +132,9 @@ class A2AClientManager:
         # 1. Every agent is reached at once: one that is down does not hold the others.
         remotes = list(self._remotes.values())
         for remote in remotes:
-            remote.problem = None
+            # A refused key stays told until a call works: reaching the agent does not try the key.
+            if remote.problem is not ConnectionProblem.KEY_REFUSED:
+                remote.problem = None
         reached = await asyncio.gather(
             *(self.connect(remote.config.agent_id) for remote in remotes), return_exceptions=True,
         )
@@ -164,6 +166,7 @@ class A2AClientManager:
         ))
         try:
             async for said in self._client(remote).send_message(request, context=self._context(remote)):
+                remote.problem = None
                 return self.answer(said)
         except (SDKError, httpx.HTTPError, ValueError) as error:
             raise self.failed(agent_id, error) from error
@@ -244,6 +247,7 @@ class A2AClientManager:
             pass
         except (SDKError, httpx.HTTPError, ValueError) as error:
             raise self.failed(task.agent_id, error) from error
+        remote.problem = None
         # 2. The agent heard it: it was the user who stopped it.
         kept["stopped"] = True
 
@@ -263,6 +267,7 @@ class A2AClientManager:
             return None
         except (SDKError, httpx.HTTPError, ValueError) as error:
             raise self.failed(agent_id, error) from error
+        remote.problem = None
         return self.task_answer(found)
 
     # -------- WHAT THE SDK GIVES, AS OURS ---------------------------------------------

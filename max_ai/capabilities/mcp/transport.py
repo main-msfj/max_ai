@@ -26,14 +26,23 @@ def create_mcp_client(
             command=config.command, args=config.args, env=config.process_env or None,
         ), extensions=extensions)
     if isinstance(config, HTTPServerConfig):
-        if config.transport_protocol == "sse":
-            return Client(
-                sse_client(config.url, headers=config.request_headers), extensions=extensions
-            )
-
         async def answered(response: httpx2.Response) -> None:
             if on_status is not None:
                 on_status(response.status_code)
+
+        def http(
+            headers: dict[str, str] | None = None, timeout: httpx2.Timeout | None = None,
+            auth: httpx2.Auth | None = None,
+        ) -> httpx2.AsyncClient:
+            return httpx2.AsyncClient(
+                headers=headers, timeout=timeout, auth=auth, event_hooks={"response": [answered]}
+            )
+
+        if config.transport_protocol == "sse":
+            return Client(
+                sse_client(config.url, headers=config.request_headers, httpx_client_factory=http),
+                extensions=extensions,
+            )
 
         @asynccontextmanager
         async def transport() -> AsyncIterator[object]:

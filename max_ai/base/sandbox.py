@@ -271,7 +271,11 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         remove what it left."""
         validate_id("session_id", session_id)
         validate_id("token", token)
-        await self._run("task_drop", folder=str(self.layout.tasks / session_id), token=token)
+        # It waits for the watcher to leave: a short limit for the tools must not cut it.
+        await self._run(
+            "task_drop", timeout=max(setting.tool_timeout_seconds, self.WAIT_MARGIN),
+            folder=str(self.layout.tasks / session_id), token=token,
+        )
 
     async def stop_tasks(self) -> None:
         """Stop every background task this sandbox started and that still
