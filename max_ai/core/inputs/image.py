@@ -41,6 +41,13 @@ class ImagePart(BaseModel):
             raise ValueError(self.NOT_READ) from error
         return self.model_copy(update={"data": data, "mime_type": mime_type})
 
+    @property
+    def extension(self) -> str:
+        """How a file with these bytes ends; asked of an image that ``fit`` could read."""
+        with Image.open(io.BytesIO(self.data), formats=list(self.FORMATS)) as image:
+            kind = image.format or ""
+        return ".jpg" if kind in ("JPEG", "MPO") else f".{kind.lower()}"
+
     @classmethod
     def _fit(cls, data: bytes) -> tuple[bytes, str]:
         # 1. Opening reads only the header: the size is known before the pixels.

@@ -349,19 +349,20 @@ async def test_a_task_that_ends_gives_the_machine_back_its_idle_time(monkeypatch
         # 1. A turn leaves a short task: the machine stays on for the task time and one look.
         ctx.tasks[await box.start_task("s1", "sleep 4; echo finished", work)] = "sleep 4"
         assert [event async for event in agent.run_stream_events("hi", ctx)]
-        assert 15 < await left() <= 25
+        # One second more than asked: E2B's clock and this one are not the same.
+        assert 15 < await left() <= 26
         # 2. The watcher sees it ended, and the turn that tells the model gives the time back.
         told = [task async for task in BackgroundWatcher(agent).watch(ctx)]
         assert [task.state for task in told] == [TaskStatus.DONE]
         assert [event async for event in agent.tell_background(ctx)]
-        assert ctx.tasks == {} and await left() <= 15
+        assert ctx.tasks == {} and await left() <= 16
         # 3. A task that does not end in its time is stopped there, and the same happens.
         ctx.tasks[await box.start_task("s1", "sleep 300", work)] = "sleep 300"
         assert [event async for event in agent.run_stream_events("hi", ctx)]
         told = [task async for task in BackgroundWatcher(agent).watch(ctx)]
         assert [task.state for task in told] == [TaskStatus.CAP]
         assert [event async for event in agent.tell_background(ctx)]
-        assert ctx.tasks == {} and await left() <= 15
+        assert ctx.tasks == {} and await left() <= 16
     finally:
         await agent.close()
         await E2BSandbox().bind(user).remove()

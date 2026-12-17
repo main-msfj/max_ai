@@ -16,6 +16,13 @@ def made(size, kind="PNG", mode="RGB", **save) -> bytes:
     return out.getvalue()
 
 
+async def nowhere(image: ImagePart) -> str | None:
+    return None
+
+
+NOTE = TextPart(text=InputMessage.NOT_SAVED)
+
+
 def opened(part: ImagePart) -> Image.Image:
     return Image.open(io.BytesIO(part.data))
 
@@ -63,19 +70,19 @@ async def test_an_image_of_too_many_pixels_is_refused_before_it_is_opened(monkey
 
 async def test_text_and_images_keep_their_order_and_are_saved():
     image = ImagePart(data=made((1500, 100)))
-    content = await InputMessage.content(["before", image, "after"], vision=True)
-    assert [type(part) for part in content] == [TextPart, ImagePart, TextPart]
+    content = await InputMessage.content(["before", image, "after"], vision=True, save=nowhere)
+    assert [type(part) for part in content] == [TextPart, ImagePart, TextPart, TextPart]
     message = UserMessage(source="ana", content=content)
     assert UserMessage.model_validate_json(message.model_dump_json()) == message
-    assert len(await InputMessage.content(image, vision=True)) == 1
+    assert len(await InputMessage.content(image, vision=True, save=nowhere)) == 2
 
 
 async def test_text_alone_stays_text_and_what_cannot_be_sent_says_why():
-    assert await InputMessage.content("hi", vision=False) == "hi"
+    assert await InputMessage.content("hi", vision=False, save=nowhere) == "hi"
     with pytest.raises(ValueError, match="does not read images"):
-        await InputMessage.content(["hi", ImagePart(data=b"x")], vision=False)
+        await InputMessage.content(["hi", ImagePart(data=b"x")], vision=False, save=nowhere)
     with pytest.raises(ValueError, match="empty"):
-        await InputMessage.content([], vision=True)
+        await InputMessage.content([], vision=True, save=nowhere)
 
 
 async def test_a_small_photo_taken_sideways_is_turned_too():
@@ -96,16 +103,16 @@ async def test_a_phone_photo_that_holds_two_pictures_is_a_jpeg(size):
 
 async def test_a_list_may_hold_only_images_or_only_texts():
     photos = [ImagePart(data=made((50, 50))), ImagePart(data=made((60, 60)))]
-    assert await InputMessage.content(photos, vision=True) == photos
-    words = await InputMessage.content(["one", "two"], vision=False)
+    assert await InputMessage.content(photos, vision=True, save=nowhere) == [photos[0], NOTE, photos[1], NOTE]
+    words = await InputMessage.content(["one", "two"], vision=False, save=nowhere)
     assert words == [TextPart(text="one"), TextPart(text="two")]
 
 
 async def test_an_empty_text_next_to_an_image_is_not_sent():
     image = ImagePart(data=made((50, 50)))
-    assert await InputMessage.content(["", image], vision=True) == [image]
+    assert await InputMessage.content(["", image], vision=True, save=nowhere) == [image, NOTE]
     with pytest.raises(ValueError, match="empty"):
-        await InputMessage.content([""], vision=True)
+        await InputMessage.content([""], vision=True, save=nowhere)
 
 
 async def test_an_image_with_broken_metadata_is_refused_like_any_damaged_one():
@@ -114,3 +121,19 @@ async def test_an_image_with_broken_metadata_is_refused_like_any_damaged_one():
     whole = made((800, 600))
     with pytest.raises(ValueError, match="cannot be read"):
         await ImagePart(data=whole[:33] + chunk + whole[33:]).fit()  # 33: after the header
+
+
+async def test_an_image_is_saved_as_it_came_and_only_when_all_can_be_read():
+    given: list[bytes] = []
+
+    async def save(image: ImagePart) -> str:
+        given.append(image.data)
+        return f"/w/{len(given)}{image.extension}"
+
+    large = ImagePart(data=made((3000, 100), "JPEG"))
+    with pytest.raises(ValueError, match="cannot be read"):
+        await InputMessage.content([large, ImagePart(data=b"x")], vision=True, save=save)
+    assert given == []
+    content = await InputMessage.content([large], vision=True, save=save)
+    assert given == [large.data] and content[0].data != large.data
+    assert content[1].text == "[harness] The image above is saved at /w/1.jpg"

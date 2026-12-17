@@ -12,6 +12,7 @@ its sha256 first, so a connection cut in the middle changes nothing.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -58,7 +59,10 @@ CUT = "\n[output cut to make room: {left} characters left out here]\n"
 
 
 def inside(folder: str, path: str) -> str:
-    """``path`` under ``folder`` with symlinks followed, or an error."""
+    """``path`` under ``folder`` with symlinks followed, or an error. ``folder``
+    itself is never a link: it would lead to another session's."""
+    if os.path.islink(folder):
+        raise ValueError(f"{folder} is a link")
     folder = os.path.realpath(folder)
     full = os.path.realpath(os.path.join(folder, path))
     if not full.startswith(folder + os.sep):
@@ -145,6 +149,20 @@ def upload(request: Json) -> Json:
     os.replace(temp, full)
     sweep(os.path.dirname(full))
     return {"path": full}
+
+
+def download(request: Json) -> Json:
+    """One file of ``folder``, whole, as base64: JSON carries no bytes."""
+    full = inside(request["folder"], request["path"])
+    # 1. Only a plain file: a pipe would never end.
+    if not os.path.isfile(full):
+        raise ValueError(f"{request['path']} is not a file")
+    # 2. One byte more than allowed is enough to know it is too large.
+    with open(full, "rb") as file:
+        data = file.read(request["max"] + 1)
+    if len(data) > request["max"]:
+        raise ValueError(f"{request['path']} is larger than {request['max']} bytes")
+    return {"data": base64.b64encode(data).decode()}
 
 
 def unpack(packed: str, folder: str) -> None:
@@ -638,6 +656,7 @@ OPERATIONS: dict[str, t.Callable[[Json], Json]] = {
     "create": create,
     "settings": settings,
     "upload": upload,
+    "download": download,
     "install": install,
     "hashes": hashes,
     "files": files,
