@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from max_ai.base import Secret
+from max_ai.base import MCPSecret
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.knowledge.mongodb import MongoDBKnowledgeRegistry
@@ -58,9 +58,9 @@ def test_components_store_env_var_names(component):
 def test_mcp_servers_store_env_var_names():
     payload = serialize_mcp_servers([
         HTTPServerConfig(server_id="a", url="https://x/mcp",
-                         secret=Secret(type="bearer", keys={"MCP_TOKEN": SECRETS["MCP_TOKEN"]})),
+                         secret=MCPSecret(type="bearer", keys=["MCP_TOKEN"])),
         StdioMCPServerConfig(server_id="b", command="uvx", args=["srv"],
-                             secret=Secret(type="env", keys={"MCP_KEY": SECRETS["MCP_KEY"]})),
+                             secret=MCPSecret(type="env", keys=["MCP_KEY"])),
     ])
     assert_clean(payload)
 

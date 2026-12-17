@@ -18,7 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from max_ai.agents import Agent
-from max_ai.base import Secret
+from max_ai.base import A2ASecret, MCPSecret
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager
 from max_ai.capabilities.mcp import HTTPServerConfig, MCPClientManager
 from max_ai.core.event_type import ConnectionErrorEvent
@@ -27,8 +27,8 @@ from max_ai.types.connection import ConnectionProblem
 from max_ai.types.run_context import RunContext
 from tests.middleware.fakes import FakeClient, say
 
-GIVEN = Secret(type="bearer", keys={"KEY": "ended-SECRET"})  # type: ignore[arg-type]
-MISSING = Secret(type="bearer", keys=["NOT_GIVEN_KEY"])
+GIVEN, MISSING = "KEY", "NOT_GIVEN_KEY"
+SECRETS = {"KEY": "ended-SECRET"}
 
 
 class Answers:
@@ -73,7 +73,7 @@ def nobody() -> int:
 
 async def events_of(agent: Agent, ctx: RunContext | None = None) -> tuple[dict, str]:
     ctx = ctx or RunContext(user_id="u", session_id="s1")
-    events = [event async for event in agent.run_stream_events("hi", ctx)]
+    events = [event async for event in agent.run_stream_events("hi", ctx, secrets=SECRETS)]
     told = [event for event in events if isinstance(event, ConnectionErrorEvent)]
     assert "SECRET" not in "".join(event.model_dump_json() for event in told)
     return {(event.kind, event.name): event.problem for event in told}, ctx.messages[-1].text()
@@ -83,10 +83,10 @@ async def test_each_one_that_is_not_connected_is_told_with_why_and_the_turn_goes
     cases = {"refused": (refuses, GIVEN), "dead": (nobody, GIVEN), "missing": (refuses, MISSING)}
     agent = Agent(
         "a", "d", "i", FakeClient(say("Here."), say("Still.")),
-        mcp=[HTTPServerConfig(server_id=name, url=f"http://127.0.0.1:{port}/mcp", secret=secret)
-             for name, (port, secret) in cases.items()],
-        a2a=[A2AAgentConfig(agent_id=name, url=f"http://127.0.0.1:{port}", secret=secret)
-             for name, (port, secret) in cases.items()],
+        mcp=[HTTPServerConfig(server_id=name, url=f"http://127.0.0.1:{port}/mcp", secret=MCPSecret(type="bearer", keys=[key]))
+             for name, (port, key) in cases.items()],
+        a2a=[A2AAgentConfig(agent_id=name, url=f"http://127.0.0.1:{port}", secret=A2ASecret(type="bearer", keys=[key]))
+             for name, (port, key) in cases.items()],
     )
     why = {
         "refused": ConnectionProblem.KEY_REFUSED, "dead": ConnectionProblem.NOT_REACHED,
@@ -118,7 +118,9 @@ async def test_what_stopped_working_is_told_also_when_the_model_fails(monkeypatc
 
 async def test_a_refused_key_of_a_remote_agent_is_told_until_a_call_works(monkeypatch):
     manager = A2AClientManager()
-    manager.add_agent(A2AAgentConfig(agent_id="x", url="http://localhost:1"))
+    secret = A2ASecret(type="bearer", keys=["KEY"])
+    manager.add_agent(A2AAgentConfig(agent_id="x", url="http://localhost:1", secret=secret))
+    manager.use_secrets({"KEY": "one"})
     remote = manager._remotes["x"]
     remote.client, remote.card = Answers(), AgentCard(name="x")
     for problem, kept in ((ConnectionProblem.KEY_REFUSED, True), (ConnectionProblem.NOT_REACHED, False)):
@@ -128,11 +130,17 @@ async def test_a_refused_key_of_a_remote_agent_is_told_until_a_call_works(monkey
     remote.problem = ConnectionProblem.KEY_REFUSED
     await manager.send("x", "hi")
     assert manager.problems == {}
+    # Another key: what was told of the old one is forgotten.
+    remote.problem = ConnectionProblem.KEY_REFUSED
+    manager.use_secrets({"KEY": "one", "OTHER": "x"})
+    assert manager.problems == {"x": ConnectionProblem.KEY_REFUSED}
+    manager.use_secrets({"KEY": "two"})
+    assert manager.problems == {}
 
 
 async def test_a_key_that_ends_in_the_middle_of_a_turn_is_told_when_it_ends(monkeypatch):
     agent = Agent("a", "d", "i", FakeClient(say("Here."), say("Again.")),
-                  a2a=[A2AAgentConfig(agent_id="x", url="http://localhost:1", secret=GIVEN)])
+                  a2a=[A2AAgentConfig(agent_id="x", url="http://localhost:1", secret=A2ASecret(type="bearer", keys=[GIVEN]))])
     request = httpx.Request("POST", "http://localhost:1")
     ended = httpx.HTTPStatusError("no", request=request, response=httpx.Response(401, request=request))
 
@@ -175,7 +183,7 @@ async def test_a_connected_mcp_server_that_refuses_the_key_is_told_and_one_tool_
     async with serving(app) as port:
         manager = MCPClientManager()
         manager.add_server(
-            HTTPServerConfig(server_id="x", url=f"http://127.0.0.1:{port}/mcp", secret=GIVEN)
+            HTTPServerConfig(server_id="x", url=f"http://127.0.0.1:{port}/mcp")
         )
         await manager.connect("x")
         refused.append(status)

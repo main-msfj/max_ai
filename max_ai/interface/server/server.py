@@ -51,9 +51,12 @@ class AgentServer:
 
     def __init__(
         self, agent: Agent, store: CoreSessionStore | None = None, user_id: str = "user",
-        memory: CoreMemory | None = None,
+        memory: CoreMemory | None = None, *, deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
     ) -> None:
         self.agent = agent
+        self.deps = deps  # given to the agent in every turn, as they are
+        self.secrets = secrets  # None: the host gives them to the agent itself
         # No store given: always SQLite, so the conversations and their spans are kept.
         self.store = store or self.own_store(agent.name)
         self.user_id = validate_id("user_id", user_id)
@@ -107,6 +110,9 @@ class AgentServer:
             self.talks.setdefault(session_id, Talk(ctx or RunContext(user_id=self.user_id, session_id=session_id)))
         talk = self.talks[session_id]
         talk.left = False
+        # The keys, before anything of the conversation is looked at.
+        if self.secrets is not None:
+            await self.agent.use_secrets(self.secrets)
         # Opened while background tasks run: watched from now, not from the next turn.
         if BackgroundWatcher.expected(talk.ctx) and talk.watch is None and not talk.busy:
             talk.watch = asyncio.create_task(self._watch(talk))
@@ -304,7 +310,7 @@ class AgentServer:
             while True:
                 # 1. One run of the agent.
                 state = LoopState()
-                events = self.agent.run_stream_events(text, ctx, state=state, stream=True)
+                events = self.agent.run_stream_events(text, ctx, state=state, stream=True, deps=self.deps)
                 if begun is not None:
                     (events, state), begun = begun, None
                 runs.append(state)
@@ -378,7 +384,7 @@ class AgentServer:
                     continue
                 # 3. One ended: its turn starts, unless another turn told it meanwhile.
                 state = LoopState()
-                events = self.agent.tell_background(talk.ctx, state=state, stream=True)
+                events = self.agent.tell_background(talk.ctx, state=state, stream=True, deps=self.deps)
                 first = await anext(events, None)
                 if first is None:
                     continue
@@ -407,9 +413,12 @@ def serve(
     store: CoreSessionStore | None = None,
     user_id: str = "user",
     port: int = 8000,
+    deps: t.Mapping[str, t.Any] | None = None,
+    secrets: t.Mapping[str, str | None] | None = None,
 ) -> None:
     """Try ``agent`` over HTTP on this machine: ``serve(agent)``."""
     import uvicorn
 
     # Only this machine: there is no login.
-    uvicorn.run(AgentServer(agent, store, user_id).app, host="127.0.0.1", port=port)
+    served = AgentServer(agent, store, user_id, deps=deps, secrets=secrets)
+    uvicorn.run(served.app, host="127.0.0.1", port=port)

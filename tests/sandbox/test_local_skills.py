@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from max_ai.base import SkillSecret
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.skills.local import LocalSkills
 from max_ai.errors.skills import SkillError
@@ -98,24 +99,17 @@ async def test_blocks_name_each_skill_with_its_description_and_where_it_is(tmp_p
 
 
 # -------- variables --------------------------------------------------------------
-async def test_variables_reach_the_sandbox_under_the_skill_name(source, sandbox, monkeypatch):
-    monkeypatch.setenv("ANT_KEY", "secret-1")
-    skills = LocalSkills(str(source), ["pdf"], skill_env={"ANTHROPIC_API": "ANT_KEY"})
-    assert skills.variables() == {"ANTHROPIC_API": "secret-1"}
+async def test_the_keys_that_were_given_reach_the_sandbox_and_a_missing_one_stops_nothing(source, sandbox):
+    skills = LocalSkills(str(source), ["pdf"], secret=SkillSecret(keys=["ANTHROPIC_API", "OTHER"]))
+    seen = skills.variables({"ANTHROPIC_API": "secret-1", "NOT_ASKED": "x"})
+    assert seen == {"ANTHROPIC_API": "secret-1"}
 
-    bound = sandbox.bind("user-1", skills.variables())
+    bound = sandbox.bind("user-1", seen)
     result = await bound.execute_command("echo $ANTHROPIC_API")
     assert result.stdout.strip() == "secret-1"
 
 
-def test_a_missing_variable_fails_naming_it(source, monkeypatch):
-    monkeypatch.delenv("ANT_KEY", raising=False)
-    with pytest.raises(SkillError, match="ANT_KEY"):
-        LocalSkills(str(source), ["pdf"], skill_env={"ANTHROPIC_API": "ANT_KEY"}).variables()
-
-
-def test_serialized_skills_carry_names_never_values(source, monkeypatch):
-    monkeypatch.setenv("ANT_KEY", "secret-1")
-    skills = LocalSkills(str(source), ["pdf"], skill_env={"ANTHROPIC_API": "ANT_KEY"})
-    dumped = skills.serialize().model_dump_json()
-    assert "ANT_KEY" in dumped and "secret-1" not in dumped
+def test_skills_are_stored_with_the_names_of_their_keys(source):
+    skills = LocalSkills(str(source), ["pdf"], secret=SkillSecret(keys=["ANTHROPIC_API"]))
+    again = LocalSkills.deserialize(skills.serialize().model_dump())
+    assert again.secret == skills.secret

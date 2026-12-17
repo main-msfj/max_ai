@@ -115,16 +115,15 @@ def test_a_tool_whose_schema_is_not_a_mapping_is_still_shown():
     assert "odd" in Catalog.tool_line(Odd(), "odd").plain  # type: ignore[arg-type]
 
 
-def test_remote_agents_have_their_own_tab_and_never_show_their_secret(monkeypatch):
-    from max_ai.base import Secret
+def test_remote_agents_have_their_own_tab_and_never_show_their_secret():
+    from max_ai.base import A2ASecret
     from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2ATool
     from max_ai.capabilities.tools.ask_user import AskUserTool
     from max_ai.interface.cli.panel import Catalog
 
-    monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     billing = A2AAgentConfig(
         agent_id="billing", url="https://billing.example.com",
-        secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
+        secret=A2ASecret(type="bearer", keys=["BILLING_TOKEN"]),
     )
     legal = A2AAgentConfig(agent_id="legal", url="https://legal.example.com")
     tool = A2ATool(billing, "Answers questions about invoices.\n- refund: Starts a refund.", A2AClientManager())

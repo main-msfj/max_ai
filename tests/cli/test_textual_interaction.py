@@ -211,7 +211,7 @@ async def test_mcp_servers_are_listed_at_start_and_with_slash_mcp(tmp_path, monk
     async def calculate(a: int) -> int:
         return a
 
-    monkeypatch.setattr(module, "create_mcp_client", lambda config, extensions=None, on_status=None: Client(server))
+    monkeypatch.setattr(module, "create_mcp_client", lambda config, *_: Client(server))
     config = StdioMCPServerConfig(server_id="acme_hr", command="unused", tool_approval_modes={
         "send_email": ToolApprovalMode.ASK_APPROVED, "calculate": ToolApprovalMode.AUTO_APPROVED})
     agent = Agent("test", "d", "i", EchoLLM(), mcp=[config], sandbox=LocalSandbox(str(tmp_path / "work")))

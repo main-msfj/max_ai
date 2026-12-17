@@ -70,6 +70,7 @@ class MCPClientManager:
         self.max_timeout = max_timeout
         self.task_wait = task_wait  # seconds to wait for a task before leaving it running
         self._servers: dict[str, _ManagedServer] = {}
+        self._secrets: t.Mapping[str, str] = {}  # the keys of the run: only in memory
         self.retry = retry or RetryPolicy()
         # A stdio server is a program run on this machine. None allows any
         # command; a list allows only those (an empty one, none at all).
@@ -78,6 +79,15 @@ class MCPClientManager:
     @property
     def server_ids(self) -> list[str]:
         return list(self._servers)
+
+    async def use_secrets(self, secrets: t.Mapping[str, str]) -> None:
+        """The keys to connect with from now. A server whose key changed is
+        closed: it connects again with the new one, without waiting for its retry."""
+        before, self._secrets = self._secrets, secrets
+        for server_id, server in self._servers.items():
+            secret = server.config.secret
+            if secret is not None and secret.found(before) != secret.found(secrets):
+                await self.disconnect(server_id)
 
     def add_server(self, config: MCPServerConfig) -> None:
         if not isinstance(config, MCPServerConfig) or type(config) is MCPServerConfig:
@@ -182,7 +192,7 @@ class MCPClientManager:
         try:
             extensions = [TasksExtension(self.task_wait)]
             async with create_mcp_client(
-                server.config, extensions, lambda status: self._answered(server, status)
+                server.config, self._secrets, extensions, lambda status: self._answered(server, status)
             ) as client:
                 ready.set_result(await self._discover_server_tools(server.config, client))
                 # This task owns the connection; each call runs in its own

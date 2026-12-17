@@ -18,7 +18,7 @@ from starlette.applications import Starlette
 
 from max_ai.agents import Agent
 from max_ai.background import BackgroundTask, BackgroundType, BackgroundWatcher
-from max_ai.base import Secret
+from max_ai.base import A2ASecret
 from max_ai.base.sandbox import TaskStatus
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2AState, A2ATool
@@ -92,10 +92,10 @@ async def agent(monkeypatch):
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=config.timeout_seconds)
 
     monkeypatch.setattr(A2AClientManager, "http", staticmethod(http))
-    monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     manager = A2AClientManager()
+    manager.use_secrets({"BILLING_TOKEN": "tok-SECRET"})
     manager.add_agent(A2AAgentConfig(
-        agent_id="billing", url=URL, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL, secret=A2ASecret(type="bearer", keys=["BILLING_TOKEN"]),
         wait_seconds=1,
     ))
     yield manager, executor, seen
@@ -171,7 +171,7 @@ async def test_a_real_task_is_left_running_looked_at_collected_and_cancelled(age
 async def test_an_agent_given_a_remote_agent_has_its_tool_keeps_it_when_stored_and_closes_it(agent, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")  # loading a stored agent builds its client
     config = A2AAgentConfig(
-        agent_id="billing", url=URL, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL, secret=A2ASecret(type="bearer", keys=["BILLING_TOKEN"]),
         approval_mode=ToolApprovalMode.AUTO_APPROVED, wait_seconds=1,
     )
     asks = AssistantMessage(source="llm", content="", tool_calls=[
@@ -180,13 +180,13 @@ async def test_an_agent_given_a_remote_agent_has_its_tool_keeps_it_when_stored_a
     # 1. Making it reaches nobody; the turn finds the tool and the agent answers through it.
     assert host._a2a._remotes["billing"].client is None
     ctx = RunContext(user_id="u", session_id="s1")
-    await host.run("how much is invoice 7?", ctx)
+    await host.run("how much is invoice 7?", ctx, secrets={"BILLING_TOKEN": "tok-SECRET"})
     said = [str(message.text()) for message in ctx.messages if message.role == "tool"]
     assert len(said) == 1 and "It is 40 USD." in said[0]
     # The prompt names it once, with the rules of talking to another agent.
     prompt = await host._prompt(ctx, await host._registry())
     assert prompt.count("<REMOTE_AGENTS>") == 1 and "`agent_billing`" in prompt and "for the user" in prompt
-    # 2. Stored, it names the env var and never its value; loaded, it is the same agent.
+    # 2. Stored, it names the key and never its value; loaded, it is the same agent.
     stored = host.to_json()
     assert "tok-SECRET" not in stored and '"BILLING_TOKEN"' in stored
     assert Agent.from_json(stored).a2a == [config]
@@ -311,10 +311,10 @@ async def test_an_agent_whose_card_names_its_inner_address_is_called_at_the_one_
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=config.timeout_seconds)
 
     monkeypatch.setattr(A2AClientManager, "http", staticmethod(http))
-    monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
     manager = A2AClientManager()
+    manager.use_secrets({"BILLING_TOKEN": "tok-SECRET"})
     manager.add_agent(A2AAgentConfig(
-        agent_id="billing", url=URL, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL, secret=A2ASecret(type="bearer", keys=["BILLING_TOKEN"]),
     ))
     # 2. It answers, and every request, the one with the secret too, went to the config's server.
     (tool,) = await manager.get_tools()

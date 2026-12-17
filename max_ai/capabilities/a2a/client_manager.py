@@ -49,6 +49,15 @@ class A2AClientManager:
 
     def __init__(self) -> None:
         self._remotes: dict[str, Remote] = {}
+        self._secrets: t.Mapping[str, str] = {}  # the keys of the run: only in memory, read at each call
+
+    def use_secrets(self, secrets: t.Mapping[str, str]) -> None:
+        """The keys to call with from now; what was told of one that changed is forgotten."""
+        before, self._secrets = self._secrets, secrets
+        for remote in self._remotes.values():
+            secret = remote.config.secret
+            if secret is not None and secret.found(before) != secret.found(secrets):
+                remote.problem = None
 
     def add_agent(self, config: A2AAgentConfig) -> None:
         if config.agent_id in self._remotes:
@@ -61,6 +70,12 @@ class A2AClientManager:
         remote = self._remotes.get(agent_id)
         if remote is None:
             raise A2AConfigError(f"Agent {agent_id!r} is not registered.")
+        # Anyone may read its card, so a key that is missing is said now and
+        # not at the first message.
+        try:
+            remote.config.headers(self._secrets)
+        except A2AConfigError as error:
+            raise self.failed(agent_id, error) from error
         async with remote.opening:
             if remote.client is None:
                 await self._open(remote)
@@ -73,9 +88,7 @@ class A2AClientManager:
         config = remote.config
         http = self.http(config)
         try:
-            # 1. The card: what the agent is and where it is spoken to. Anyone may read
-            #    it, so a key that is missing is said now and not at the first message.
-            _ = config.headers
+            # 1. The card: what the agent is and where it is spoken to.
             card = await A2ACardResolver(http, config.url).get_agent_card()
             # 2. The card says how the agent is spoken to; the config says where. Of what
             #    this client speaks, only the addresses on the agent's own server are kept.
@@ -291,12 +304,11 @@ class A2AClientManager:
     def _client(remote: Remote) -> Client:
         return t.cast("Client", remote.client)
 
-    @staticmethod
-    def _context(remote: Remote) -> ClientCallContext:
+    def _context(self, remote: Remote) -> ClientCallContext:
         """What goes with one call: the header with the secret, read now."""
         from a2a.client import ClientCallContext
 
-        return ClientCallContext(service_parameters=remote.config.headers or None)
+        return ClientCallContext(service_parameters=remote.config.headers(self._secrets) or None)
 
     def failed(self, agent_id: str, error: Exception) -> A2AAgentError:
         """``error`` as ours; when it is about the connection, it is kept for who shows it."""

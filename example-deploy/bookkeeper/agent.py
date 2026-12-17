@@ -9,7 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from max_ai.agents.agent import Agent
-from max_ai.base import Secret
+from max_ai.base import MCPSecret
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.mcp import HTTPServerConfig
 from max_ai.capabilities.memory import LocalMemory
@@ -59,15 +59,12 @@ async def main() -> None:
         client=OpenRouterChatCompletionClient(**_client),
         toolset=[BashTool()],  # the sums and the skills' scripts; the harness adds the rest
         mcp=[
-            # Web search, for the exchange rate. The key stays in the environment:
-            # the config keeps only its name, so the YAML below holds no secret.
+            # Web search, for the exchange rate. The config keeps only the name
+            # of its key, so the YAML below holds no secret.
             HTTPServerConfig(
                 server_id="exa",
                 url="https://mcp.exa.ai/mcp",
-                secret=Secret(
-                    type="api_key", header="x-api-key",
-                    keys={"EXA_API_KEY": os.getenv("EXA_API_KEY")},
-                ),
+                secret=MCPSecret(type="api_key", header="x-api-key", keys=["EXA_API_KEY"]),
                 approval_mode=ToolApprovalMode.AUTO_APPROVED,
             )
         ],
@@ -84,7 +81,10 @@ async def main() -> None:
     try:
         # Every turn is saved in one database file; /resume continues one.
         store = SQLiteSessionStore(HERE / "sessions" / "sessions.db")
-        await run_cli(agent, user_id="demo", store=store)
+        await run_cli(
+            agent, user_id="demo", store=store,
+            secrets={"EXA_API_KEY": os.getenv("EXA_API_KEY")},  # this program gives the keys
+        )
     finally:
         await agent.close()
         if tracing:

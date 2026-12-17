@@ -42,7 +42,7 @@ def manager(monkeypatch, answers) -> tuple[MCPClientManager, list[str]]:
     async def no_tools(self, config, client):
         return []
 
-    monkeypatch.setattr(cm, "create_mcp_client", lambda config, extensions=None, on_status=None: Client())
+    monkeypatch.setattr(cm, "create_mcp_client", lambda config, *_: Client())
     monkeypatch.setattr(MCPClientManager, "_discover_server_tools", no_tools)
     made = MCPClientManager()
     made.add_server(HTTPServerConfig(server_id="docs", url="http://localhost:1/mcp"))

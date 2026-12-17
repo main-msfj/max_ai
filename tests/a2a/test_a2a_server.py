@@ -12,7 +12,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from max_ai.agents import Agent
-from max_ai.base import Secret
+from max_ai.base import A2ASecret
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2AState
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
@@ -26,7 +26,9 @@ from max_ai.types.run_context import RunContext
 from tests.middleware.fakes import RAN, FakeClient, call, say, weather_agent
 
 URL = "http://localhost:9000/travel"
-TOKEN = Secret(type="bearer", keys={"TRAVEL_TOKEN": "tok-SECRET"})  # type: ignore[arg-type]
+TOKEN = A2ASecret(type="bearer", keys=["TRAVEL_TOKEN"])
+OTHER = A2ASecret(type="bearer", keys=["OTHER"])
+GIVEN = {"TRAVEL_TOKEN": "tok-SECRET", "OTHER": "tok-BAD"}
 
 
 def asks(name: str, **parameters: object) -> AssistantMessage:
@@ -40,8 +42,8 @@ async def serve(tmp_path, monkeypatch):
     """Serve an agent mounted in an API, and reach it with our client."""
     open_: list[object] = []
 
-    def build(agent: Agent, secret: Secret | None = TOKEN, sent: Secret | None = TOKEN):
-        server = A2AServer(agent, URL, secret=secret, skills={"book": "Books a trip."},
+    def build(agent: Agent, secret: A2ASecret | None = TOKEN, sent: A2ASecret | None = TOKEN):
+        server = A2AServer(agent, URL, secret=secret, secrets=GIVEN, skills={"book": "Books a trip."},
                            store=SQLiteSessionStore(tmp_path / "a2a.db"))
         app = Starlette(routes=[Mount("/travel", server.app)])
 
@@ -50,6 +52,7 @@ async def serve(tmp_path, monkeypatch):
 
         monkeypatch.setattr(A2AClientManager, "http", staticmethod(http))
         manager = A2AClientManager()
+        manager.use_secrets(GIVEN)
         manager.add_agent(A2AAgentConfig(agent_id="travel", url=URL, secret=sent, wait_seconds=8))
         open_.extend([manager, server])
         return server, manager
@@ -76,7 +79,7 @@ async def test_it_answers_and_the_next_message_goes_on_in_the_same_conversation(
     assert [m.text() for m in saved.messages] == ["where to?", "Madrid is nice.", "when?", "In May."]
 
 
-@pytest.mark.parametrize("sent", [None, Secret(type="bearer", keys={"OTHER": "tok-BAD"})])  # type: ignore[arg-type]
+@pytest.mark.parametrize("sent", [None, OTHER])
 async def test_without_the_secret_the_card_is_read_and_nothing_runs(serve, sent):
     client = FakeClient(say("no"))
     _, manager = serve(Agent("a", "d", "i", client), sent=sent)
@@ -99,7 +102,7 @@ async def test_an_agent_others_reach_needs_a_secret_and_a_local_one_refuses_web_
     away = httpx.ASGITransport(app=local.app, client=("203.0.113.7", 4000))
     async with httpx.AsyncClient(transport=away, base_url="http://127.0.0.1:9000") as http:
         assert (await http.post("/", json={})).status_code == 401
-    card = A2AServer(agent, "https://agents.example/travel", secret=TOKEN, store=store).card({})
+    card = A2AServer(agent, "https://agents.example/travel", secret=TOKEN, secrets=GIVEN, store=store).card({})
     assert card.security_schemes["token"].http_auth_security_scheme.scheme == "bearer"
     assert "SECRET" not in str(card) and "TRAVEL_TOKEN" not in str(card)
     await local.close()
