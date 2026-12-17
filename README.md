@@ -533,7 +533,8 @@ state = await job          # state.finish_reason == "cancelled"
 It stops whatever the turn is doing: the model, a compaction or every tool at
 once. It is not an error: each open call gets its answer, the model is told it
 was interrupted, and the next message goes on with the same `ctx`. Each turn
-takes a new token. What a tool already did is not undone, and:
+takes a new token. With streaming, the text the model had already shown stays in
+the conversation, so "go on" works. What a tool already did is not undone, and:
 
 | Tool | What it hears |
 |---|---|

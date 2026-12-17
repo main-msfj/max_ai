@@ -18,6 +18,7 @@ from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.core.cancellation import CancellationToken
 from max_ai.core.harness import messages as harness
 from max_ai.core.messages import AssistantMessage, ToolCall
+from max_ai.types.completions import LLMChunk
 from max_ai.types.run_context import RunContext
 from max_ai.types.tools import ToolApprovalMode
 from tests.middleware.fakes import FakeClient, say
@@ -63,6 +64,56 @@ async def test_it_stops_the_model_and_the_conversation_goes_on():
     assert [m.role for m in ctx.messages] == ["user", "user"] and is_told(ctx)
     # The next turn takes a new token, or none.
     assert (await one.run("and now?", ctx)).text == "here again"
+
+
+class Drafting(FakeClient):
+    """Its first answer sends these pieces and then never ends."""
+
+    def __init__(self, *pieces: LLMChunk) -> None:
+        super().__init__(say("and lived happily"))
+        self.pieces = pieces
+
+    async def complete_stream(self, messages, tools, output_format):  # type: ignore[override]
+        if self.calls:
+            async for chunk in super().complete_stream(messages, tools, output_format):
+                yield chunk
+            return
+        self.calls += 1
+        for piece in self.pieces:
+            yield piece
+        await asyncio.sleep(30)
+
+
+async def stopped_drafting(*pieces: LLMChunk) -> tuple[Agent, RunContext]:
+    one, ctx, token = Agent("a", "d", "i", Drafting(*pieces)), RunContext(user_id="u", session_id="s"), CancellationToken()
+    asyncio.get_running_loop().call_later(0.3, token.cancel)
+    async for event in one.run_stream_events("tell me a story", ctx, stream=True, cancellation=token):
+        pass
+    assert event.finish_reason == "cancelled" and is_told(ctx)
+    return one, ctx
+
+
+async def test_the_text_it_had_shown_stays_and_the_model_gets_it_back():
+    one, ctx = await stopped_drafting(
+        LLMChunk(content="", thinking="a dog?", is_complete=False),
+        LLMChunk(content="Once upon ", is_complete=False), LLMChunk(content="a time", is_complete=False),
+        LLMChunk(content="", writing='{"path": "sto', is_complete=False),
+    )
+    # The text alone, before the note that it was interrupted.
+    assert [m.role for m in ctx.messages] == ["user", "assistant", "user"]
+    draft = ctx.messages[1]
+    assert isinstance(draft, AssistantMessage) and draft.text() == "Once upon a time"
+    assert not draft.thinking and not draft.tool_calls
+    state = await one.run("go on", ctx)
+    sent = one.client.format_messages(ctx, "i")
+    assert state.text == "and lived happily" and "Once upon a time" in str(sent)
+
+
+async def test_stopped_before_any_text_no_empty_message_is_left():
+    _, ctx = await stopped_drafting(
+        LLMChunk(content="", thinking="a dog?", is_complete=False), LLMChunk(content="\n", is_complete=False),
+    )
+    assert [m.role for m in ctx.messages] == ["user", "user"]
 
 
 async def test_every_tool_that_runs_hears_it_also_a_function_without_async():

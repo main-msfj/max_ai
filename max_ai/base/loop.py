@@ -360,7 +360,7 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
         tools: bool = True,  # False: the model can only answer
     ) -> t.AsyncGenerator[CoreEvent]:
         """One model call. Its answer is added to ``ctx.messages`` and left
-        in ``state.message``; a call that is cut adds nothing."""
+        in ``state.message``; one that is cut leaves only the text it had shown."""
         # 1. What the model sees: the conversation and the loaded tools.
         messages = client.format_messages(ctx, self.system(ctx, prompt))
         given = dispatcher.registry.definitions() if tools else []
@@ -384,16 +384,25 @@ class CoreLoop(ComponentBase[ConfigT], ABC):
                 messages, given, output_format, retry=retry, on_retry=on_retry,
                 ctx=ctx, middleware=dispatcher.middleware,
             )
-            async for chunk in pieces:
-                for event in self.drain(retries):
-                    yield event
-                if chunk.content or chunk.thinking or chunk.writing:
-                    yield ModelStreamChunkEvent(
-                        source=self.SOURCE, chunk=chunk.content, thinking=chunk.thinking,
-                        writing=chunk.writing,
-                    )
-                if chunk.is_complete:
-                    message, usage, finish = chunk.message, chunk.usage or usage, chunk.finish_reason
+            shown = ""
+            try:
+                async for chunk in pieces:
+                    for event in self.drain(retries):
+                        yield event
+                    shown += chunk.content
+                    if chunk.content or chunk.thinking or chunk.writing:
+                        yield ModelStreamChunkEvent(
+                            source=self.SOURCE, chunk=chunk.content, thinking=chunk.thinking,
+                            writing=chunk.writing,
+                        )
+                    if chunk.is_complete:
+                        message, usage, finish = chunk.message, chunk.usage or usage, chunk.finish_reason
+            except asyncio.CancelledError:
+                # Stopped while it wrote: the text the user saw stays. Half a thought
+                # or half a tool call does not: no provider would take it back.
+                if shown.strip():
+                    ctx.messages.append(AssistantMessage(source=self.SOURCE, content=shown))
+                raise
         else:
             result = await client.run(
                 messages, given, output_format, retry=retry, on_retry=on_retry,
