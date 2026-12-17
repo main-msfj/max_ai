@@ -7,6 +7,7 @@ import json
 import logging
 import time
 import typing as t
+import uuid
 import weakref
 from collections.abc import AsyncGenerator, Sequence
 from datetime import UTC, datetime
@@ -39,6 +40,7 @@ from ..core.event_type import CoreEvent, FatalErrorEvent, ModelStreamChunkEvent
 from ..core.harness.hook import HarnessLoopHook, HarnessToolHook
 from ..core.harness.permission import AgentPolicy, Permissions
 from ..core.harness.rules import Harness
+from ..core.inputs.image import ImagePart
 from ..core.inputs.message import InputMessage, UserInput
 from ..core.middleware.chain import MiddlewareChain
 from ..core.model.agent import AgentSpec
@@ -260,10 +262,13 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def say(self, ctx: RunContext, message: UserInput) -> None:
         """Leave what the user says in ``ctx.inbox``, each image made to fit: the
-        turn that runs reads it before its next model call. What cannot be
-        sent is a ValueError and is not kept."""
+        turn that runs reads it before its next model call. An image is also
+        saved in the user's sandbox. What cannot be sent is a ValueError and
+        is not kept."""
         vision = self.client.config.supports_vision
-        ctx.inbox.append(await InputMessage.content(message, vision=vision))
+        ctx.inbox.append(
+            await InputMessage.content(message, vision=vision, save=lambda image: self._save_image(ctx, image))
+        )
 
     async def background(self, ctx: RunContext) -> list[BackgroundTask]:
         """How each background task ``ctx`` expects is now: bash's, the MCP
@@ -550,6 +555,22 @@ class Agent(ComponentBase[AgentSpec]):
         box = t.cast("SandboxCore", await self._sandbox(ctx, sync=True))  # asked only when the agent has one
         loop_hook.sandbox = box
         return box
+
+    async def _save_image(self, ctx: RunContext, image: ImagePart) -> str | None:
+        """Save an image of the user in the session's workspace, as it came, and
+        return where it is; None without a sandbox or when it fails: the model
+        still sees the image."""
+        try:
+            # 1. The user's sandbox: it is opened now when it was not.
+            box = await self._sandbox(ctx)
+            if box is None:
+                return None
+            # 2. A name of its own: two images never take each other's place.
+            name = f"images/{uuid.uuid4().hex[:8]}{image.extension}"
+            return await box.upload_file(ctx.session_id or ctx.run_id, name, image.data)
+        except Exception:  # noqa: BLE001 — a file not saved never stops what the user said
+            logger.warning("An image of session %s could not be saved", ctx.session_id, exc_info=True)
+            return None
 
     async def _take_files(self, box: SandboxCore, ctx: RunContext) -> None:
         """Look again at the files of the session's workspace. When they

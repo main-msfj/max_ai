@@ -6,6 +6,7 @@ in, and commands run there.
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import json
@@ -90,6 +91,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
     TASK_LIST_SECONDS: t.ClassVar[float] = 20  # a look is short: it must not keep a sandbox on
     WORKSPACE_FILES_MAX: t.ClassVar[int] = 500  # paths kept of a session's files; the rest are left out
     freeze: bool = False  # True: a task past its time sleeps with the sandbox and goes on when it wakes
+    DOWNLOAD_BYTES: t.ClassVar[int] = 20 * 1024 * 1024  # largest file download_file brings
     WAIT_MARGIN: t.ClassVar[float] = 15  # seconds a waited command's call outlives its wait
     WAITED_OUTPUT_CHARS: t.ClassVar[int] = 10_000_000  # output kept of a waited command
 
@@ -177,6 +179,18 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
             "upload", content, folder=str(root / session_id), path=path,
         )
         return answer["path"]
+
+    async def download_file(self, session_id: str, path: str) -> bytes:
+        """The content of a file of the session: ``path`` is inside its
+        workspace, or the whole path of one in its workspace or its tmp."""
+        paths = self.session_paths(session_id)
+        # What a tool returned is in tmp; anything else must be in the workspace.
+        temporary = path.startswith(paths["tmp"] + "/")
+        answer = await self._run(
+            "download", folder=paths["tmp" if temporary else "workspace"],
+            path=path, max=self.DOWNLOAD_BYTES,
+        )
+        return base64.b64decode(answer["data"])
 
     async def start_task(self, session_id: str, command: str, cwd: str) -> str:
         """Start ``command`` as a background task of the session and return

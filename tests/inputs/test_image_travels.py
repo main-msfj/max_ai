@@ -11,6 +11,7 @@ from max_ai.agents import Agent
 from max_ai.capabilities.clients.anthropic import AnthropicClient
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient, OpenAIResponsesClient
 from max_ai.capabilities.compaction.summary import SummaryCompaction
+from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.core.inputs.image import ImagePart
 from max_ai.core.messages import TextPart, ToolMessage, UserMessage
 from max_ai.core.model.llm import ModelConfig
@@ -34,7 +35,7 @@ async def test_the_run_takes_text_and_an_image_and_the_session_keeps_them():
     ctx = RunContext(user_id="u")
     await agent.run(["what colour?", ImagePart(data=picture((2400, 100)))], ctx)
     told = ctx.messages[0]
-    assert [part.type for part in told.parts()] == ["text", "image"]
+    assert [part.type for part in told.parts()] == ["text", "image", "text"]
     assert Image.open(io.BytesIO(told.parts()[1].data)).size == (1200, 50)
     again = RunContext.model_validate_json(ctx.model_dump_json())
     assert again.messages[0] == told
@@ -60,6 +61,29 @@ async def test_a_model_without_vision_and_a_damaged_image_fail_and_keep_nothing(
     with pytest.raises(ValueError, match="does not read images"):
         await agent.run(["look", ImagePart(data=picture())], ctx)
     assert ctx.inbox == [] and ctx.messages == []
+    await agent.close()
+
+
+async def test_an_image_of_the_user_is_saved_in_the_sandbox_and_the_model_knows_where(tmp_path):
+    agent = Agent("a", "d", "i", FakeClient(say("ok")), sandbox=LocalSandbox(root=str(tmp_path)))
+    ctx, data = RunContext(user_id="u", session_id="s1"), picture((2400, 100))
+    await agent.run(["keep it", ImagePart(data=data)], ctx)
+    path = ctx.messages[0].parts()[2].text.removeprefix("[harness] The image above is saved at ")
+    assert path.startswith(str(tmp_path / ".agent/workspace/s1/images")) and path.endswith(".png")
+    box = LocalSandbox(root=str(tmp_path)).bind("u")
+    assert await box.download_file("s1", path) == data
+    await agent.close()
+
+
+async def test_a_sandbox_that_fails_does_not_stop_what_the_user_said(tmp_path, monkeypatch):
+    async def broken(*_: object, **__: object) -> str:
+        raise RuntimeError("no disk")
+
+    monkeypatch.setattr(LocalSandbox, "upload_file", broken)
+    agent = Agent("a", "d", "i", FakeClient(say("ok")), sandbox=LocalSandbox(root=str(tmp_path)))
+    ctx = RunContext(user_id="u", session_id="s1")
+    await agent.run(ImagePart(data=picture()), ctx)
+    assert "not saved as a file" in ctx.messages[0].parts()[1].text
     await agent.close()
 
 

@@ -68,6 +68,30 @@ async def test_upload_never_leaves_the_session_folder(tmp_path, sandbox, session
     assert not (tmp_path / ".agent" / "escape.txt").exists()
 
 
+# -------- download_file ----------------------------------------------------------
+async def test_download_brings_a_file_of_the_workspace_or_of_the_tmp(sandbox):
+    data = bytes(range(256)) * 10
+    where = await sandbox.upload_file("s1", "docs/a.bin", data)
+    tmp = await sandbox.upload_file("s1", "tool_results/b.bin", data, temporary=True)
+    for path in ("docs/a.bin", where, tmp):
+        assert await sandbox.download_file("s1", path) == data
+
+
+async def test_download_never_leaves_the_session(tmp_path, sandbox, monkeypatch):
+    await sandbox.upload_file("s1", "a.txt", b"12345")
+    other = await sandbox.upload_file("s2", "b.txt", b"secret")
+    tmp = sandbox.session_paths("s1")["tmp"]
+    (tmp_path / ".agent/workspace/s1/link").symlink_to(other)
+    for path in (other, "../s2/b.txt", "link", f"{tmp}/../../workspace/s2/b.txt", "/etc/hostname"):
+        with pytest.raises(SandboxError, match="leaves"):
+            await sandbox.download_file("s1", path)
+    with pytest.raises(SandboxError, match="not a file"):
+        await sandbox.download_file("s1", "none.txt")
+    monkeypatch.setattr(type(sandbox), "DOWNLOAD_BYTES", 4)
+    with pytest.raises(SandboxError, match="larger than 4"):
+        await sandbox.download_file("s1", "a.txt")
+
+
 async def test_content_that_arrives_incomplete_changes_nothing(tmp_path, sandbox):
     target = tmp_path / ".agent/workspace/s1"
     target.mkdir(parents=True)
