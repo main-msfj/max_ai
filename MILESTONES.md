@@ -4,7 +4,7 @@ What is still missing in `max_ai`, in the order it is meant to be done.
 `[ ]` not started, `[>]` in progress, `[x]` done. The README's roadmap is the
 short version of this file.
 
-Last updated: 2026-12-16.
+Last updated: 2026-12-17.
 
 ## 1. Gaps to close first
 
@@ -20,12 +20,11 @@ Pieces that exist in the code but do not work end to end yet.
   `claude-haiku-5-5`: answer, stream, tools, structured output, thinking,
   cache, compaction and the bookkeeper. Found and fixed: thinking blocks
   sent back after a compaction were refused.
-- [ ] **Save the session after each batch of tools.** Today a turn that dies
-  in the middle loses what its tools already did.
-- [ ] **After a compaction, put the working directory and the todos in the
-  summary**, and empty the list of files already seen.
+- [x] **After a compaction the model still knows where it was:** the folder
+  and the todos go with the summary (`ctx.position`), and the list of files
+  already seen is emptied.
 - [ ] **An MCP stdio server can still get a secret through `args`.** Keys go
-  only through `secret=`; `args` is not checked.
+  only through `secret=MCPSecret(...)`; `args` is not checked.
 
 - [>] **Check the prompt cache.** Measured on 2026-11-25 with one long
   conversation (22 turns, one tool, about 10 compactions forced by a small
@@ -79,6 +78,8 @@ through OpenRouter): 19 of 20 examples and the bookkeeper agent ran.
 
 - [ ] **The website still documents old names** (`maxai.*`) and the `env` and
   `headers` fields of the MCP configs, which no longer exist.
+- [x] **The README, the CHANGELOG and the README of the CLI** say what the
+  code does now (2026-12-17).
 - [ ] **`REVIEW.md`**: how a change to this repository is reviewed.
 - [x] **README:** the line that said the examples were checked only with a
   faked model is out of date.
@@ -95,16 +96,16 @@ Planned, not started. Each one is designed before it is built.
    - Tell the model its output limit, with the rule to follow: long work
      goes in several smaller calls.
    - Take `reasoning=` out of `Agent`.
-2. [>] **Text and images in a message** (built 2026-12-16 on
-   `feat/text-and-images`). The user sends an image, and a tool (MCP too)
-   returns one. Left: the image of an MCP task that ends in the background
-   is not shown, only its text.
-3. **The A2A server**: this agent reached by others.
-4. **`CancellationToken`**: kept and connected, one per turn.
-5. **Secrets through `Deps`.** A big change: decide first whether they are
-   given in `run_stream` or when the agent is built, so it serves the
-   multi-agent model. It closes the skill secrets; item 2 closes the two
-   comments on images left from PR 78 and 79.
+2. [x] **Text and images in a message** (merged, PR 84). The user sends an
+   image, and a tool (MCP too) returns one. Left, small: the image of an MCP
+   task that ends in the background is not shown, only its text.
+3. [x] **The A2A server** (merged, PR 85, 87 and 88): this agent reached by
+   others. Text and data only: images between agents are out of scope.
+   With it, `ConnectionErrorEvent` (PR 86): the host is told which server,
+   agent or key is missing.
+4. [x] **Secrets and deps given to each run** (merged 2026-12-17, PR 89).
+   `run(secrets=..., deps=...)`; the config holds only the names of the keys.
+5. [ ] **`CancellationToken`**: kept and connected, one per turn.
 
 - [ ] **Agent spawn and multi-agent.** An agent starts other agents and
   gathers their work, on the stateless `Agent`. To be talked through before
@@ -129,8 +130,8 @@ Planned, not started. Each one is designed before it is built.
     say so when it ends; the next write still notices.
   - [ ] Subagents in the background: they need the model's key, which never
     enters the sandbox, so they cannot be a sandbox process.
-  - [ ] MCP `cancel_task` is kept, but nothing calls it yet: an MCP task
-    cannot be stopped by the model.
+  - [ ] The user can stop an MCP task (`agent.stop_background`, `/tasks`);
+    the model cannot: its `stop_task` is only for the sandbox.
   - [x] **The time of the sandbox while a task runs.** Built 2026-12-13 on
     `feat/task-time`: a task may run 240 s, the watcher looks every 30 s at
     most until that time has passed, the count is by session, the sandbox
@@ -143,9 +144,12 @@ Planned, not started. Each one is designed before it is built.
     watcher looks all that time, every 10 s, always the same wait. When a look finds the task
     ended, the sandbox is turned off then, without waiting for the idle
     time. A task that has not ended at 10 minutes is failed.
-- [>] **A2A.** Talk to agents of other frameworks over the Agent2Agent
-  protocol. The client is built (a remote agent is one tool). What is left:
-  - [ ] The server: this agent reached by others over A2A.
+- [x] **A2A.** Talk to agents of other frameworks over the Agent2Agent
+  protocol, as a client (a remote agent is one tool) and as a server
+  (`A2AServer`). Not tried against an agent of another framework.
+  - [ ] Keep its tasks in the database, with the API. Today they live in
+    memory, so after a restart a cancelled question is not known as such and
+    the next message may be taken as its answer.
 - [ ] **Always-on agent.** An agent that stays up and wakes on a schedule or
   an event, not only on a user message.
 - [>] **Sandbox on first use.** A turn starts the user's sandbox before the
@@ -166,23 +170,28 @@ Planned, not started. Each one is designed before it is built.
 - [ ] **Connect `CancellationToken`.** Nothing creates one today: a turn
   stops by cancelling its job. One token per turn, so one call can be
   stopped and the model told, without ending the turn. On its own branch.
-- [>] **Memory from the CLI.** `/memory` and `/memory <name>` show the
-  user's facts (PR 79). Left: write, change and delete them by hand, through
-  `AgentServer`. Open: routes over HTTP or only methods.
+- [>] **Memory from the CLI and the web** (see 5). `/memory` and
+  `/memory <name>` show the user's facts (PR 79). Left: write, change and
+  delete them by hand, through `AgentServer`. Open: routes over HTTP or only methods.
 - [ ] **Memory in MongoDB**, next to `LocalMemory`.
-- [ ] **Secrets of the skills.** Today a skill's secret is in the
+- [>] **Secrets of the skills.** `SkillSecret` names the keys and the values
+  come with the run (PR 89). Left: the value is still in the
   environment of every bash command and nothing cleans what a command
   prints. In order: the judge reads the whole command and can refuse it,
-  what a tool returns is cleaned of the real values, the credential travels
-  in `ctx` and not in the sandbox's environment.
+  then what a tool returns is cleaned of the real values.
 - [ ] **The API.** One agent per user, about 15,000 users; it keeps the
   cache of the skills and fills `ctx.skills`.
 - [ ] **Commands outside the CLI** (`/new`, `/resume`, the skills as
   commands) for other hosts.
 - [ ] **Evaluations**, after multi-agent.
 - [ ] **Memory "dream".** Tidy and merge the memory files between sessions.
-- [>] **`ask_user`:** questions with several answers are built. Left: an
-  unanswered question should not block the turn.
+- [x] **`ask_user`:** questions with several answers. A question left without
+  an answer is closed when the user writes something else, and the model is
+  told not to take it as permission.
+- [ ] **With `LocalSandbox` the model's commands run on the host**, so one
+  could write the user's permissions YAML (`~/.max_ai/permissions/`) and give
+  itself `always-approve`. Keep the file out of its reach, or always ask for
+  a call that names it.
 - [ ] Small: the repeat rule does not see two calls that alternate;
   `default.yml` still names `memory` in three rules; `SkillsCore.blocks()`
   is used only by tests.
@@ -191,7 +200,7 @@ Planned, not started. Each one is designed before it is built.
 
 Merged knowing these are open.
 
-With **images from tools**:
+**Files and long results of a host tool**:
 
 - [ ] A host tool (MCP) that returns a file before the sandbox was opened
   loses it: the model is told "could not be kept". Open the sandbox when a
@@ -199,7 +208,7 @@ With **images from tools**:
 - [ ] The same for a long result: before the sandbox is opened it is cut and
   not saved, so there is no copy to read.
 
-With **skill secrets**:
+**Skills**:
 
 - [ ] A sync that fails keeps the old photo, but the scripts of the skills
   still run without asking in an isolated sandbox, and the sync may have
@@ -212,6 +221,9 @@ Done in PR 80:
 
 Looked at and left as they are:
 
+- No save in the middle of a turn (decided 2026-12-11): the conversation is
+  saved once, when the turn ends. A program that dies in the middle loses
+  that turn.
 - A new sandbox whose first sync fails is not closed by the agent: another
   program of the same user may be using it, and Docker and E2B stop it by
   themselves.
@@ -229,6 +241,8 @@ Looked at and left as they are:
   reads. The server can do the same on its own. Skills are read only for
   now: taking one away would mean taking it out of the agent's JSON or
   YAML, which is left for later.
+- [ ] **Show what could not be connected.** The agent gives a
+  `ConnectionErrorEvent`; the CLI does not draw it.
 - [ ] Information shown twice.
 - [ ] A sidebar.
 - [ ] Tool calls shown by kind.
@@ -252,7 +266,7 @@ Looked at and left as they are:
   should name the session.
 - [ ] The CLI still reaches the sandbox and the agent by itself (it syncs
   the skills on its own); it should go through `AgentServer`.
-- [ ] Cached tokens in the usage line.
+- [x] Cached tokens in the usage line.
 - [ ] `bash` always asks: check the judge model setting.
 - [ ] The rule for files of keys, seen working in the CLI.
 
