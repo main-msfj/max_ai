@@ -1,10 +1,11 @@
 # Max AI
 
 Max AI is a Python framework (3.11+) for building tool-using LLM agents. One
-`Agent` instance serves many users: the conversation lives in a `RunContext`
-that your application keeps and saves, not in the agent. A built-in *harness*
-checks the agent when it is built, adds the tools it needs, decides which tool
-calls may run, and compacts the conversation when the context window fills.
+`Agent` instance serves one user, in as many conversations as they open: each
+conversation lives in a `RunContext` that your application keeps and saves, not
+in the agent. A built-in *harness* checks the agent when it is built, adds the
+tools it needs, decides which tool calls may run, and compacts the conversation
+when the context window fills.
 
 Status: alpha (0.1.0, unreleased). The core was rewritten in November 2026 and
 the API may still change. See [Status and known gaps](#status-and-known-gaps).
@@ -23,6 +24,7 @@ pip install "maxai[cli,embeddings,tracing,mongodb,e2b]"
 | `tracing` | OpenTelemetry SDK + OTLP exporter | sending traces to Langfuse or any OTLP backend |
 | `mongodb` | pymongo | `MongoDBSessionStore`, MongoDB quota store and knowledge |
 | `e2b` | e2b | `E2BSandbox` |
+| `a2a` | a2a-sdk | calling other agents (`A2AAgentConfig`) and being called (`A2AServer`) |
 
 For development: `uv sync --group dev`.
 
@@ -86,8 +88,9 @@ agent = Agent(
 
 ## Architecture
 
-One `Agent` is built once and serves every user. It keeps no conversation:
-each turn receives a `RunContext`, works on it and gives it back changed. The
+One `Agent` instance serves one user: it holds their permissions and their
+keys. For many users, build one instance for each from the same YAML. It keeps
+no conversation: each turn receives a `RunContext`, works on it and gives it back changed. The
 application decides where that context is stored.
 
 ```text
@@ -157,7 +160,7 @@ application decides where that context is stored.
                         ▼
  ┌──────────────────────────────────────────────┐
  │ 2. get ready                                 │
- │    bind the user's sandbox, sync the skills  │  once per user
+ │    look at the skills and background tasks   │  the sandbox opens when needed
  │    registry = yours + harness + MCP          │  first name wins
  │    permissions from the agent's policy       │
  │    system prompt from the layers             │
@@ -887,8 +890,6 @@ Planned, not started; order inside a group is not a commitment.
 
 - **Multi-agent:** an agent starts other agents and gathers their work, on
   the stateless `Agent`.
-- **A2A:** talk to agents of other frameworks over the Agent2Agent protocol,
-  as a client and as a server.
 - **Always-on agent:** an agent that stays up and wakes on a schedule or an
   event, not only on a user message.
 - **Any slow call to the background:** today only a bash command can be let
@@ -896,10 +897,6 @@ Planned, not started; order inside a group is not a commitment.
   should be let go the same way so the work goes on. Where the server runs
   tasks the client only stops waiting; where it does not, the host keeps the
   call open and tells the result when it comes (lost if the program closes).
-- **Sandbox on first use:** today a turn starts the user's sandbox before the
-  model is called, even for a greeting. Start it at the first tool that needs
-  it; the memory no longer needs it. Measure
-  the first message on Docker and E2B before building.
 
 **Later**
 
