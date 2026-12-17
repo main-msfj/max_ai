@@ -21,6 +21,7 @@ from ...errors.mcp import (
     MCPServerUnavailableError,
     MCPToolError,
 )
+from ...types.connection import ConnectionProblem
 from ...types.tools import ToolApprovalMode
 from ._model import MCPServerConfig, StdioMCPServerConfig
 from .task import CancelTask, GetTask, MCPTask, TaskParams, TasksExtension, TaskState
@@ -44,6 +45,7 @@ class _ManagedServer:
     connecting: asyncio.Task[None] | None = None  # The connection attempt in progress
     failed_at: float | None = None  # When the last attempt failed (time.monotonic()) and why.
     error: str | None = None
+    problem: ConnectionProblem | None = None  # the same, for who shows it; None: connected
 
 
 class MCPClientManager:
@@ -123,7 +125,7 @@ class MCPClientManager:
         await asyncio.shield(server.connecting)
 
     async def _open(self, server: _ManagedServer) -> None:
-        server.worker = None  # a dead connection is replaced
+        server.worker = server.problem = None  # a dead connection is replaced
 
         async def attempt() -> tuple[asyncio.Task[None], list[CoreTool]]:
             ready = asyncio.get_running_loop().create_future()
@@ -145,6 +147,10 @@ class MCPClientManager:
             if not isinstance(exc, Exception):
                 raise  # cancelled: not the server's fault
             server.failed_at = time.monotonic()
+            # A refused key was already noted when the server answered.
+            server.problem = (
+                server.problem or ConnectionProblem.of(exc) or ConnectionProblem.NOT_REACHED
+            )
             server.error = (
                 f"no answer within {timeout:g}s"
                 if isinstance(exc, TimeoutError)
@@ -153,7 +159,16 @@ class MCPClientManager:
             raise self._unavailable(server) from exc
         server.worker = worker
         server.tools = tools
-        server.failed_at = server.error = None
+        server.failed_at = server.error = server.problem = None
+
+    @staticmethod
+    def _answered(server: _ManagedServer, status: int) -> None:
+        """Note when ``server`` refuses the key, also in the middle of a turn.
+        Once connected, a 403 is about one tool, not about the key."""
+        if status == 401 or (status == 403 and server.worker is None):
+            server.problem = ConnectionProblem.KEY_REFUSED
+        elif status < 400:
+            server.problem = None
 
     @staticmethod
     def _unavailable(server: _ManagedServer) -> MCPServerUnavailableError:
@@ -166,7 +181,9 @@ class MCPClientManager:
     async def _serve(self, server: _ManagedServer, ready: asyncio.Future) -> None:
         try:
             extensions = [TasksExtension(self.task_wait)]
-            async with create_mcp_client(server.config, extensions) as client:
+            async with create_mcp_client(
+                server.config, extensions, lambda status: self._answered(server, status)
+            ) as client:
                 ready.set_result(await self._discover_server_tools(server.config, client))
                 # This task owns the connection; each call runs in its own
                 # subtask so parallel tool calls don't wait for each other.
@@ -235,10 +252,8 @@ class MCPClientManager:
                         future.set_exception(MCPConnectionLost("MCP connection closed"))
 
     async def connect_all(self) -> dict[str, MCPServerUnavailableError]:
-        """Connect every server in parallel; one failing never touches the others.
-
-        Returns the unavailable servers. Raises if one of them is ``required``.
-        """
+        """Connect every server in parallel and return the unavailable ones; one
+        failing never touches the others, nor the run."""
         server_ids = self.server_ids
         results = await asyncio.gather(
             *(self.connect(server_id) for server_id in server_ids),
@@ -250,10 +265,12 @@ class MCPClientManager:
                 failures[server_id] = result
             elif isinstance(result, BaseException):
                 raise result
-        for server_id, error in failures.items():
-            if self._servers[server_id].config.required:
-                raise error
         return failures
+
+    @property
+    def problems(self) -> dict[str, ConnectionProblem]:
+        """The servers that are not connected, each with why."""
+        return {key: server.problem for key, server in self._servers.items() if server.problem is not None}
 
     def get_tools(self) -> list[CoreTool]:
         return [tool for server in self._servers.values() for tool in server.tools]
@@ -263,7 +280,7 @@ class MCPClientManager:
         if server.connecting is not None:
             server.connecting.cancel()
             await asyncio.gather(server.connecting, return_exceptions=True)
-        server.failed_at = server.error = None
+        server.failed_at = server.error = server.problem = None
         worker = server.worker
         server.worker = None
         server.tools = []

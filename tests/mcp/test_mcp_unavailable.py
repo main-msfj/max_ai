@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-import pytest
 from mcp import Client
 from mcp.server import MCPServer
 
@@ -43,7 +42,7 @@ def manager_with(monkeypatch, clients, **config):
 
     attempts = {server_id: 0 for server_id in clients}
 
-    def create(server_config, extensions=None):
+    def create(server_config, extensions=None, on_status=None):
         attempts[server_config.server_id] += 1
         return clients[server_config.server_id]()
 
@@ -130,12 +129,6 @@ async def test_a_network_error_is_retried_within_one_connect(monkeypatch):
         assert attempts == {"flaky": 2, "broken": 1}
     finally:
         await manager.disconnect_all()
-
-
-async def test_a_required_server_fails_the_run(monkeypatch):
-    manager, _ = manager_with(monkeypatch, {"must": refuses}, must={"required": True})
-    with pytest.raises(MCPServerUnavailableError, match="connection refused"):
-        await manager.connect_all()
 
 
 async def test_concurrent_callers_share_one_attempt(monkeypatch):

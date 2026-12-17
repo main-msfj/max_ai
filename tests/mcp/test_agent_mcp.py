@@ -27,7 +27,7 @@ async def test_manager_uses_v2_client_for_multiple_servers(monkeypatch):
 
         servers[server_id] = server
 
-    monkeypatch.setattr(module, "create_mcp_client", lambda config, extensions=None: Client(servers[config.server_id]))
+    monkeypatch.setattr(module, "create_mcp_client", lambda config, extensions=None, on_status=None: Client(servers[config.server_id]))
     manager = MCPClientManager()
     for server_id in servers:
         manager.add_server(StdioMCPServerConfig(
@@ -65,7 +65,7 @@ async def test_agent_shares_one_mcp_connection_until_close(monkeypatch):
     # 1. Count the connections the agent opens.
     opened: list[str] = []
 
-    def connect(config, extensions=None):
+    def connect(config, extensions=None, on_status=None):
         opened.append(config.server_id)
         return Client(server)
 

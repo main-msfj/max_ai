@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ...errors.a2a import A2AAgentError, A2AConfigError, A2AError
+from ...types.connection import ConnectionProblem
 from ...types.run_context import RunContext
 from ._model import A2AAgentConfig, A2AAnswer, A2AState, A2ATask
 from .tool import A2ATool
@@ -35,6 +36,7 @@ class Remote:
     http: httpx.AsyncClient | None = None  # ours: closed with the manager
     client: Client | None = None  # None: not reached yet
     card: AgentCard | None = None  # what the agent says it is
+    problem: ConnectionProblem | None = None  # why it could not be used the last time
     opening: asyncio.Lock = field(default_factory=asyncio.Lock)  # one connection, however many calls
 
 
@@ -71,7 +73,9 @@ class A2AClientManager:
         config = remote.config
         http = self.http(config)
         try:
-            # 1. The card: what the agent is and where it is spoken to.
+            # 1. The card: what the agent is and where it is spoken to. Anyone may read
+            #    it, so a key that is missing is said now and not at the first message.
+            _ = config.headers
             card = await A2ACardResolver(http, config.url).get_agent_card()
             # 2. The card says how the agent is spoken to; the config says where. Of what
             #    this client speaks, only the addresses on the agent's own server are kept.
@@ -99,7 +103,9 @@ class A2AClientManager:
             )).create(card)
         except (SDKError, httpx.HTTPError, ValueError) as error:
             await http.aclose()
-            raise self.failed(config.agent_id, error) from error
+            failed = self.failed(config.agent_id, error)
+            remote.problem = remote.problem or ConnectionProblem.NOT_REACHED
+            raise failed from error
         except BaseException:
             await http.aclose()
             raise
@@ -115,11 +121,18 @@ class A2AClientManager:
             if http is not None:
                 await http.aclose()
 
+    @property
+    def problems(self) -> dict[str, ConnectionProblem]:
+        """The agents that could not be used, each with why."""
+        return {key: remote.problem for key, remote in self._remotes.items() if remote.problem is not None}
+
     async def get_tools(self) -> list[A2ATool]:
         """One tool for each agent that can be reached now; the others are
         left out and tried again the next time."""
         # 1. Every agent is reached at once: one that is down does not hold the others.
         remotes = list(self._remotes.values())
+        for remote in remotes:
+            remote.problem = None
         reached = await asyncio.gather(
             *(self.connect(remote.config.agent_id) for remote in remotes), return_exceptions=True,
         )
@@ -280,8 +293,9 @@ class A2AClientManager:
 
         return ClientCallContext(service_parameters=remote.config.headers or None)
 
-    @staticmethod
-    def failed(agent_id: str, error: Exception) -> A2AAgentError:
+    def failed(self, agent_id: str, error: Exception) -> A2AAgentError:
+        """``error`` as ours; when it is about the connection, it is kept for who shows it."""
+        self._remotes[agent_id].problem = ConnectionProblem.of(error)
         return A2AAgentError(f"Agent {agent_id!r} could not be used: {error}")
 
     @classmethod

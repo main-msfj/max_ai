@@ -37,7 +37,12 @@ from ..capabilities.mcp._model import (
 )
 from ..capabilities.stacks import NativePrompt
 from ..config import setting
-from ..core.event_type import CoreEvent, FatalErrorEvent, ModelStreamChunkEvent
+from ..core.event_type import (
+    ConnectionErrorEvent,
+    CoreEvent,
+    FatalErrorEvent,
+    ModelStreamChunkEvent,
+)
 from ..core.harness.hook import HarnessLoopHook, HarnessToolHook
 from ..core.harness.permission import AgentPolicy, Permissions
 from ..core.harness.rules import Harness
@@ -485,13 +490,17 @@ class Agent(ComponentBase[AgentSpec]):
             Harness.tools_total_rules(registry.tokens(counter))
             Harness.prompt_rules(counter.count_text(prompt), self.client.config.max_context_window)
             self._loop.measure(ctx, prompt, self.client, dispatcher)
+            # 5. What is not connected is told; the turn goes on without it.
+            told: set[tuple[str, str]] = set()
+            for event in self._not_connected(told):
+                yield event
         except Exception as error:
             state.finish_reason = "error"
             yield FatalErrorEvent(
                 source=self.name, error_message=str(error), error_type=type(error).__name__
             )
             raise
-        # 5. The loop; while it goes, its dispatcher can be told from outside.
+        # 6. The loop; while it goes, its dispatcher can be told from outside.
         events = self._loop.run(
             ctx, prompt, self.client, dispatcher, stream=stream, hook=loop_hook,
             state=state, output_format=self.output_format,
@@ -499,6 +508,23 @@ class Agent(ComponentBase[AgentSpec]):
         )
         async for event in events:
             yield event
+        # 7. What stopped working meanwhile: a key that ended in the middle of the turn.
+        for event in self._not_connected(told):
+            yield event
+
+    def _not_connected(self, told: set[tuple[str, str]]) -> list[ConnectionErrorEvent]:
+        """One event for each MCP server and remote agent that is not connected
+        and is not in ``told`` yet."""
+        events = [
+            ConnectionErrorEvent(source=self.name, kind="mcp", name=name, problem=problem)
+            for name, problem in self._mcp.problems.items()
+        ] + [
+            ConnectionErrorEvent(source=self.name, kind="a2a", name=name, problem=problem)
+            for name, problem in self._a2a.problems.items()
+        ]
+        new = [event for event in events if (event.kind, event.name) not in told]
+        told.update((event.kind, event.name) for event in new)
+        return new
 
     def send_to_background(self, ctx: RunContext) -> None:
         """Stop waiting for the command the turn of ``ctx`` is running: it

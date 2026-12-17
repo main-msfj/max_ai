@@ -45,9 +45,6 @@ class MCPServerConfig(BaseModel):
     # Trusted: believe what the server says about its own tools (read-only,
     # destructive). Otherwise only this config decides what needs approval.
     trusted: bool = False
-    # Required: a run fails if this server is unavailable. Otherwise the run
-    # goes on and the server's tools answer that it is unavailable.
-    required: bool = False
 
     @field_validator("server_id")
     @classmethod

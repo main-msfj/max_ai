@@ -203,7 +203,7 @@ async def test_manager_connect_discovers_tools_and_resources(monkeypatch: pytest
             return CallToolResult(content=[TextContent(type="text", text="done")])
 
     client = FakeClient()
-    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None: client)
+    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None, on_status=None: client)
     manager = MCPClientManager()
     manager.add_server(HTTPServerConfig(
         server_id="docs", url="http://localhost:3000/mcp", trusted=True,
@@ -337,7 +337,7 @@ async def test_a_cancellation_inside_the_client_is_a_connection_error(monkeypatc
         async def call_tool(self, name, arguments, read_timeout_seconds=None, progress_callback=None):
             raise asyncio.CancelledError  # what the transport does when the stream breaks
 
-    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None: DroppingClient())
+    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None, on_status=None: DroppingClient())
     manager = MCPClientManager()
     manager.add_server(HTTPServerConfig(server_id="web", url="http://localhost:3000/mcp"))
     await manager.connect("web")
@@ -378,7 +378,7 @@ async def test_only_read_only_calls_are_sent_again_after_a_drop(monkeypatch):
                 raise asyncio.CancelledError  # the stream broke mid-call
             return CallToolResult(content=[TextContent(type="text", text="done")])
 
-    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None: DropsOnce())
+    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None, on_status=None: DropsOnce())
     manager = MCPClientManager(retry=RetryPolicy(base_delay=0))
     manager.add_server(HTTPServerConfig(server_id="web", url="http://localhost:3000/mcp"))
     await manager.connect("web")
