@@ -554,9 +554,17 @@ def task_drop(request: Json) -> Json:
     """The harness stopped waiting for a command and nobody wants it: stop it
     and remove what it left."""
     waited = inside(request["folder"], WAITED + request["token"])
+    # 1. Stop it, if it still runs.
     if os.path.isdir(waited):
         stop(waited)
-        shutil.rmtree(waited, ignore_errors=True)
+    # 2. Its watcher still writes in the folder until it leaves: up to two seconds for it.
+    for _ in range(100):
+        watcher = get(waited, "watcher")
+        if not os.path.isdir(waited) or (watcher is not None and not alive(watcher)):
+            break
+        time.sleep(WAIT_SECONDS)
+    # 3. Nobody writes there any more: nothing is left of it.
+    shutil.rmtree(waited, ignore_errors=True)
     return {}
 
 

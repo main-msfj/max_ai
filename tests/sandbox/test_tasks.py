@@ -317,6 +317,20 @@ async def test_a_waited_command_is_not_one_of_the_sessions_tasks(tmp_path):
     assert await sandbox.start_task("s1", "true", str(tmp_path)) == "4"
 
 
+async def test_dropping_a_command_waits_for_its_watcher_to_leave(tmp_path):
+    sandbox = await box(tmp_path)
+    folder = Path(str(sandbox.layout.tasks)) / "s1" / "waited-tok1"
+    folder.mkdir(parents=True)
+    # A watcher that takes half a second to leave, of a command that already ended.
+    watcher = await asyncio.create_subprocess_exec("sleep", "0.5")
+    (folder / "watcher").write_text(str(watcher.pid))
+    (folder / "exit").write_text('{"reason": "done", "code": 0}')
+    await sandbox.drop_task("s1", "tok1")
+    with pytest.raises(ProcessLookupError):
+        os.kill(watcher.pid, 0)
+    assert folders(sandbox) == []
+
+
 async def test_a_command_nobody_waits_for_any_more_is_kept_or_dropped(tmp_path):
     sandbox = await box(tmp_path)
     # 1. Kept: it goes on as the next task, and ends by itself with its code.
