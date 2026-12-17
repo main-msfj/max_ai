@@ -233,7 +233,31 @@ async def test_a_cancel_during_the_save_waits_until_the_turn_is_saved(serve, mon
     turn = asyncio.create_task(server.turn("t1", "hi"))
     await saving.wait()
     turn.cancel()
+    await asyncio.sleep(0.05)
+    turn.cancel()  # a second one does not cut the wait either
     with pytest.raises(asyncio.CancelledError):
         await turn
     saved = await server.store.load("a2a", "t1")
     assert [m.text() for m in saved.messages] == ["hi", "Here."]
+
+
+async def test_after_a_restart_the_conversation_alone_answers_the_question(serve):
+    ask = asks("ask_user", questions=[{"question": "Which dates?"}])
+    server, manager = serve(Agent("a", "d", "i", FakeClient(ask, say("Booked."))))
+    asked = await tell(manager, "book Madrid")
+    server._asked.clear()  # what a new server knows
+    assert (await tell(manager, "May", context_id=asked.context_id)).text == "Booked."
+    saved = await server.store.load("a2a", asked.context_id)
+    assert "May" in next(m.text() for m in saved.messages if m.role == "tool")
+
+
+async def test_a_reply_to_an_old_task_never_answers_the_question_of_a_newer_one(serve):
+    first, second = (asks("ask_user", questions=[{"question": q}]) for q in ("Which dates?", "Which hotel?"))
+    second.tool_calls[0].id = "c-second"
+    server, manager = serve(Agent("a", "d", "i", FakeClient(first, second, say("Let me see."))))
+    old = await tell(manager, "book Madrid")
+    new = await tell(manager, "a hotel instead", context_id=old.context_id)
+    assert new.text == "Which hotel?" and new.task_id != old.task_id
+    await tell(manager, "May", task_id=old.task_id)
+    saved = await server.store.load("a2a", old.context_id)
+    assert not any("May" in m.text() for m in saved.messages if m.role == "tool")

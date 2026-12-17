@@ -264,6 +264,7 @@ class A2AClientManager:
         try:
             found = await self._client(remote).get_task(GetTaskRequest(id=task_id), context=self._context(remote))
         except TaskNotFoundError:
+            remote.problem = None  # it answered: the key works
             return None
         except (SDKError, httpx.HTTPError, ValueError) as error:
             raise self.failed(agent_id, error) from error

@@ -9,7 +9,7 @@ import logging
 import typing as t
 import weakref
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from urllib.parse import urlsplit
 
 from a2a.helpers.proto_helpers import get_data_parts, new_task_from_user_message, new_text_part
@@ -70,6 +70,7 @@ class A2AServer(AgentExecutor):
         self.secret = secret  # what a caller must send; None: only for this machine
         self.store = store or AgentServer.own_store(agent.name)  # the conversations
         self.user_id = validate_id("user_id", user_id)
+        self._asked: dict[str, str] = {}  # conversation -> the task whose question waits
         # One message at a time in each conversation.
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         # 1. The address others use; with "/" at the end: a redirect is not followed.
@@ -154,7 +155,12 @@ class A2AServer(AgentExecutor):
         try:
             said = self.read(message)
             async with self._locks.setdefault(talk_id, asyncio.Lock()):
-                asks, text = await self.turn(talk_id, said, answering=context.current_task is not None)
+                # Only the task that asked is answered; after a restart nobody knows which one it was.
+                owner = self._asked.get(talk_id)
+                asks, text = await self.turn(talk_id, said, answering=owner in (None, context.task_id))
+                self._asked.pop(talk_id, None)
+                if asks:
+                    self._asked[talk_id] = context.task_id or ""
         except NotHeard as error:
             await task.reject(task.new_agent_message([new_text_part(str(error))]))
             return
@@ -217,7 +223,11 @@ class A2AServer(AgentExecutor):
             try:
                 await asyncio.shield(saving)
             except asyncio.CancelledError:
-                await asyncio.wait({saving})
+                while not saving.done():
+                    with suppress(asyncio.CancelledError):  # cancelled again: it still waits
+                        await asyncio.wait({saving})
+                if (error := saving.exception()) is not None:
+                    logger.error("A cancelled turn could not be saved", exc_info=error)
                 raise
         return bool(asked), asked or runs[-1].text
 
