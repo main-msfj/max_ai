@@ -14,7 +14,7 @@ from .knowledge import CoreKnowledgeRegistry
 from .layer import CoreLayer
 from .middleware import CoreMiddleware, ModelCall
 from .quota_store import CoreQuotaStore
-from .secret import Secret
+from .secret import A2ASecret, MCPSecret, SkillSecret
 from .session_store import CoreSessionStore
 from .tools import CoreTool, ToolContext
 
@@ -29,7 +29,9 @@ __all__ = [
     "ModelCall",
     "CoreQuotaStore",
     "CoreSessionStore",
-    "Secret",
+    "A2ASecret",
+    "MCPSecret",
+    "SkillSecret",
     "CoreTool",
     "CoreKnowledgeRegistry",
     "ToolContext",

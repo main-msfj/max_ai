@@ -9,6 +9,7 @@ import subprocess
 import pytest
 from dotenv import load_dotenv
 
+from max_ai.base import SkillSecret
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.sandbox.docker import DockerSandbox
 from max_ai.capabilities.sandbox.local import LocalSandbox
@@ -54,8 +55,7 @@ async def pieces(request, tmp_path, monkeypatch):
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: hello\ndescription: Say hello from the sandbox\n---\n")
     (skill / "run.sh").write_text(SCRIPT)
-    monkeypatch.setenv("MY_GREETING", "hola")
-    skills = LocalSkills(str(tmp_path / "source"), ["hello"], skill_env={"GREETING": "MY_GREETING"})
+    skills = LocalSkills(str(tmp_path / "source"), ["hello"], secret=SkillSecret(keys=["GREETING"]))
 
     # 2. Environment: this user's sandbox, with the skills in it.
     if request.param == "local":
@@ -63,7 +63,7 @@ async def pieces(request, tmp_path, monkeypatch):
         shared = LocalSandbox(root=str(tmp_path / "env"))
     else:
         shared = DockerSandbox()
-    sandbox = shared.bind(f"test-all-{request.param}", skills.variables())
+    sandbox = shared.bind(f"test-all-{request.param}", skills.variables({"GREETING": "hola"}))
     await sandbox.prepare()
     assert await skills.sync(sandbox) == ["hello"]
 

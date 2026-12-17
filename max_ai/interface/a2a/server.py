@@ -28,7 +28,7 @@ from ...agents.agent import Agent
 from ...background import BackgroundWatcher
 from ...base.loop import LoopState
 from ...base.sandbox import TaskStatus
-from ...base.secret import Secret
+from ...base.secret import A2ASecret
 from ...base.session_store import CoreSessionStore, validate_id
 from ...capabilities.a2a import A2AAgentConfig
 from ...capabilities.loop import ReactLoop
@@ -62,12 +62,15 @@ class A2AServer(AgentExecutor):
     NO_ANSWER: t.ClassVar[str] = "The agent ended without an answer."
 
     def __init__(
-        self, agent: Agent, url: str, *, secret: Secret | None = None,
+        self, agent: Agent, url: str, *, secret: A2ASecret | None = None,
         skills: Mapping[str, str] | None = None, store: CoreSessionStore | None = None,
-        user_id: str = "a2a",
+        user_id: str = "a2a", deps: Mapping[str, t.Any] | None = None,
+        secrets: Mapping[str, str | None] | None = None,
     ) -> None:
         self.agent = agent
         self.secret = secret  # what a caller must send; None: only for this machine
+        self.deps = deps  # given to the agent in every turn, as they are
+        self.secrets = {name: value for name, value in (secrets or {}).items() if value}  # ours and the agent's
         self.store = store or AgentServer.own_store(agent.name)  # the conversations
         self.user_id = validate_id("user_id", user_id)
         self._asked: dict[str, str] = {}  # conversation -> the task whose question waits
@@ -78,7 +81,7 @@ class A2AServer(AgentExecutor):
         if secret is None and urlsplit(self.url).hostname not in A2AAgentConfig.LOCAL:
             raise A2AConfigError("An agent others can reach needs a secret: only localhost goes without one.")
         if secret is not None:
-            secret.headers()  # its value is missing: said now, not at the first call
+            secret.headers(self.secrets)  # its value is missing: said now, not at the first call
         # 2. The card is for anyone to read; a message needs the secret. It names one skill at least.
         card = self.card(skills or {agent.name: agent.description})
         self._handler = DefaultRequestHandlerV2(self, InMemoryTaskStore(), card)
@@ -109,7 +112,7 @@ class A2AServer(AgentExecutor):
                 host, _ = scope.get("client") or ("", 0)
                 allowed = host in A2AAgentConfig.LOCAL and "origin" not in headers
             else:
-                ((name, value),) = self.secret.headers().items()
+                ((name, value),) = self.secret.headers(self.secrets).items()
                 allowed = hmac.compare_digest(headers.get(name, "").encode(), value.encode())
             if not allowed:
                 await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
@@ -208,9 +211,11 @@ class A2AServer(AgentExecutor):
         if ctx.compaction.compactions >= setting.harness_session_compactions:
             raise NotHeard(AgentServer.FULL)
         await self.hear(ctx, said, answering)
-        # 2. The agent works.
+        # 2. The agent works, with the keys of this server.
         runs: list[LoopState] = []  # each keeps what its compactions took out, for the store
         try:
+            if self.secrets:
+                await self.agent.use_secrets(self.secrets)
             asked = await self.work(ctx, runs)
         except BaseException:
             # Failed or cancelled: every open call gets its answer, so the conversation can go on.
@@ -253,7 +258,7 @@ class A2AServer(AgentExecutor):
         """Run the agent until it answers or asks. Its question, or nothing."""
         denied = 0
         runs.append(LoopState())
-        events = self.agent.run_stream_events(None, ctx, state=runs[-1])
+        events = self.agent.run_stream_events(None, ctx, state=runs[-1], deps=self.deps)
         while True:
             async for _ in events:
                 pass
@@ -281,8 +286,8 @@ class A2AServer(AgentExecutor):
             # 5. The turn goes on, or another one tells the model what ended.
             runs.append(LoopState())
             events = (
-                self.agent.run_stream_events(None, ctx, state=runs[-1]) if waits
-                else self.agent.tell_background(ctx, state=runs[-1])
+                self.agent.run_stream_events(None, ctx, state=runs[-1], deps=self.deps) if waits
+                else self.agent.tell_background(ctx, state=runs[-1], deps=self.deps)
             )
 
     async def ended(self, ctx: RunContext) -> bool:

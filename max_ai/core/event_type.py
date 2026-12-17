@@ -322,11 +322,12 @@ class ToolAutoApprovalEvent(ToolEvent):
 #  Error Events
 # -------- -----------------------------------------------------------
 class ConnectionErrorEvent(ErrorsEvent):
-    """An MCP server or a remote agent is not connected; the turn goes on without it."""
+    """An MCP server or a remote agent is not connected, or the skills miss a
+    key; the turn goes on without it."""
 
     EVENT_TYPE = "connection_error"
-    kind: t.Literal["mcp", "a2a"]
-    name: str = Field(..., description="Its server_id or its agent_id")
+    kind: t.Literal["mcp", "a2a", "skill"]
+    name: str = Field(..., description="Its server_id, its agent_id, or the name of the key the skills miss")
     problem: ConnectionProblem
 
 

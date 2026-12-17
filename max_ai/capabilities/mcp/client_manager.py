@@ -46,6 +46,7 @@ class _ManagedServer:
     failed_at: float | None = None  # When the last attempt failed (time.monotonic()) and why.
     error: str | None = None
     problem: ConnectionProblem | None = None  # the same, for who shows it; None: connected
+    used: dict[str, str] = field(default_factory=dict[str, str], repr=False)  # the keys it last connected with
     refusals: int = 0  # how many times it refused the key: a call that began before one does not hide it
 
 
@@ -71,6 +72,7 @@ class MCPClientManager:
         self.max_timeout = max_timeout
         self.task_wait = task_wait  # seconds to wait for a task before leaving it running
         self._servers: dict[str, _ManagedServer] = {}
+        self._secrets: t.Mapping[str, str] = {}  # the keys of the run: only in memory
         self.retry = retry or RetryPolicy()
         # A stdio server is a program run on this machine. None allows any
         # command; a list allows only those (an empty one, none at all).
@@ -79,6 +81,16 @@ class MCPClientManager:
     @property
     def server_ids(self) -> list[str]:
         return list(self._servers)
+
+    async def use_secrets(self, secrets: t.Mapping[str, str]) -> None:
+        """The keys to connect with from now. A server whose key changed is
+        closed: it connects again with the new one, without waiting for its retry."""
+        self._secrets = secrets
+        for server_id, server in self._servers.items():
+            # Compared with what it connected with: a change cut half way is finished next time.
+            secret = server.config.secret
+            if secret is not None and server.used != secret.found(secrets):
+                await self.disconnect(server_id)
 
     def add_server(self, config: MCPServerConfig) -> None:
         if not isinstance(config, MCPServerConfig) or type(config) is MCPServerConfig:
@@ -181,8 +193,10 @@ class MCPClientManager:
     async def _serve(self, server: _ManagedServer, ready: asyncio.Future) -> None:
         try:
             extensions = [TasksExtension(self.task_wait)]
+            if server.config.secret is not None:
+                server.used = server.config.secret.found(self._secrets)
             async with create_mcp_client(
-                server.config, extensions, lambda status: self._answered(server, status)
+                server.config, self._secrets, extensions, lambda status: self._answered(server, status)
             ) as client:
                 ready.set_result(await self._discover_server_tools(server.config, client))
                 # This task owns the connection; each call runs in its own

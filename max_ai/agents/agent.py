@@ -53,6 +53,7 @@ from ..core.model.agent import AgentSpec
 from ..core.model.json_schema import model_from_schema, schema_of
 from ..core.tool import ToolDispatcher, ToolRegistry
 from ..errors.middleware import StopRun
+from ..types.connection import ConnectionProblem
 from ..types.run_context import RunContext
 
 AnyClient = CoreLLMClient[t.Any]
@@ -206,6 +207,7 @@ class Agent(ComponentBase[AgentSpec]):
 
         # 3. The remote agents, reached when a run first needs them.
         self._a2a = A2AClientManager()
+        self._secrets: dict[str, str] = {}  # see use_secrets
         for remote in self.a2a:
             self._a2a.add_agent(remote)
 
@@ -231,11 +233,17 @@ class Agent(ComponentBase[AgentSpec]):
         self,
         task: UserInput | None = None,
         ctx: RunContext | None = None,
+        *,
+        deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
     ) -> LoopState:
         """Run one turn to its end. The answer is ``state.message``, why it
-        ended ``state.finish_reason``; the conversation stays in ``ctx``."""
+        ended ``state.finish_reason``; the conversation stays in ``ctx``.
+
+        ``deps`` are your own objects, for the tools of this turn (``tool_ctx.deps``).
+        ``secrets`` are the keys the configs name, as in ``use_secrets``."""
         state = LoopState()
-        async for _ in self.run_stream_events(task, ctx, state=state):
+        async for _ in self.run_stream_events(task, ctx, state=state, deps=deps, secrets=secrets):
             pass
         return state
 
@@ -245,9 +253,13 @@ class Agent(ComponentBase[AgentSpec]):
         ctx: RunContext | None = None,
         *,
         state: LoopState | None = None,
+        deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
     ) -> AsyncGenerator[str]:
         """Run one turn and give out only the text of the answer, as the model writes it."""
-        events = self.run_stream_events(task, ctx, state=state, stream=True)
+        events = self.run_stream_events(
+            task, ctx, state=state, stream=True, deps=deps, secrets=secrets
+        )
         async for event in events:
             if isinstance(event, ModelStreamChunkEvent) and event.chunk:
                 yield event.chunk
@@ -259,12 +271,27 @@ class Agent(ComponentBase[AgentSpec]):
         *,
         state: LoopState | None = None,
         stream: bool = False,
+        deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """Run one turn and give out what happens. ``task`` is what the user
         says now: text, an image, or a list of them; None goes on with ``ctx``
         (an approval was answered). ``state`` is filled with how the turn ended."""
-        async for event in self._events(task, ctx, state or LoopState(), stream):
+        async for event in self._events(task, ctx, state or LoopState(), stream, deps, secrets):
             yield event
+
+    async def use_secrets(self, secrets: t.Mapping[str, str | None]) -> None:
+        """The keys the agent works with from now, all of them: what each MCP
+        server, remote agent and skill named in its config. ``run(secrets=...)``
+        calls it. They stay in memory until others come, and are never stored."""
+        self._secrets = {name: value for name, value in secrets.items() if value}
+        self._a2a.use_secrets(self._secrets)
+        # A sandbox already open too: its next command reads the new keys.
+        if self.skills is not None:
+            for box in self._boxes.values():
+                box.variables = self.skills.variables(self._secrets)
+        async with self._mcp_lock:
+            await self._mcp.use_secrets(self._secrets)
 
     async def say(self, ctx: RunContext, message: UserInput) -> None:
         """Leave what the user says in ``ctx.inbox``, each image made to fit: the
@@ -333,11 +360,15 @@ class Agent(ComponentBase[AgentSpec]):
             await box.stop_task(ctx.session_id, task.id)
 
     async def tell_background(
-        self, ctx: RunContext, *, state: LoopState | None = None, stream: bool = False
+        self, ctx: RunContext, *, state: LoopState | None = None, stream: bool = False,
+        deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """The turn that tells the model the background tasks that ended; no
         turn when another one told them meanwhile."""
-        events = self._events(None, ctx, state or LoopState(), stream, only_if=lambda: self._ended(ctx))
+        events = self._events(
+            None, ctx, state or LoopState(), stream, deps, secrets, only_if=lambda: self._ended(ctx)
+        )
         async for event in events:
             yield event
 
@@ -350,11 +381,15 @@ class Agent(ComponentBase[AgentSpec]):
         ctx: RunContext | None,
         state: LoopState,
         stream: bool,
+        deps: t.Mapping[str, t.Any] | None,
+        secrets: t.Mapping[str, str | None] | None,
         only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """One turn, counted while it runs so ``close()`` can wait for it."""
         with self._counted():
-            async for item in self._turn(task, ctx, state, stream, only_if):
+            if secrets is not None:
+                await self.use_secrets(secrets)
+            async for item in self._turn(task, ctx, state, stream, deps, only_if):
                 yield item
 
     @contextmanager
@@ -419,6 +454,7 @@ class Agent(ComponentBase[AgentSpec]):
         ctx: RunContext | None,
         state: LoopState,
         stream: bool,
+        deps: t.Mapping[str, t.Any] | None,
         only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """One turn over ``ctx``: each step below is one small method.
@@ -437,7 +473,7 @@ class Agent(ComponentBase[AgentSpec]):
                 said = ctx.inbox[-1]
             # 3. The turn, with the middlewares around all of it.
             try:
-                async for event in self._chain.turn(ctx, lambda: self._steps(ctx, state, stream)):
+                async for event in self._chain.turn(ctx, lambda: self._steps(ctx, state, stream, deps)):
                     yield event
             except StopRun as error:
                 # A middleware ended it: nothing is kept for the next turn.
@@ -461,7 +497,9 @@ class Agent(ComponentBase[AgentSpec]):
                     self._used[ctx.user_id] = time.monotonic()
                     await self._keep(box, ctx)
 
-    async def _steps(self, ctx: RunContext, state: LoopState, stream: bool) -> AsyncGenerator[CoreEvent]:
+    async def _steps(
+        self, ctx: RunContext, state: LoopState, stream: bool, deps: t.Mapping[str, t.Any] | None
+    ) -> AsyncGenerator[CoreEvent]:
         """What a turn does: get ready, then the loop. A failure while
         getting ready ends like one in the loop: an event, then the error."""
         try:
@@ -479,7 +517,7 @@ class Agent(ComponentBase[AgentSpec]):
             loop_hook = HarnessLoopHook(
                 memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper
             )
-            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook)
+            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps)
             self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
             # 3. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
@@ -518,14 +556,18 @@ class Agent(ComponentBase[AgentSpec]):
             yield event
 
     def _not_connected(self, told: set[tuple[str, str]]) -> list[ConnectionErrorEvent]:
-        """One event for each MCP server and remote agent that is not connected
-        and is not in ``told`` yet."""
+        """One event for each MCP server and remote agent that is not connected,
+        and each key the skills miss, that is not in ``told`` yet."""
+        secret = self.skills.secret if self.skills is not None else None
         events = [
             ConnectionErrorEvent(source=self.name, kind="mcp", name=name, problem=problem)
             for name, problem in self._mcp.problems.items()
         ] + [
             ConnectionErrorEvent(source=self.name, kind="a2a", name=name, problem=problem)
             for name, problem in self._a2a.problems.items()
+        ] + [
+            ConnectionErrorEvent(source=self.name, kind="skill", name=name, problem=ConnectionProblem.MISSING_KEY)
+            for name in (secret.missing(self._secrets) if secret is not None else ())
         ]
         new = [event for event in events if (event.kind, event.name) not in told]
         told.update((event.kind, event.name) for event in new)
@@ -559,9 +601,11 @@ class Agent(ComponentBase[AgentSpec]):
             # 1. Made ready the first time, and again after it was idle.
             box = self._boxes.get(ctx.user_id)
             if box is None:
-                variables = self.skills.variables() if self.skills is not None else None
-                box = self.sandbox.bind(ctx.user_id, variables)
+                box = self.sandbox.bind(ctx.user_id)
                 await box.prepare()
+            # The keys of the skills as they are now: each command reads them when it starts.
+            if self.skills is not None:
+                box.variables = self.skills.variables(self._secrets)
             # 2. Under the lock: two turns of the user never install at once.
             if sync:
                 await self._sync_skills(box, ctx)
@@ -710,7 +754,8 @@ class Agent(ComponentBase[AgentSpec]):
         return registry
 
     async def _dispatcher(
-        self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext, loop_hook: HarnessLoopHook
+        self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext,
+        loop_hook: HarnessLoopHook, deps: t.Mapping[str, t.Any] | None = None,
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules.
         ``box`` is the sandbox when the turn opened it already; else a tool opens it."""
@@ -726,7 +771,7 @@ class Agent(ComponentBase[AgentSpec]):
             context_window=self.client.config.max_context_window,
         )
         return ToolDispatcher(
-            registry, box, hook=hook, middleware=self._chain, skills=loaded,
+            registry, box, deps=dict(deps or {}), hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
             open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
         )

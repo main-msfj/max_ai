@@ -411,7 +411,7 @@ class MaxAIApp(App[None]):
         if skills is None or sandbox is None:
             return
         try:
-            box = sandbox.bind(self.user_id, skills.variables())
+            box = sandbox.bind(self.user_id)
             await box.prepare()
             await skills.sync(box)
             installed = await box.installed_skills()
@@ -2415,6 +2415,8 @@ async def run_cli(
     store: CoreSessionStore | None = None,
     user_id: str | None = None,
     session_id: str | None = None,
+    deps: t.Mapping[str, t.Any] | None = None,
+    secrets: t.Mapping[str, str | None] | None = None,
 ) -> None:
     """Run the Textual interface for an already configured agent.
 
@@ -2423,14 +2425,15 @@ async def run_cli(
     and ``/resume`` (or ``session_id``) continues a saved one. Without a
     ``store`` they are kept in a SQLite file of the agent in the user's folder
     (``AgentServer.own_store``). ``show_thinking`` sets the initial state;
-    ctrl+t or /thinking toggles it. The agent is closed when the CLI ends.
+    ctrl+t or /thinking toggles it. ``deps`` and ``secrets`` are those of
+    ``agent.run``, for every turn. The agent is closed when the CLI ends.
     """
     # 1. No store given: the agent's own file in the user's folder, closed with the CLI.
     own = None
     if store is None:
         store = own = AgentServer.own_store(agent.name)
     # 2. The server runs the agent for the CLI, in this process: it keeps the spans too.
-    served = AgentServer(agent, store, user_id or "user")
+    served = AgentServer(agent, store, user_id or "user", deps=deps, secrets=secrets)
     served.start()
     app = MaxAIApp(
         agent, show_thinking=show_thinking, user_id=user_id, session_id=session_id, server=served,
@@ -2456,10 +2459,13 @@ def cli(
     store: CoreSessionStore | None = None,
     user_id: str | None = None,
     session_id: str | None = None,
+    deps: t.Mapping[str, t.Any] | None = None,
+    secrets: t.Mapping[str, str | None] | None = None,
 ) -> None:
     """``run_cli`` for a plain script: ``cli(agent)``, with no ``await`` to write."""
     asyncio.run(run_cli(
         agent, show_thinking=show_thinking, store=store, user_id=user_id, session_id=session_id,
+        deps=deps, secrets=secrets,
     ))
 
 

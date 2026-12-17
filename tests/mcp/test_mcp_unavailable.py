@@ -42,7 +42,7 @@ def manager_with(monkeypatch, clients, **config):
 
     attempts = {server_id: 0 for server_id in clients}
 
-    def create(server_config, extensions=None, on_status=None):
+    def create(server_config, *_):
         attempts[server_config.server_id] += 1
         return clients[server_config.server_id]()
 

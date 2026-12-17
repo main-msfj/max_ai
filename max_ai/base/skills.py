@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import io
-import os
 import tarfile
+import typing as t
 from abc import ABC, abstractmethod
 
 from pydantic import BaseModel
@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from ..errors.skills import SkillError
 from .component import ComponentBase
 from .sandbox import SandboxCore
+from .secret import SkillSecret
 
 
 class SkillsCore(ComponentBase[BaseModel], ABC):
@@ -20,10 +21,9 @@ class SkillsCore(ComponentBase[BaseModel], ABC):
 
     component_type = "skills"
 
-    def __init__(self, skills: list[str], skill_env: dict[str, str] | None = None) -> None:
+    def __init__(self, skills: list[str], secret: SkillSecret | None = None) -> None:
         self.skills = list(skills)
-        # {"NAME_INSIDE_THE_SKILL": "NAME_IN_MY_ENVIRONMENT"}
-        self.skill_env = dict(skill_env or {})
+        self.secret = secret  # the keys their commands need; None: none
 
     @abstractmethod
     async def get_or_update_key(self, name: str) -> str:
@@ -38,20 +38,10 @@ class SkillsCore(ComponentBase[BaseModel], ABC):
         once writes it here."""
         return {name: await self.get_or_update_key(name) for name in self.skills}
 
-    def variables(self) -> dict[str, str]:
-        """The values the skills need, under the names they use. They go to
-        ``sandbox.bind(identifier, variables)``."""
-        found: dict[str, str] = {}
-        missing: list[str] = []
-        for inside, mine in self.skill_env.items():
-            value = os.getenv(mine)
-            if value is None:
-                missing.append(mine)
-            else:
-                found[inside] = value
-        if missing:
-            raise SkillError(f"not set in the environment: {', '.join(missing)}")
-        return found
+    def variables(self, given: t.Mapping[str, str]) -> dict[str, str]:
+        """What the commands of the skills see, for ``sandbox.bind(identifier,
+        variables)``: the keys that were given. One that is missing stops nothing."""
+        return self.secret.found(given) if self.secret is not None else {}
 
     async def sync(self, sandbox: SandboxCore) -> list[str]:
         """Install in ``sandbox`` the skills that are missing or changed, and

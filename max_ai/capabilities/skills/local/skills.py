@@ -7,8 +7,9 @@ import io
 import tarfile
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
+from ....base.secret import SkillSecret
 from ....base.session_store import validate_id
 from ....base.skills import SkillsCore
 from ....errors.skills import SkillError
@@ -17,7 +18,7 @@ from ....errors.skills import SkillError
 class LocalSkillsConfig(BaseModel):
     path: str
     skills: list[str]
-    skill_env: dict[str, str] = Field(default_factory=dict)
+    secret: SkillSecret | None = None
 
 
 class LocalSkills(SkillsCore):
@@ -28,17 +29,17 @@ class LocalSkills(SkillsCore):
     component_provider_override = "max_ai.capabilities.skills.local.LocalSkills"
 
     def __init__(
-        self, path: str, skills: list[str], skill_env: dict[str, str] | None = None
+        self, path: str, skills: list[str], secret: SkillSecret | None = None
     ) -> None:
-        super().__init__(skills, skill_env)
+        super().__init__(skills, secret)
         self.path = path
 
     def _to_config(self) -> LocalSkillsConfig:
-        return LocalSkillsConfig(path=self.path, skills=self.skills, skill_env=self.skill_env)
+        return LocalSkillsConfig(path=self.path, skills=self.skills, secret=self.secret)
 
     @classmethod
     def _from_config(cls, config: LocalSkillsConfig) -> LocalSkills:
-        return cls(path=config.path, skills=config.skills, skill_env=config.skill_env)
+        return cls(path=config.path, skills=config.skills, secret=config.secret)
 
     async def get_or_update_key(self, name: str) -> str:
         digest = hashlib.sha256()

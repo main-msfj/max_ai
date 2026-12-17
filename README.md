@@ -469,37 +469,52 @@ keeps the tool out of the prompt until found with `search_tools`.
 ### MCP
 
 ```python
-import os
-
-from max_ai.base import Secret
+from max_ai.base import MCPSecret
 from max_ai.capabilities.mcp import HTTPServerConfig, StdioMCPServerConfig
 
 mcp = [
     # A server reached by URL: the key goes in a header of every request.
     HTTPServerConfig(
         server_id="docs", url="https://example.com/mcp",
-        secret=Secret(type="bearer", keys={"DOCS_TOKEN": os.getenv("DOCS_TOKEN")}),
+        secret=MCPSecret(type="bearer", keys=["DOCS_TOKEN"]),
     ),
     # A server started as a process: it gets the keys as environment variables.
     StdioMCPServerConfig(
         server_id="crm", command="uvx", args=["crm-mcp"],
-        secret=Secret(type="env", keys={"CRM_KEY": os.getenv("CRM_KEY")}),
+        secret=MCPSecret(type="env", keys=["CRM_KEY"]),
     ),
     StdioMCPServerConfig(server_id="fetch", command="uvx", args=["mcp-server-fetch"]),
 ]
 ```
 
-A secret stores only the names of its keys (`keys: [DOCS_TOKEN]` in JSON and
-YAML), so each key must be named after the environment variable that holds it:
-loading a stored agent reads the values from the environment again.
-`Secret(type="api_key", header="x-api-key", keys=...)` sends the key in
+`MCPSecret(type="api_key", header="x-api-key", keys=[...])` sends the key in
 another header.
 
 Servers connect on the first run and are shared until `agent.close()`. Each has
-`connect_timeout_seconds` (30), `retry_after_seconds` (60) and `required`
-(fail the run instead of skipping a server that is down). MCP tools default to
+`connect_timeout_seconds` (30) and `retry_after_seconds` (60). One that fails
+never stops the turn: a `ConnectionErrorEvent` says which and why. MCP tools default to
 `ASK_APPROVED` (`approval_mode`, `tool_approval_modes`) and run in the host
 process, not in the sandbox.
+
+### Secrets and deps
+
+The config of an agent holds only the names of its keys: `MCPSecret`,
+`A2ASecret` and `SkillSecret`. The values come with the run, and are never
+looked for in the environment nor stored:
+
+```python
+await agent.run(
+    "How much did we sell?", ctx,
+    secrets={"DOCS_TOKEN": token, "CRM_KEY": key},
+    deps={"db": connection},
+)
+```
+
+`secrets` are all the keys the agent works with from then on; a run without
+them keeps the last ones. When a key changes, its MCP server is connected
+again with the new one. A key that is missing turns off only what needs it.
+`deps` are your own objects, for the function tools of that turn:
+`tool_ctx.deps["db"]`. `cli`, `serve`, `AgentServer` and `A2AServer` take both.
 
 ### Sandbox
 
@@ -541,7 +556,7 @@ Security:
   was running. A background task is stopped at `HARNESS_TASK_SECONDS` as in
   any sandbox; with `E2BSandbox(freeze=True)` it has no limit of its own: it
   sleeps with the machine and goes on when the user comes back.
-- Only variables named in `extra_env` (and the skills' `skill_env`) reach the
+- Only variables named in `extra_env` (and the keys of the skills' `SkillSecret`) reach the
   commands.
 
 ### Background tasks
@@ -642,8 +657,8 @@ optional scripts. `LocalSkills(path, skills=[...])` reads `<path>/<name>/`;
 token from `token=` or `GITHUB_TOKEN`, never serialized). Skills are
 installed into the sandbox and updated when their hash or git id changes; the
 prompt lists their descriptions and the model reads one with `read_skill`.
-`skill_env={"NAME_IN_SKILL": "NAME_IN_YOUR_ENV"}` passes values to their
-commands. Check each skill's license.
+`secret=SkillSecret(keys=["PDF_KEY"])` names the keys their commands see as
+environment variables. Check each skill's license.
 
 ### Memory
 
