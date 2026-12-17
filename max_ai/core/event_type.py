@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..types.completions import Usage
+from ..types.connection import ConnectionProblem
 from ..types.todos import Todo
 from ..types.tool_call import ToolResult
 from .ids import short_id
@@ -320,6 +321,15 @@ class ToolAutoApprovalEvent(ToolEvent):
 # -------- -----------------------------------------------------------
 #  Error Events
 # -------- -----------------------------------------------------------
+class ConnectionErrorEvent(ErrorsEvent):
+    """An MCP server or a remote agent is not connected; the turn goes on without it."""
+
+    EVENT_TYPE = "connection_error"
+    kind: t.Literal["mcp", "a2a"]
+    name: str = Field(..., description="Its server_id or its agent_id")
+    problem: ConnectionProblem
+
+
 class FatalErrorEvent(ErrorsEvent):
     """Event emitted for unrecoverable errors that terminate execution."""
 

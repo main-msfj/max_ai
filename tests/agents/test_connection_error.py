@@ -1,0 +1,154 @@
+"""What is not connected is told as an event, and the turn goes on without it."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+from contextlib import asynccontextmanager
+
+import httpx
+import pytest
+import uvicorn
+from mcp.server import MCPServer
+from mcp.shared.exceptions import MCPError
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from max_ai.agents import Agent
+from max_ai.base import Secret
+from max_ai.capabilities.a2a import A2AAgentConfig
+from max_ai.capabilities.mcp import HTTPServerConfig, MCPClientManager
+from max_ai.core.event_type import ConnectionErrorEvent
+from max_ai.types.connection import ConnectionProblem
+from max_ai.types.run_context import RunContext
+from tests.middleware.fakes import FakeClient, say
+
+GIVEN = Secret(type="bearer", keys={"KEY": "ended-SECRET"})  # type: ignore[arg-type]
+MISSING = Secret(type="bearer", keys=["NOT_GIVEN_KEY"])
+
+
+@asynccontextmanager
+async def serving(app):
+    """Serve ``app`` on a free port of this machine, and give the port."""
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
+    job = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.01)
+    try:
+        yield server.servers[0].sockets[0].getsockname()[1]
+    finally:
+        server.should_exit = True
+        await job
+
+
+@pytest.fixture
+async def refuses():
+    """The port of a server that refuses every key."""
+    async def no(_):
+        return JSONResponse({"error": "no"}, status_code=401)
+
+    app = Starlette(routes=[Route("/{path:path}", no, methods=["GET", "POST"])])
+    async with serving(app) as port:
+        yield port
+
+
+@pytest.fixture
+def nobody() -> int:
+    """A port where nothing listens."""
+    with socket.socket() as one:
+        one.bind(("127.0.0.1", 0))
+        return one.getsockname()[1]
+
+
+async def events_of(agent: Agent, ctx: RunContext | None = None) -> tuple[dict, str]:
+    ctx = ctx or RunContext(user_id="u", session_id="s1")
+    events = [event async for event in agent.run_stream_events("hi", ctx)]
+    told = [event for event in events if isinstance(event, ConnectionErrorEvent)]
+    assert "SECRET" not in "".join(event.model_dump_json() for event in told)
+    return {(event.kind, event.name): event.problem for event in told}, ctx.messages[-1].text()
+
+
+async def test_each_one_that_is_not_connected_is_told_with_why_and_the_turn_goes_on(refuses, nobody):
+    cases = {"refused": (refuses, GIVEN), "dead": (nobody, GIVEN), "missing": (refuses, MISSING)}
+    agent = Agent(
+        "a", "d", "i", FakeClient(say("Here."), say("Still.")),
+        mcp=[HTTPServerConfig(server_id=name, url=f"http://127.0.0.1:{port}/mcp", secret=secret)
+             for name, (port, secret) in cases.items()],
+        a2a=[A2AAgentConfig(agent_id=name, url=f"http://127.0.0.1:{port}", secret=secret)
+             for name, (port, secret) in cases.items()],
+    )
+    why = {
+        "refused": ConnectionProblem.KEY_REFUSED, "dead": ConnectionProblem.NOT_REACHED,
+        "missing": ConnectionProblem.MISSING_KEY,
+    }
+    expected = {(kind, name): problem for kind in ("mcp", "a2a") for name, problem in why.items()}
+    assert await events_of(agent) == (expected, "Here.")
+    # It is told again in the next turn, also when an MCP server is not tried again yet.
+    assert await events_of(agent) == (expected, "Still.")
+    await agent.close()
+
+
+async def test_a_key_that_ends_in_the_middle_of_a_turn_is_told_when_it_ends(monkeypatch):
+    agent = Agent("a", "d", "i", FakeClient(say("Here."), say("Again.")),
+                  a2a=[A2AAgentConfig(agent_id="x", url="http://localhost:1", secret=GIVEN)])
+    request = httpx.Request("POST", "http://localhost:1")
+    ended = httpx.HTTPStatusError("no", request=request, response=httpx.Response(401, request=request))
+
+    async def none():
+        return []
+
+    complete = agent.client.complete
+
+    async def fails(*args):
+        agent._a2a.failed("x", ended)
+        return await complete(*args)
+
+    monkeypatch.setattr(agent._a2a, "get_tools", none)
+    monkeypatch.setattr(agent.client, "complete", fails)
+    assert await events_of(agent) == ({("a2a", "x"): ConnectionProblem.KEY_REFUSED}, "Here.")
+    await agent.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "told"), [(401, ConnectionProblem.KEY_REFUSED), (403, None), (500, None)]
+)
+async def test_a_connected_mcp_server_that_refuses_the_key_is_told_and_one_tool_forbidden_is_not(
+    status, told
+):
+    refused: list[int] = []
+    server = MCPServer("x")
+
+    @server.tool()
+    async def look() -> str:
+        return "seen"
+
+    inner = server.streamable_http_app()
+
+    async def app(scope, receive, send):
+        if scope["type"] == "http" and refused:
+            await JSONResponse({"error": "no"}, status_code=refused[0])(scope, receive, send)
+        else:
+            await inner(scope, receive, send)
+
+    async with serving(app) as port:
+        manager = MCPClientManager()
+        manager.add_server(
+            HTTPServerConfig(server_id="x", url=f"http://127.0.0.1:{port}/mcp", secret=GIVEN)
+        )
+        await manager.connect("x")
+        refused.append(status)
+        with pytest.raises(MCPError):
+            await manager.call_tool("x", "look", {})
+        assert manager.problems.get("x") is told
+        # The connection was not cut: it works as soon as the server accepts again.
+        refused.clear()
+        await manager.call_tool("x", "look", {})
+        assert manager.problems == {}
+        await manager.disconnect_all()
+
+
+async def test_an_agent_with_everything_connected_tells_nothing():
+    agent = Agent("a", "d", "i", FakeClient(say("Here.")))
+    assert await events_of(agent) == ({}, "Here.")
+    await agent.close()
