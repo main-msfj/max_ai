@@ -51,14 +51,15 @@ class ToolContext:
         self.sandbox = sandbox  # already bound to the user
         self.emit_event = emit_event
         self.deps = deps or {}  # the developer's own objects
-        self.cancellation = cancellation  # for tools that leave something running
+        self.cancellation = cancellation  # the turn's: see ``cancelled``
         self.skills = tuple(skills)  # the skills loaded for this agent: only these are read
         self.to_background = asyncio.Event()  # set: stop waiting, what runs goes on by itself
         self.max_result_chars = max_result_chars  # more than this is cut by the harness
 
     @property
     def cancelled(self) -> bool:
-        """The user cancelled: stop at the next clean point."""
+        """The turn was stopped. A function without ``async`` goes on by itself
+        in its thread: it looks here to end."""
         return self.cancellation is not None and self.cancellation.is_cancelled()
 
     @property

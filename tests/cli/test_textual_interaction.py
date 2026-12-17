@@ -519,8 +519,8 @@ async def test_esc_keeps_what_the_turn_already_did(tmp_path):
     app = make_app(tmp_path)
     started = asyncio.Event()
 
-    async def run_stream_events(task, ctx, **options):
-        ctx.messages.append(UserMessage(source="u", content=task))
+    async def steps(ctx, *given):
+        ctx.messages.append(UserMessage(source="u", content=ctx.inbox.pop()))
         ctx.messages.append(AssistantMessage(source="a", content="", tool_calls=[
             ToolCall(id="p", tool_name="pay", parameters={})]))
         ctx.tool_state.add(ToolCallRecord(id="p", tool_name="pay", parameters={}))
@@ -528,7 +528,7 @@ async def test_esc_keeps_what_the_turn_already_did(tmp_path):
         await asyncio.Event().wait()  # runs until esc
         yield  # pragma: no cover
 
-    app.agent.run_stream_events = run_stream_events
+    app.agent._steps = steps
     async with app.run_test() as pilot:
         app._start_turn("hola")
         await asyncio.wait_for(started.wait(), 2)

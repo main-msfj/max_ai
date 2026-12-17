@@ -516,6 +516,34 @@ again with the new one. A key that is missing turns off only what needs it.
 `deps` are your own objects, for the function tools of that turn:
 `tool_ctx.deps["db"]`. `cli`, `serve`, `AgentServer` and `A2AServer` take both.
 
+### Stopping a turn
+
+Give the turn a `CancellationToken` and call `cancel()` from anywhere, also
+from another thread:
+
+```python
+from max_ai.core.cancellation import CancellationToken
+
+token = CancellationToken()
+job = asyncio.create_task(agent.run("Send the report", ctx, cancellation=token))
+token.cancel()
+state = await job          # state.finish_reason == "cancelled"
+```
+
+It stops whatever the turn is doing: the model, a compaction or every tool at
+once. It is not an error: each open call gets its answer, the model is told it
+was interrupted, and the next message goes on with the same `ctx`. Each turn
+takes a new token. What a tool already did is not undone, and:
+
+| Tool | What it hears |
+|---|---|
+| `bash`, an `async` function | it is stopped |
+| MCP | the server is told; whether it stops is up to the server |
+| a function without `async` | it goes on in its thread: it should look at `tool_ctx.cancelled` and return |
+| background tasks, and work another agent (A2A) already took | they go on; `agent.stop_background` stops them |
+
+`esc` in the CLI and `AgentServer.stop` use this same token.
+
 ### Sandbox
 
 Commands, file tools and skills live in the user's sandbox, in an

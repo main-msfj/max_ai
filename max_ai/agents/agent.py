@@ -37,17 +37,21 @@ from ..capabilities.mcp._model import (
 )
 from ..capabilities.stacks import NativePrompt
 from ..config import setting
+from ..core.cancellation import CancellationToken
 from ..core.event_type import (
     ConnectionErrorEvent,
     CoreEvent,
     FatalErrorEvent,
     ModelStreamChunkEvent,
+    ReasoningCompleteEvent,
 )
+from ..core.harness import messages as harness
 from ..core.harness.hook import HarnessLoopHook, HarnessToolHook
 from ..core.harness.permission import AgentPolicy, Permissions
 from ..core.harness.rules import Harness
 from ..core.inputs.image import ImagePart
 from ..core.inputs.message import InputMessage, UserInput
+from ..core.messages import HARNESS_SOURCE, HARNESS_TAG, UserMessage
 from ..core.middleware.chain import MiddlewareChain
 from ..core.model.agent import AgentSpec
 from ..core.model.json_schema import model_from_schema, schema_of
@@ -236,14 +240,18 @@ class Agent(ComponentBase[AgentSpec]):
         *,
         deps: t.Mapping[str, t.Any] | None = None,
         secrets: t.Mapping[str, str | None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> LoopState:
         """Run one turn to its end. The answer is ``state.message``, why it
         ended ``state.finish_reason``; the conversation stays in ``ctx``.
 
         ``deps`` are your own objects, for the tools of this turn (``tool_ctx.deps``).
-        ``secrets`` are the keys the configs name, as in ``use_secrets``."""
+        ``secrets`` are the keys the configs name, as in ``use_secrets``.
+        ``cancellation`` stops the turn from outside: it ends with ``cancelled``."""
         state = LoopState()
-        async for _ in self.run_stream_events(task, ctx, state=state, deps=deps, secrets=secrets):
+        async for _ in self.run_stream_events(
+            task, ctx, state=state, deps=deps, secrets=secrets, cancellation=cancellation
+        ):
             pass
         return state
 
@@ -255,10 +263,11 @@ class Agent(ComponentBase[AgentSpec]):
         state: LoopState | None = None,
         deps: t.Mapping[str, t.Any] | None = None,
         secrets: t.Mapping[str, str | None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> AsyncGenerator[str]:
         """Run one turn and give out only the text of the answer, as the model writes it."""
         events = self.run_stream_events(
-            task, ctx, state=state, stream=True, deps=deps, secrets=secrets
+            task, ctx, state=state, stream=True, deps=deps, secrets=secrets, cancellation=cancellation
         )
         async for event in events:
             if isinstance(event, ModelStreamChunkEvent) and event.chunk:
@@ -273,11 +282,14 @@ class Agent(ComponentBase[AgentSpec]):
         stream: bool = False,
         deps: t.Mapping[str, t.Any] | None = None,
         secrets: t.Mapping[str, str | None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """Run one turn and give out what happens. ``task`` is what the user
         says now: text, an image, or a list of them; None goes on with ``ctx``
         (an approval was answered). ``state`` is filled with how the turn ended."""
-        async for event in self._events(task, ctx, state or LoopState(), stream, deps, secrets):
+        state, cancellation = state or LoopState(), cancellation or CancellationToken()
+        events = self._events(task, ctx, state, stream, deps, secrets, cancellation)
+        async for event in self._stoppable(events, state, cancellation):
             yield event
 
     async def use_secrets(self, secrets: t.Mapping[str, str | None]) -> None:
@@ -363,17 +375,56 @@ class Agent(ComponentBase[AgentSpec]):
         self, ctx: RunContext, *, state: LoopState | None = None, stream: bool = False,
         deps: t.Mapping[str, t.Any] | None = None,
         secrets: t.Mapping[str, str | None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """The turn that tells the model the background tasks that ended; no
         turn when another one told them meanwhile."""
+        state, cancellation = state or LoopState(), cancellation or CancellationToken()
         events = self._events(
-            None, ctx, state or LoopState(), stream, deps, secrets, only_if=lambda: self._ended(ctx)
+            None, ctx, state, stream, deps, secrets, cancellation, only_if=lambda: self._ended(ctx)
         )
-        async for event in events:
+        async for event in self._stoppable(events, state, cancellation):
             yield event
 
     async def _ended(self, ctx: RunContext) -> bool:
         return any(task.state is not TaskStatus.RUNNING for task in await self.background(ctx))
+
+    async def _stoppable(
+        self, events: AsyncGenerator[CoreEvent], state: LoopState, cancellation: CancellationToken
+    ) -> AsyncGenerator[CoreEvent]:
+        """``events`` until ``cancellation`` stops them: then the turn ends, without
+        an error. Only the turn is cancelled, never the code that reads its events."""
+        # 1. Stopped before it began: nothing runs.
+        stopped = cancellation.is_cancelled()
+        while not stopped:
+            try:
+                with cancellation.stopping():
+                    event = await anext(events, None)
+            except asyncio.CancelledError:
+                # 2. Stopped from outside, without the token: the tools learn it from the
+                #    token all the same, and who cancelled the task gets their cancel.
+                task = asyncio.current_task()
+                stopped = cancellation.is_cancelled() and not (task and task.cancelling())
+                cancellation.cancel()
+                if not stopped:
+                    raise
+                continue
+            if event is None:
+                return
+            yield event
+        # 3. How it ended, as in any other turn.
+        state.finish_reason = "cancelled"
+        yield ReasoningCompleteEvent(
+            source=self.name, finish_reason=state.finish_reason, total_iterations=state.iteration
+        )
+
+    @staticmethod
+    def interrupt(ctx: RunContext) -> None:
+        """The user stopped: every open call gets its answer and the model is told."""
+        ToolDispatcher.close_interrupted(ctx)
+        ctx.messages.append(
+            UserMessage(source=HARNESS_SOURCE, content=f"{HARNESS_TAG} {harness.TURN_INTERRUPTED}")
+        )
 
     async def _events(
         self,
@@ -383,13 +434,14 @@ class Agent(ComponentBase[AgentSpec]):
         stream: bool,
         deps: t.Mapping[str, t.Any] | None,
         secrets: t.Mapping[str, str | None] | None,
+        cancellation: CancellationToken,
         only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """One turn, counted while it runs so ``close()`` can wait for it."""
         with self._counted():
             if secrets is not None:
                 await self.use_secrets(secrets)
-            async for item in self._turn(task, ctx, state, stream, deps, only_if):
+            async for item in self._turn(task, ctx, state, stream, deps, cancellation, only_if):
                 yield item
 
     @contextmanager
@@ -455,6 +507,7 @@ class Agent(ComponentBase[AgentSpec]):
         state: LoopState,
         stream: bool,
         deps: t.Mapping[str, t.Any] | None,
+        cancellation: CancellationToken,
         only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """One turn over ``ctx``: each step below is one small method.
@@ -473,8 +526,15 @@ class Agent(ComponentBase[AgentSpec]):
                 said = ctx.inbox[-1]
             # 3. The turn, with the middlewares around all of it.
             try:
-                async for event in self._chain.turn(ctx, lambda: self._steps(ctx, state, stream, deps)):
+                async for event in self._chain.turn(
+                    ctx, lambda: self._steps(ctx, state, stream, deps, cancellation)
+                ):
                     yield event
+            except asyncio.CancelledError:
+                # Stopped with the token: the conversation is left ready to go on.
+                if cancellation.is_cancelled():
+                    self.interrupt(ctx)
+                raise
             except StopRun as error:
                 # A middleware ended it: nothing is kept for the next turn.
                 ctx.inbox.clear()
@@ -498,7 +558,8 @@ class Agent(ComponentBase[AgentSpec]):
                     await self._keep(box, ctx)
 
     async def _steps(
-        self, ctx: RunContext, state: LoopState, stream: bool, deps: t.Mapping[str, t.Any] | None
+        self, ctx: RunContext, state: LoopState, stream: bool, deps: t.Mapping[str, t.Any] | None,
+        cancellation: CancellationToken,
     ) -> AsyncGenerator[CoreEvent]:
         """What a turn does: get ready, then the loop. A failure while
         getting ready ends like one in the loop: an event, then the error."""
@@ -517,7 +578,7 @@ class Agent(ComponentBase[AgentSpec]):
             loop_hook = HarnessLoopHook(
                 memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper
             )
-            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps)
+            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation)
             self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
             # 3. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
@@ -756,6 +817,7 @@ class Agent(ComponentBase[AgentSpec]):
     async def _dispatcher(
         self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext,
         loop_hook: HarnessLoopHook, deps: t.Mapping[str, t.Any] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules.
         ``box`` is the sandbox when the turn opened it already; else a tool opens it."""
@@ -774,6 +836,7 @@ class Agent(ComponentBase[AgentSpec]):
             registry, box, deps=dict(deps or {}), hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
             open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
+            cancellation=cancellation,
         )
 
     async def _prompt(self, ctx: RunContext, registry: ToolRegistry) -> str:

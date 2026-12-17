@@ -248,6 +248,11 @@ class MCPClientManager:
                             continue
                         call = asyncio.create_task(answer(method, args, future))
                         calls.add(call)
+                        # Nobody waits any more (the turn was stopped): the server is told.
+                        waited = t.cast("asyncio.Future[t.Any]", future)
+                        waited.add_done_callback(
+                            lambda given, call=call: call.cancel() if given.cancelled() else None
+                        )
                         call.add_done_callback(calls.discard)
                 finally:
                     for call in list(calls):
