@@ -506,9 +506,14 @@ class Agent(ComponentBase[AgentSpec]):
             state=state, output_format=self.output_format,
             retry=Harness.retry_rules(self.client.retry),
         )
-        async for event in events:
-            yield event
-        # 7. What stopped working meanwhile: a key that ended in the middle of the turn.
+        try:
+            async for event in events:
+                yield event
+        except Exception:
+            # 7. What stopped working meanwhile is told also when the turn failed.
+            for event in self._not_connected(told):
+                yield event
+            raise
         for event in self._not_connected(told):
             yield event
 

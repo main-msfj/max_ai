@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import io
 
 import httpx
 import pytest
-from a2a.helpers.proto_helpers import new_raw_part, new_text_part, new_url_part
+from a2a.helpers.proto_helpers import new_data_part, new_raw_part, new_text_part, new_url_part
 from a2a.types.a2a_pb2 import Message
-from PIL import Image
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
@@ -29,12 +27,6 @@ from tests.middleware.fakes import RAN, FakeClient, call, say, weather_agent
 
 URL = "http://localhost:9000/travel"
 TOKEN = Secret(type="bearer", keys={"TRAVEL_TOKEN": "tok-SECRET"})  # type: ignore[arg-type]
-
-
-def picture() -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", (60, 40), "red").save(out, "PNG")
-    return out.getvalue()
 
 
 def asks(name: str, **parameters: object) -> AssistantMessage:
@@ -103,6 +95,10 @@ async def test_an_agent_others_reach_needs_a_secret_and_a_local_one_refuses_web_
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=local.app), base_url="http://127.0.0.1:9000") as http:
         assert (await http.post("/", json={}, headers={"origin": "https://evil.example"})).status_code == 401
         assert (await http.post("/", json={})).status_code == 200
+    # Served where others reach it, with a local address told: they are refused all the same.
+    away = httpx.ASGITransport(app=local.app, client=("203.0.113.7", 4000))
+    async with httpx.AsyncClient(transport=away, base_url="http://127.0.0.1:9000") as http:
+        assert (await http.post("/", json={})).status_code == 401
     card = A2AServer(agent, "https://agents.example/travel", secret=TOKEN, store=store).card({})
     assert card.security_schemes["token"].http_auth_security_scheme.scheme == "bearer"
     assert "SECRET" not in str(card) and "TRAVEL_TOKEN" not in str(card)
@@ -152,32 +148,27 @@ async def test_a_failure_says_nothing_of_ours_and_the_conversation_goes_on(serve
     assert (await tell(manager, "again", context_id=failed.context_id)).text == "Now yes."
 
 
-async def test_text_data_and_images_are_read_in_order_and_a_link_is_refused(serve):
-    server, _ = serve(Agent("a", "d", "i", FakeClient(say("red"), say("blue"))))
-    image = new_raw_part(picture(), media_type="image/png")
-    said = server.read(Message(parts=[new_text_part("before"), image, new_text_part("after")]))
+async def test_text_and_data_are_read_in_order_and_anything_else_is_refused(serve):
+    server, _ = serve(Agent("a", "d", "i", FakeClient(say("red"))))
+    said = server.read(Message(parts=[new_text_part("before"), new_data_part({"city": "León"}), new_text_part("after")]))
+    assert said == 'before\n{"city": "León"}\nafter'
     assert await server.turn("t1", said) == (False, "red")
-    saved = await server.store.load("a2a", "t1")
-    assert [part.type for part in saved.messages[0].parts()] == ["text", "image", "text", "text"]
-    for part in (new_url_part("https://x/y.png", media_type="image/png"), new_raw_part(b"%PDF", media_type="application/pdf")):
-        with pytest.raises(NotHeard, match="sent as bytes"):
-            server.read(Message(parts=[part]))
-    for bad in ([], server.read(Message(parts=[new_raw_part(b"broken", media_type="image/png")]))):
+    for part in (new_url_part("https://x/y.png", media_type="image/png"), new_raw_part(b"x", media_type="image/png")):
+        with pytest.raises(NotHeard, match="Only text and data"):
+            server.read(Message(parts=[new_text_part("look"), part]))
+    assert list(server.card({}).default_input_modes) == ["text/plain", "application/json"]
+    for talk_id, bad in (("t1", " "), ("../x", "hi")):
         with pytest.raises(NotHeard):
-            await server.turn("t1", bad)
-    with pytest.raises(NotHeard):
-        await server.turn("../x", ["hi"])
+            await server.turn(talk_id, bad)
 
 
-async def test_an_image_may_go_with_the_answer_to_a_question(serve):
+async def test_an_empty_answer_leaves_the_question_open(serve):
     ask = asks("ask_user", questions=[{"question": "Which one?"}])
     server, _ = serve(Agent("a", "d", "i", FakeClient(ask, say("That one."))))
-    assert await server.turn("t1", ["help"]) == (True, "Which one?")
-    said = server.read(Message(parts=[new_text_part("this"), new_raw_part(picture(), media_type="image/png")]))
-    assert await server.turn("t1", said) == (False, "That one.")
-    saved = await server.store.load("a2a", "t1")
-    kinds = [type(m).__name__ for m in saved.messages]
-    assert kinds == ["UserMessage", "AssistantMessage", "ToolMessage", "UserMessage", "AssistantMessage"]
+    assert await server.turn("t1", "help") == (True, "Which one?")
+    with pytest.raises(NotHeard):
+        await server.turn("t1", "", answering=True)
+    assert await server.turn("t1", "this", answering=True) == (False, "That one.")
 
 
 async def test_the_answer_waits_for_a_background_task(serve, tmp_path, monkeypatch):
@@ -192,7 +183,7 @@ async def test_the_answer_waits_for_a_background_task(serve, tmp_path, monkeypat
     await mine.execute_command(f"mkdir -p {work}")
     ctx.tasks[await mine.start_task("t1", "sleep 0.5", work)] = "sleep 0.5"
     await server.store.save(ctx)
-    assert await server.turn("t1", ["go"]) == (False, "It ended.")
+    assert await server.turn("t1", "go") == (False, "It ended.")
 
 
 async def test_a_cancelled_task_stops_the_turn_and_the_conversation_goes_on(serve):
@@ -214,3 +205,59 @@ async def test_a_cancelled_task_stops_the_turn_and_the_conversation_goes_on(serv
     assert (await manager._look("travel", asked.task_id)).state is A2AState.CANCELLED
     again = await asyncio.wait_for(tell(manager, "hi", context_id=asked.context_id), 5)
     assert again.text == "Here."
+
+
+async def test_a_question_whose_task_was_cancelled_never_takes_a_later_message_as_its_answer(serve):
+    ask = asks("ask_user", questions=[{"question": "Which dates?"}])
+    server, manager = serve(Agent("a", "d", "i", FakeClient(ask, say("It rains."))))
+    asked = await tell(manager, "book Madrid")
+    ctx = RunContext(session_id="s")
+    ctx.a2a_tasks["travel/x"] = {"task_id": asked.task_id, "agent_id": "travel", "tool_name": "agent_travel"}
+    await manager.cancel_task(ctx, "travel/x")
+    assert (await tell(manager, "how is the weather?", context_id=asked.context_id)).text == "It rains."
+    saved = await server.store.load("a2a", asked.context_id)
+    assert [m.text() for m in saved.messages if m.role == "user"] == ["book Madrid", "how is the weather?"]
+    assert not any("weather" in m.text() for m in saved.messages if m.role == "tool")
+
+
+async def test_a_cancel_during_the_save_waits_until_the_turn_is_saved(serve, monkeypatch):
+    server, _ = serve(Agent("a", "d", "i", FakeClient(say("Here."))))
+    saving, save = asyncio.Event(), server.store.save
+
+    async def slow(*args):
+        saving.set()
+        await asyncio.sleep(0.2)
+        await save(*args)
+
+    monkeypatch.setattr(server.store, "save", slow)
+    turn = asyncio.create_task(server.turn("t1", "hi"))
+    await saving.wait()
+    turn.cancel()
+    await asyncio.sleep(0.05)
+    turn.cancel()  # a second one does not cut the wait either
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    saved = await server.store.load("a2a", "t1")
+    assert [m.text() for m in saved.messages] == ["hi", "Here."]
+
+
+async def test_after_a_restart_the_conversation_alone_answers_the_question(serve):
+    ask = asks("ask_user", questions=[{"question": "Which dates?"}])
+    server, manager = serve(Agent("a", "d", "i", FakeClient(ask, say("Booked."))))
+    asked = await tell(manager, "book Madrid")
+    server._asked.clear()  # what a new server knows
+    assert (await tell(manager, "May", context_id=asked.context_id)).text == "Booked."
+    saved = await server.store.load("a2a", asked.context_id)
+    assert "May" in next(m.text() for m in saved.messages if m.role == "tool")
+
+
+async def test_a_reply_to_an_old_task_never_answers_the_question_of_a_newer_one(serve):
+    first, second = (asks("ask_user", questions=[{"question": q}]) for q in ("Which dates?", "Which hotel?"))
+    second.tool_calls[0].id = "c-second"
+    server, manager = serve(Agent("a", "d", "i", FakeClient(first, second, say("Let me see."))))
+    old = await tell(manager, "book Madrid")
+    new = await tell(manager, "a hotel instead", context_id=old.context_id)
+    assert new.text == "Which hotel?" and new.task_id != old.task_id
+    await tell(manager, "May", task_id=old.task_id)
+    saved = await server.store.load("a2a", old.context_id)
+    assert not any("May" in m.text() for m in saved.messages if m.role == "tool")

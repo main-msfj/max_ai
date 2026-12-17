@@ -353,6 +353,7 @@ async def test_only_read_only_calls_are_sent_again_after_a_drop(monkeypatch):
     from max_ai.capabilities.mcp import client_manager as client_manager_module
     from max_ai.capabilities.mcp.client_manager import MCPClientManager
     from max_ai.core.retry import RetryPolicy
+    from max_ai.types.connection import ConnectionProblem
 
     calls: list[str] = []
 
@@ -385,8 +386,10 @@ async def test_only_read_only_calls_are_sent_again_after_a_drop(monkeypatch):
 
     result = await manager.call_tool("web", "search", {}, read_only=True)
     assert result.content[0].text == "done" and calls == ["search", "search"]
+    assert manager.problems == {}  # it was lost and worked again
     with pytest.raises(MCPConnectionLost):
         await manager.call_tool("web", "send_email", {})
     assert calls[2:] == ["send_email"]  # it may have run: never sent twice
+    assert manager.problems == {"web": ConnectionProblem.NOT_REACHED}
 
     await manager.disconnect_all()
