@@ -9,7 +9,8 @@ import time
 import typing as t
 import uuid
 import weakref
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Generator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
@@ -265,6 +266,12 @@ class Agent(ComponentBase[AgentSpec]):
         turn that runs reads it before its next model call. An image is also
         saved in the user's sandbox. What cannot be sent is a ValueError and
         is not kept."""
+        # close() waits for an image being saved, as it does for a turn.
+        with self._counted():
+            await self._hear(ctx, message)
+
+    async def _hear(self, ctx: RunContext, message: UserInput) -> None:
+        """``say`` from inside a turn, which is counted already."""
         vision = self.client.config.supports_vision
         ctx.inbox.append(
             await InputMessage.content(message, vision=vision, save=lambda image: self._save_image(ctx, image))
@@ -341,13 +348,19 @@ class Agent(ComponentBase[AgentSpec]):
         only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """One turn, counted while it runs so ``close()`` can wait for it."""
+        with self._counted():
+            async for item in self._turn(task, ctx, state, stream, only_if):
+                yield item
+
+    @contextmanager
+    def _counted(self) -> Generator[None]:
+        """Work that ``close()`` waits for; none begins once it was called."""
         if self._closed:
             raise RuntimeError(self.CLOSED)
         self._active += 1
         self._idle.clear()
         try:
-            async for item in self._turn(task, ctx, state, stream, only_if):
-                yield item
+            yield
         finally:
             self._active -= 1
             if self._active == 0:
@@ -415,7 +428,7 @@ class Agent(ComponentBase[AgentSpec]):
             #    conversation and closes a question left without answer.
             said = None
             if task is not None:
-                await self.say(ctx, task)
+                await self._hear(ctx, task)
                 said = ctx.inbox[-1]
             # 3. The turn, with the middlewares around all of it.
             try:

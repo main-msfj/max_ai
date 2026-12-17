@@ -170,3 +170,10 @@ async def test_a_cut_archive_keeps_the_installed_version(tmp_path, sandbox, skil
 async def test_a_skill_name_cannot_be_a_path(sandbox):
     with pytest.raises(ValueError):
         await sandbox.install_skill("../x", "k1", b"")
+
+
+async def test_download_refuses_a_session_folder_that_is_a_link(tmp_path, sandbox):
+    await sandbox.upload_file("s2", "b.txt", b"secret")
+    (tmp_path / ".agent/workspace/s1").symlink_to(tmp_path / ".agent/workspace/s2")
+    with pytest.raises(SandboxError, match="is a link"):
+        await sandbox.download_file("s1", "b.txt")

@@ -1,5 +1,6 @@
 """An image from where it enters to what each provider is sent."""
 
+import asyncio
 import base64
 import io
 from types import SimpleNamespace
@@ -175,3 +176,27 @@ async def test_an_image_counts_the_same_in_a_user_and_in_a_tool_message():
 async def test_the_summary_is_told_where_an_image_was():
     message = UserMessage(source="u", content=[TextPart(text="look"), ImagePart(data=b"x")])
     assert SummaryCompaction().transcript([message]) == "user: look\n[image]"
+
+
+async def test_closing_waits_for_an_image_being_saved_and_then_takes_no_more(tmp_path, monkeypatch):
+    going, go = asyncio.Event(), asyncio.Event()
+    prepare = LocalSandbox.prepare
+
+    async def slow(self: LocalSandbox) -> None:
+        going.set()
+        await go.wait()
+        await prepare(self)
+
+    monkeypatch.setattr(LocalSandbox, "prepare", slow)
+    agent = Agent("a", "d", "i", FakeClient(say("ok")), sandbox=LocalSandbox(root=str(tmp_path)))
+    ctx = RunContext(user_id="u", session_id="s1")
+    saying = asyncio.create_task(agent.say(ctx, ImagePart(data=picture())))
+    await going.wait()
+    closing = asyncio.create_task(agent.close())
+    await asyncio.sleep(0.05)
+    assert not closing.done()
+    go.set()
+    await asyncio.gather(saying, closing)
+    assert agent._boxes == {}
+    with pytest.raises(RuntimeError):
+        await agent.say(ctx, "more")

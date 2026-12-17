@@ -150,8 +150,10 @@ def upload(request: Json) -> Json:
 
 def download(request: Json) -> Json:
     """One file of ``folder``, whole, as base64: JSON carries no bytes."""
+    # 1. The folder must be the session's own, and the path a plain file in it.
+    if os.path.islink(request["folder"]):
+        raise ValueError(f"{request['folder']} is a link")
     full = inside(request["folder"], request["path"])
-    # 1. Only a plain file: a pipe would never end.
     if not os.path.isfile(full):
         raise ValueError(f"{request['path']} is not a file")
     # 2. One byte more than allowed is enough to know it is too large.
