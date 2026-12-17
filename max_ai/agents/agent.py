@@ -286,6 +286,10 @@ class Agent(ComponentBase[AgentSpec]):
         calls it. They stay in memory until others come, and are never stored."""
         self._secrets = {name: value for name, value in secrets.items() if value}
         self._a2a.use_secrets(self._secrets)
+        # A sandbox already open too: its next command reads the new keys.
+        if self.skills is not None:
+            for box in self._boxes.values():
+                box.variables = self.skills.variables(self._secrets)
         async with self._mcp_lock:
             await self._mcp.use_secrets(self._secrets)
 

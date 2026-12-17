@@ -212,10 +212,10 @@ class A2AServer(AgentExecutor):
             raise NotHeard(AgentServer.FULL)
         await self.hear(ctx, said, answering)
         # 2. The agent works, with the keys of this server.
-        if self.secrets:
-            await self.agent.use_secrets(self.secrets)
         runs: list[LoopState] = []  # each keeps what its compactions took out, for the store
         try:
+            if self.secrets:
+                await self.agent.use_secrets(self.secrets)
             asked = await self.work(ctx, runs)
         except BaseException:
             # Failed or cancelled: every open call gets its answer, so the conversation can go on.

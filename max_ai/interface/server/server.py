@@ -106,13 +106,13 @@ class AgentServer:
         validate_id("session_id", session_id)
         if session_id not in self.talks:
             ctx = await self.store.load(self.user_id, session_id)
+            # The keys, once, before anything of the conversation is looked at.
+            if self.secrets is not None:
+                await self.agent.use_secrets(self.secrets)
             # Two requests may load at once: the first to finish is the one kept.
             self.talks.setdefault(session_id, Talk(ctx or RunContext(user_id=self.user_id, session_id=session_id)))
         talk = self.talks[session_id]
         talk.left = False
-        # The keys, before anything of the conversation is looked at.
-        if self.secrets is not None:
-            await self.agent.use_secrets(self.secrets)
         # Opened while background tasks run: watched from now, not from the next turn.
         if BackgroundWatcher.expected(talk.ctx) and talk.watch is None and not talk.busy:
             talk.watch = asyncio.create_task(self._watch(talk))

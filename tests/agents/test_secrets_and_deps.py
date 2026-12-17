@@ -110,7 +110,38 @@ async def test_the_skills_see_their_keys_and_a_missing_one_is_told(tmp_path):
     assert await problems(agent, ctx, secrets={"PDF_KEY": "one"}) == {} and await shown() == "one"
     # A new one is seen by the sandbox that was open already.
     assert await problems(agent, ctx, secrets={"PDF_KEY": "two"}) == {} and await shown() == "two"
+    # And by a turn that is already at work: nothing opens the sandbox again.
+    await agent.use_secrets({"PDF_KEY": "three"})
+    assert (await agent._boxes["u"].execute_command("echo -n $PDF_KEY")).stdout == "three"
     await agent.close()
+
+
+async def test_a_change_of_keys_cut_half_way_is_finished_the_next_time(monkeypatch):
+    seen: dict[str, list[str]] = {"one": [], "two": []}
+    async with docs({"old", "new"}, seen["one"]) as first, docs({"old", "new"}, seen["two"]) as second:
+        agent = Agent("a", "d", "i", FakeClient(say("ok"), say("ok")), mcp=[
+            HTTPServerConfig(server_id=name, url=f"http://127.0.0.1:{port}/mcp",
+                             secret=MCPSecret(type="bearer", keys=["K"]))
+            for name, port in (("one", first), ("two", second))
+        ])
+        ctx = RunContext(user_id="u", session_id="s1")
+        assert await problems(agent, ctx, secrets={"K": "old"}) == {}
+        # The turn is stopped while the first server is being closed.
+        real = agent._mcp.disconnect
+
+        async def stopped(server_id: str) -> None:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(agent._mcp, "disconnect", stopped)
+        with pytest.raises(asyncio.CancelledError):
+            await agent.use_secrets({"K": "new"})
+        monkeypatch.setattr(agent._mcp, "disconnect", real)
+        seen["one"].clear()
+        seen["two"].clear()
+        # The same keys again: both servers end with the new one.
+        assert await problems(agent, ctx, secrets={"K": "new"}) == {}
+        assert "Bearer new" in seen["one"] and "Bearer new" in seen["two"]
+        await agent.close()
 
 
 @pytest.mark.parametrize("given", [{"db": "my-db"}, None])
@@ -154,4 +185,7 @@ async def test_the_server_gives_its_keys_before_it_looks_at_a_conversation_and_i
     server.send(talk, "hi")
     await talk.job
     assert got == ["my-db"]
+    # A conversation already open is reached, to stop it, while a server is being connected.
+    async with agent._mcp_lock:
+        assert await asyncio.wait_for(server.open("s1"), 1) is talk
     await server.close()

@@ -244,6 +244,22 @@ async def test_a_cancel_during_the_save_waits_until_the_turn_is_saved(serve, mon
     assert [m.text() for m in saved.messages] == ["hi", "Here."]
 
 
+async def test_an_answer_is_saved_when_the_turn_is_cancelled_before_the_agent_works(serve):
+    ask = asks("ask_user", questions=[{"question": "Which dates?"}])
+    agent = Agent("Travel", "d", "i", FakeClient(ask, say("Booked.")))
+    server, _ = serve(agent)
+    assert (await server.turn("t1", "book it"))[0]
+    # Another conversation is connecting: this turn waits to give its keys, and is cancelled.
+    async with agent._mcp_lock:
+        turn = asyncio.create_task(server.turn("t1", "the 3rd of May", answering=True))
+        await asyncio.sleep(0.2)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    saved = await server.store.load("a2a", "t1")
+    assert saved is not None and "the 3rd of May" in saved.model_dump_json()
+
+
 async def test_after_a_restart_the_conversation_alone_answers_the_question(serve):
     ask = asks("ask_user", questions=[{"question": "Which dates?"}])
     server, manager = serve(Agent("a", "d", "i", FakeClient(ask, say("Booked."))))

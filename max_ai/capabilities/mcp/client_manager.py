@@ -46,6 +46,7 @@ class _ManagedServer:
     failed_at: float | None = None  # When the last attempt failed (time.monotonic()) and why.
     error: str | None = None
     problem: ConnectionProblem | None = None  # the same, for who shows it; None: connected
+    used: dict[str, str] = field(default_factory=dict[str, str], repr=False)  # the keys it last connected with
     refusals: int = 0  # how many times it refused the key: a call that began before one does not hide it
 
 
@@ -84,10 +85,11 @@ class MCPClientManager:
     async def use_secrets(self, secrets: t.Mapping[str, str]) -> None:
         """The keys to connect with from now. A server whose key changed is
         closed: it connects again with the new one, without waiting for its retry."""
-        before, self._secrets = self._secrets, secrets
+        self._secrets = secrets
         for server_id, server in self._servers.items():
+            # Compared with what it connected with: a change cut half way is finished next time.
             secret = server.config.secret
-            if secret is not None and secret.found(before) != secret.found(secrets):
+            if secret is not None and server.used != secret.found(secrets):
                 await self.disconnect(server_id)
 
     def add_server(self, config: MCPServerConfig) -> None:
@@ -191,6 +193,8 @@ class MCPClientManager:
     async def _serve(self, server: _ManagedServer, ready: asyncio.Future) -> None:
         try:
             extensions = [TasksExtension(self.task_wait)]
+            if server.config.secret is not None:
+                server.used = server.config.secret.found(self._secrets)
             async with create_mcp_client(
                 server.config, self._secrets, extensions, lambda status: self._answered(server, status)
             ) as client:
