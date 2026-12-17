@@ -46,6 +46,23 @@ jobs:
           echo "model=$MODEL" >> "$GITHUB_OUTPUT"
           echo "Model: $MODEL"
 
+      # The action hides why the API refuses a call: one tiny call tells it.
+      - name: Check the API key
+        env:
+          KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ steps.model.outputs.model }}
+        run: |
+          case "$KEY" in
+            "") echo "The secret ANTHROPIC_API_KEY is empty"; exit 1 ;;
+            *[[:space:]]*|*[\"\']*) echo "The key has spaces, a new line or quotes"; exit 1 ;;
+          esac
+          CODE=$(curl -s -o answer.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
+            -H "x-api-key: $KEY" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
+            -d "{\"model\": \"$MODEL\", \"max_tokens\": 16, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}")
+          echo "HTTP $CODE $(jq -r '.error.type // "ok"' answer.json): $(jq -r '.error.message // ""' answer.json)"
+          rm answer.json
+          test "$CODE" = 200
+
       - uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
