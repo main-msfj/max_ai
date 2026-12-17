@@ -177,3 +177,11 @@ async def test_download_refuses_a_session_folder_that_is_a_link(tmp_path, sandbo
     (tmp_path / ".agent/workspace/s1").symlink_to(tmp_path / ".agent/workspace/s2")
     with pytest.raises(SandboxError, match="is a link"):
         await sandbox.download_file("s1", "b.txt")
+
+
+async def test_upload_refuses_a_session_folder_that_is_a_link(tmp_path, sandbox):
+    await sandbox.upload_file("s2", "b.txt", b"kept")
+    (tmp_path / ".agent/workspace/s1").symlink_to(tmp_path / ".agent/workspace/s2")
+    with pytest.raises(SandboxError, match="is a link"):
+        await sandbox.upload_file("s1", "b.txt", b"changed")
+    assert (tmp_path / ".agent/workspace/s2/b.txt").read_bytes() == b"kept"

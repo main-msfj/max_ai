@@ -59,7 +59,10 @@ CUT = "\n[output cut to make room: {left} characters left out here]\n"
 
 
 def inside(folder: str, path: str) -> str:
-    """``path`` under ``folder`` with symlinks followed, or an error."""
+    """``path`` under ``folder`` with symlinks followed, or an error. ``folder``
+    itself is never a link: it would lead to another session's."""
+    if os.path.islink(folder):
+        raise ValueError(f"{folder} is a link")
     folder = os.path.realpath(folder)
     full = os.path.realpath(os.path.join(folder, path))
     if not full.startswith(folder + os.sep):
@@ -150,10 +153,8 @@ def upload(request: Json) -> Json:
 
 def download(request: Json) -> Json:
     """One file of ``folder``, whole, as base64: JSON carries no bytes."""
-    # 1. The folder must be the session's own, and the path a plain file in it.
-    if os.path.islink(request["folder"]):
-        raise ValueError(f"{request['folder']} is a link")
     full = inside(request["folder"], request["path"])
+    # 1. Only a plain file: a pipe would never end.
     if not os.path.isfile(full):
         raise ValueError(f"{request['path']} is not a file")
     # 2. One byte more than allowed is enough to know it is too large.
