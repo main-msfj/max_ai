@@ -46,6 +46,7 @@ class _ManagedServer:
     failed_at: float | None = None  # When the last attempt failed (time.monotonic()) and why.
     error: str | None = None
     problem: ConnectionProblem | None = None  # the same, for who shows it; None: connected
+    refusals: int = 0  # how many times it refused the key: a call that began before one does not hide it
 
 
 class MCPClientManager:
@@ -177,8 +178,7 @@ class MCPClientManager:
         Once connected, a 403 is about one tool, not about the key."""
         if status == 401 or (status == 403 and server.worker is None):
             server.problem = ConnectionProblem.KEY_REFUSED
-        elif status < 400:
-            server.problem = None
+            server.refusals += 1
 
     @staticmethod
     def _unavailable(server: _ManagedServer) -> MCPServerUnavailableError:
@@ -421,13 +421,15 @@ class MCPClientManager:
             if server.worker is None or server.worker.done():
                 await self.connect(server_id)  # reconnects a dropped connection
             future = asyncio.get_running_loop().create_future()
+            refusals = server.refusals
             await server.requests.put((method, args, future))
             try:
                 result = await future
             except MCPConnectionLost:
                 server.problem = server.problem or ConnectionProblem.NOT_REACHED
                 raise
-            server.problem = None  # it works
+            if server.refusals == refusals:
+                server.problem = None  # it works
             return result
 
         # Lost mid-request, it may have run: only read-only calls go again.

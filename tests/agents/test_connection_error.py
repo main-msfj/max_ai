@@ -197,6 +197,27 @@ async def test_a_connected_mcp_server_that_refuses_the_key_is_told_and_one_tool_
         await manager.disconnect_all()
 
 
+async def test_a_call_that_began_before_the_refusal_does_not_hide_it():
+    manager = MCPClientManager()
+    manager.add_server(HTTPServerConfig(server_id="x", url="http://localhost:1"))
+    server = manager._servers["x"]
+    server.worker = asyncio.create_task(asyncio.sleep(60))
+
+    async def call(refused: bool) -> None:
+        running = asyncio.create_task(manager._request("x", "list_tools"))
+        _, _, future = await server.requests.get()
+        if refused:
+            manager._answered(server, 401)  # another call, meanwhile
+        future.set_result("ok")
+        await running
+
+    await call(refused=True)
+    assert manager.problems == {"x": ConnectionProblem.KEY_REFUSED}
+    await call(refused=False)  # one that began after it and works
+    assert manager.problems == {}
+    server.worker.cancel()
+
+
 async def test_a_key_refused_over_sse_is_told_too():
     refused: list[int] = []
     inner = MCPServer("x").sse_app()

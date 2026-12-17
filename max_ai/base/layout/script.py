@@ -385,9 +385,10 @@ def watch(folder: str, command: str, cwd: str, seconds: float, limit: int) -> No
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        put(folder, "pid", process.pid)
-        # A stop that came before the pid was written.
-        if get(folder, "exit") is not None:
+        with contextlib.suppress(OSError):
+            put(folder, "pid", process.pid)
+        # A stop that came before the pid was written, or whose folder is gone already.
+        if get(folder, "exit") is not None or get(folder, "pid") is None:
             os.killpg(process.pid, signal.SIGKILL)
         # 2. What it prints is kept until it ends by itself, or the cap ends it.
         output, pipe = Output(file, limit), t.cast("t.IO[bytes]", process.stdout).fileno()
