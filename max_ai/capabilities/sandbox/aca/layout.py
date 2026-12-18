@@ -84,7 +84,8 @@ class AcaSandbox(SandboxCore):
     workspace, tmp and the tasks, never ``setting.json`` or the skills.
 
     ``freeze``: see ``E2BSandbox``; here too a sleeping sandbox keeps its
-    processes. Use it bound: ``sandbox.bind(identifier)``.
+    processes. A sandbox that freezes is never deleted by Azure: ``remove()``
+    it. Use it bound: ``sandbox.bind(identifier)``.
     """
 
     isolated = True
@@ -128,6 +129,8 @@ class AcaSandbox(SandboxCore):
         self._identity: t.Any = None  # the credential, closed with the group
         self._box: SandboxClient | None = None  # the user's sandbox, once found
         self._idle: int | None = None  # the idle limit the sandbox has now, when known
+        self._kept: int | None = None  # the idle limit ``keep`` asked for; None: the harness's own
+        self._preparing: asyncio.Task[t.Any] | None = None  # the task that prepares a new sandbox
         self._seen = 0.0  # when its last command ended: it is awake for a while after
         self._starting = asyncio.Lock()  # one search or creation at a time
 
@@ -245,35 +248,37 @@ class AcaSandbox(SandboxCore):
     async def keep(self, seconds: float) -> None:
         """Azure puts the sandbox to sleep ``seconds`` after its last command."""
         self._ready()
-        from azure.core.exceptions import AzureError
-
-        try:
-            box = await self._start()
-            await self._limit(box, int(seconds))
-        except AzureError as error:
-            raise self._failed("set the time of the sandbox", error) from error
+        # Remembered: the next command must not put the harness's own limit back.
+        self._kept = int(seconds)
+        await self._start()
 
     async def remove(self) -> None:
         """Delete the user's sandbox and its disk. The Blob container stays."""
         self._ready()
-        from azure.core.exceptions import AzureError
+        from azure.core.exceptions import AzureError, ResourceNotFoundError
 
         try:
             box = self._box or await self._find()
             if box is not None:
                 await box.delete()
+        except ResourceNotFoundError:
+            pass  # Azure deleted it first
         except AzureError as error:
             raise self._failed("remove the sandbox", error) from error
-        self._box, self._seen = None, 0.0
+        finally:
+            self._box, self._seen = None, 0.0
 
     # -------- THE USER'S SANDBOX ---------------------------------------------------------
     async def _start(self) -> SandboxClient:
-        """The user's sandbox, running, with the idle limit of the harness:
-        an in-flight command counts as activity for Azure, so a long one
-        needs no longer limit."""
+        """The user's sandbox, running and prepared, with the idle limit of
+        the harness or the one ``keep`` asked for: an in-flight command counts
+        as activity for Azure, so a long one needs no longer limit."""
         from azure.core.exceptions import AzureError, ResourceNotFoundError
 
-        idle = int(setting.harness_sandbox_idle_seconds)
+        # 0. The commands that prepare a new sandbox: they are under the lock already.
+        if self._box is not None and self._preparing is asyncio.current_task():
+            return self._box
+        idle = self._kept or int(setting.harness_sandbox_idle_seconds)
         async with self._starting:
             # 1. Used a moment ago: it is awake, and nothing is asked.
             awake = self._idle is not None and time.monotonic() - self._seen < self._idle - EARLY
@@ -288,6 +293,7 @@ class AcaSandbox(SandboxCore):
                     except (ResourceNotFoundError, RuntimeError):
                         box = None  # deleted meanwhile: a new one is created
                 # 3. Not there: create it on the user's container.
+                new = box is None
                 if box is None:
                     box = await self._create(idle)
                 if self._idle != idle:
@@ -295,6 +301,13 @@ class AcaSandbox(SandboxCore):
             except AzureError as error:
                 raise self._failed("start the sandbox", error) from error
             self._box, self._seen = box, time.monotonic()
+            # 4. A new one has no ``.agent/`` yet: no command runs in it before.
+            if new:
+                self._preparing = asyncio.current_task()
+                try:
+                    await self.prepare()
+                finally:
+                    self._preparing = None
             return box
 
     async def _create(self, idle: int) -> SandboxClient:
@@ -332,12 +345,13 @@ class AcaSandbox(SandboxCore):
         return box
 
     async def _limit(self, box: SandboxClient, idle: int) -> None:
-        """Sleep after ``idle`` seconds without a command; deleted ``delete_seconds`` later."""
+        """Sleep after ``idle`` seconds without a command; deleted ``delete_seconds``
+        later, unless it freezes: its sleeping tasks must be there at the return."""
         from azure.containerapps.sandbox import AutoDeletePolicy, AutoSuspendPolicy, LifecyclePolicy
 
         await box.set_lifecycle_policy(LifecyclePolicy(
             auto_suspend=AutoSuspendPolicy(enabled=True, interval=idle, mode="Memory"),
-            auto_delete=AutoDeletePolicy(enabled=True, delete_interval_seconds=self.delete_seconds),
+            auto_delete=AutoDeletePolicy(enabled=not self.freeze, delete_interval_seconds=self.delete_seconds),
         ))
         self._idle = idle
 

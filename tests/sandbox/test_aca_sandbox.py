@@ -55,10 +55,11 @@ class Box:
         return types.SimpleNamespace(exit_code=0)
 
     async def read_file(self, path: str) -> bytes:
-        return b"out" if path.endswith("/out") else b""
+        return b'{"ok": true}' if path.endswith("/out") else b""  # what the script of the harness answers
 
     async def set_lifecycle_policy(self, policy) -> None:
         self.limits.append((policy.auto_suspend.interval, policy.auto_suspend.mode, policy.auto_delete.delete_interval_seconds))
+        self.deleted_by_azure = policy.auto_delete.enabled
 
 
 class Group:
@@ -146,12 +147,13 @@ async def test_the_models_command_goes_down_to_a_user_without_powers_and_the_har
     made, group = bound()
     result = await made.execute_command("echo hi", stdin=b"typed")
     await made.execute_command("echo hi", harness=True)
-    model, harness = group.boxes[0].lines
+    prepared, model, harness = group.boxes[0].lines
+    assert '"op": "create"' in prepared and AS_AGENT not in prepared
     assert AS_AGENT in model and AS_AGENT not in harness
     # Only what we give is in the environment; the input is a file only root reads.
     assert "env -i" in model and "'MY_VARIABLE=x y'" in model and "HOME=/home/agent/.agent/tmp" in model
     assert "HOME=/root" in harness and list(group.boxes[0].files.values()) == [b"typed"]
-    assert result.stdout == "out" and result.exit_code == 0
+    assert result.stdout == '{"ok": true}' and result.exit_code == 0
 
 
 async def test_a_sandbox_azure_deleted_meanwhile_is_made_again_once():
@@ -160,6 +162,44 @@ async def test_a_sandbox_azure_deleted_meanwhile_is_made_again_once():
     group.boxes.clear()  # Azure deleted it after its idle time
     assert (await made.execute_command("true")).exit_code == 0
     assert len(group.created) == 2 and len(group.boxes) == 1
+    # The new one got its ``.agent/`` before the command ran in it.
+    first, second = group.boxes[0].lines
+    assert '"op": "create"' in first and second.count("true") and '"op"' not in second
+
+
+async def test_what_keep_asked_for_stays_after_the_next_command():
+    made, group = bound()
+    await made.execute_command("true")
+    await made.keep(330)
+    await made.execute_command("true")
+    assert [limit[0] for limit in group.boxes[0].limits] == [90, 330]
+    # Back to the harness's own time when the agent says so.
+    await made.keep(90)
+    assert [limit[0] for limit in group.boxes[0].limits] == [90, 330, 90]
+
+
+async def test_a_sandbox_that_freezes_is_not_deleted_by_azure():
+    made, group = bound(freeze=True)
+    await made.execute_command("true")
+    assert group.boxes[0].deleted_by_azure is False
+    made, group = bound()
+    await made.execute_command("true")
+    assert group.boxes[0].deleted_by_azure is True
+
+
+async def test_removing_a_sandbox_azure_already_deleted_is_not_an_error():
+    made, group = bound()
+    await made.execute_command("true")
+    box = group.boxes[0]
+    group.boxes.clear()
+
+    async def gone() -> None:
+        raise ResourceNotFoundError("gone")
+
+    box.delete = gone  # type: ignore[method-assign]
+    made._box = box  # type: ignore[assignment]
+    await made.remove()
+    assert made._box is None
 
 
 async def test_two_programs_that_create_at_once_end_with_the_same_sandbox():
@@ -167,7 +207,7 @@ async def test_two_programs_that_create_at_once_end_with_the_same_sandbox():
     group.rival = True
     await made.execute_command("true")
     # Ours was the higher id: it is deleted, and the command ran in the other one.
-    assert [box.sandbox_id for box in group.boxes] == ["id-0"] and len(group.boxes[0].lines) == 1
+    assert [box.sandbox_id for box in group.boxes] == ["id-0"] and len(group.boxes[0].lines) == 2
 
 
 # -------- with Azure -------------------------------------------------------------------
