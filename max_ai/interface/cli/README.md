@@ -1,6 +1,6 @@
 # MaxAI Textual CLI
 
-The MaxAI terminal UI (lilac accent, diamond glyphs) for a configured `Agent`. The transcript is a
+The MaxAI terminal UI for a configured `Agent`. The transcript is a
 stack of widgets, not a text log, so every piece of a turn stays live:
 
 - **Thinking** streams into a box, then folds to one line
@@ -8,7 +8,7 @@ stack of widgets, not a text log, so every piece of a turn stays live:
   It's optional: `run_cli(agent, show_thinking=False)` starts hidden, and
   `ctrl+t` / `/thinking` toggles it at runtime (past thoughts are kept).
 - **Tool calls** render as `● name(main argument)` with `╰─ summary` under
-  it; a diamond spinner shows while running, then turns green/red when done.
+  it; a spinner shows while running, then turns green/red when done.
   Click to expand the output.
 - **Status line** while working: `○ Thinking… (12s · ↓ 340 tokens · esc to
   interrupt)`. `esc` stops the turn; what it already did stays in the
@@ -26,8 +26,8 @@ stack of widgets, not a text log, so every piece of a turn stays live:
   a **Submit** tab reviews them and sends them together. It then folds to
   `? Answered 3 questions ▸ expand`.
 - **Approvals** appear in a card above the prompt: click an option or type
-  its number. "Always allow" keeps the rule in the user's `setting.json`
-  (only with a sandbox, never for a dangerous command). Typing anything
+  its number. "Always allow" keeps the rule in the user's own file,
+  `~/.max_ai/permissions/<agent>/<user>.yml` (never for a dangerous command). Typing anything
   else is a new message: the call is closed without running.
 - **One summary line per turn**: `● Done in 16s · 3 model calls`, or
   `■ Stopped after …` with the reason (max iterations, length, error).
@@ -38,8 +38,8 @@ stack of widgets, not a text log, so every piece of a turn stays live:
 | `@relative/path` | attach a workspace file |
 | `!command` | run a shell command in the workspace |
 | `/` then `↑↓`, `tab`, `enter` | command menu: move, complete, run |
-| `/help` `/tasks` `/mode` `/settings` `/resume` `/new` `/session` `/clear` `/thinking` `/verbose` `/workspace` `/theme` `/exit` | commands |
-| `/tools` `/mcp` `/skills` | one window over the chat with three tabs (`←→` change the tab, `shift+↑↓` scroll the right side): the list at the left, the row under the cursor whole at the right; `enter` on a skill writes it in the message |
+| `/help` `/tasks` `/memory` `/mode` `/settings` `/resume` `/new` `/session` `/clear` `/thinking` `/verbose` `/workspace` `/theme` `/exit` | commands |
+| `/tools` `/mcp` `/skills` `/agents` | one window over the chat with four tabs (`←→` change the tab, `shift+↑↓` scroll the right side): the list at the left, the row under the cursor whole at the right; `enter` on a skill writes it in the message |
 | `/config` | a window with four tabs: mode, thinking, verbose and your rules; `enter` picks the row under the cursor (the rules open their editor) |
 | `/activity` | a window with the latest 50 turns of the conversation and all each did (needs a SQLite session store) |
 | `/<skill-name> [args]` | run a skill (every loaded skill is listed in the menu) |
