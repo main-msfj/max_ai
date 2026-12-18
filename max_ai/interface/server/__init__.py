@@ -2,5 +2,6 @@
 
 from .server import AgentServer, serve
 from .talk import Sent, Talk, Told
+from .web import WebPage, serve_web
 
-__all__ = ["AgentServer", "Sent", "Talk", "Told", "serve"]
+__all__ = ["AgentServer", "Sent", "Talk", "Told", "WebPage", "serve", "serve_web"]

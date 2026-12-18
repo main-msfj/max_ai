@@ -39,7 +39,8 @@ async def main() -> None:
         description="Runs slow commands in the background and keeps helping meanwhile.",
         instructions=INSTRUCTIONS,
         client=OpenRouterChatCompletionClient(
-            model="thinkingmachines/inkling-2-mini", app_name="runner"
+            model="openai/gpt-6.3-astra", app_name="runner", 
+            fallback_models=["meta/muse-ember-1.1:free"]
         ),
         toolset=[BashTool()],  # with it come task_output and stop_task
         mcp=[
