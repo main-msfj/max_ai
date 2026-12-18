@@ -1,6 +1,7 @@
 """AcaSandbox: one sandbox in Azure Container Apps per user. The tests that
 create a sandbox need the Azure variables and are ``integration``: they cost money."""
 
+import asyncio
 import importlib.util
 import os
 import types
@@ -165,6 +166,35 @@ async def test_a_sandbox_azure_deleted_meanwhile_is_made_again_once():
     # The new one got its ``.agent/`` before the command ran in it.
     first, second = group.boxes[0].lines
     assert '"op": "create"' in first and second.count("true") and '"op"' not in second
+
+
+async def test_a_new_sandbox_lost_while_it_is_prepared_fails_and_never_hangs():
+    made, group = bound()
+    create = group.begin_create_sandbox
+
+    async def lost(**options):
+        poller = await create(**options)
+        box = await poller.result()
+
+        async def result() -> Box:
+            # Found by its label, then gone before its first command.
+            box.exec = types.MethodType(gone, box)  # type: ignore[method-assign]
+            return box
+
+        return types.SimpleNamespace(result=result)
+
+    async def gone(self: Box, line: str, working_directory: str | None = None):
+        error = HttpResponseError("gone")
+        error.status_code = 404
+        raise error
+
+    group.begin_create_sandbox = lost  # type: ignore[method-assign]
+    with pytest.raises(SandboxError, match="lost"):
+        await asyncio.wait_for(made.execute_command("true"), 5)
+    # The next command starts clean: nothing was left locked.
+    group.begin_create_sandbox = create  # type: ignore[method-assign]
+    group.boxes.clear()
+    assert (await asyncio.wait_for(made.execute_command("true"), 5)).exit_code == 0
 
 
 async def test_what_keep_asked_for_stays_after_the_next_command():

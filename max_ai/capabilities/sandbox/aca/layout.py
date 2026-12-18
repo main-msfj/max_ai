@@ -276,7 +276,10 @@ class AcaSandbox(SandboxCore):
         from azure.core.exceptions import AzureError, ResourceNotFoundError
 
         # 0. The commands that prepare a new sandbox: they are under the lock already.
-        if self._box is not None and self._preparing is asyncio.current_task():
+        if self._preparing is asyncio.current_task():
+            # Lost while it was prepared: said now, never a wait for our own lock.
+            if self._box is None:
+                raise SandboxError(f"Azure lost the new sandbox of {self.name} while it was prepared")
             return self._box
         idle = self._kept or int(setting.harness_sandbox_idle_seconds)
         async with self._starting:
