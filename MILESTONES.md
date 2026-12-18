@@ -105,7 +105,9 @@ Planned, not started. Each one is designed before it is built.
    agent or key is missing.
 4. [x] **Secrets and deps given to each run** (merged 2026-12-17, PR 89).
    `run(secrets=..., deps=...)`; the config holds only the names of the keys.
-5. [ ] **`CancellationToken`**: kept and connected, one per turn.
+5. [x] **`CancellationToken`**: one per turn. `cancel()` stops the model and
+   every tool, the turn ends as `cancelled`, and the text the model had
+   shown stays in the conversation.
 
 - [ ] **Agent spawn and multi-agent.** An agent starts other agents and
   gathers their work, on the stateless `Agent`. To be talked through before
@@ -167,9 +169,6 @@ Planned, not started. Each one is designed before it is built.
   - [ ] Measure the first message on Docker and E2B.
   - [ ] The CLI still opens its own sandbox at start to load the skills; it
     should read `ctx.skills`.
-- [ ] **Connect `CancellationToken`.** Nothing creates one today: a turn
-  stops by cancelling its job. One token per turn, so one call can be
-  stopped and the model told, without ending the turn. On its own branch.
 - [>] **Memory from the CLI and the web** (see 5). `/memory` and
   `/memory <name>` show the user's facts (PR 79). Left: write, change and
   delete them by hand, through `AgentServer`. Open: routes over HTTP or only methods.

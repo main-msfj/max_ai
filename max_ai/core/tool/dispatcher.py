@@ -83,10 +83,12 @@ class ToolDispatcher:
         timeout: float = 360,
         max_parallel: int = 8,
         open_sandbox: Callable[[], Awaitable[SandboxCore]] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> None:
         self.registry = registry
         self.sandbox = sandbox
         self.open_sandbox = open_sandbox  # gives the sandbox when a tool first needs it and there is none yet
+        self.cancellation = cancellation  # the turn's, handed to every tool
         self.hook = hook or ToolHook()
         self.middleware = middleware
         self.source = "tool_dispatcher"  # who the events say they come from
@@ -108,7 +110,6 @@ class ToolDispatcher:
         self,
         records: Iterable[ToolCallRecord],
         ctx: RunContext,
-        cancellation_token: CancellationToken | None = None,
     ) -> AsyncIterator[CoreEvent | ToolMessage]:
         """Stream tool events and transcript results, preserving call order.
         Read-only calls next to each other run at once."""
@@ -118,13 +119,11 @@ class ToolDispatcher:
 
         async def run(record: ToolCallRecord) -> ToolResult | None:
             async with limit:
-                return await self.dispatch(record, ctx, queue.put_nowait, cancellation_token)
+                return await self.dispatch(record, ctx, queue.put_nowait)
 
         async def produce() -> None:
             try:
                 for batch in self._batches(list(records)):
-                    if cancellation_token is not None and cancellation_token.is_cancelled():
-                        raise asyncio.CancelledError()
                     results = await asyncio.gather(*(run(record) for record in batch))
                     # Results enter the transcript in call order, whatever finished first.
                     for record, result in zip(batch, results):
@@ -223,7 +222,6 @@ class ToolDispatcher:
         record: ToolCallRecord,
         ctx: RunContext,
         emit: Emit | None = None,
-        cancellation_token: CancellationToken | None = None,
     ) -> ToolResult | None:
         """Run one call. None means it waits for a person: approve or answer
         it and dispatch it again."""
@@ -251,10 +249,10 @@ class ToolDispatcher:
             # Every call passes through the middlewares, whatever happens to it.
             if self.middleware:
                 result = await self.middleware.tool(
-                    ctx, record, lambda given: self._dispatch(given, ctx, emit, cancellation_token)
+                    ctx, record, lambda given: self._dispatch(given, ctx, emit)
                 )
             else:
-                result = await self._dispatch(record, ctx, emit, cancellation_token)
+                result = await self._dispatch(record, ctx, emit)
             # The record closes with what the middlewares left: that is kept and shown.
             return None if result is None else self._finish(record, result, emit)
         finally:
@@ -265,7 +263,6 @@ class ToolDispatcher:
         record: ToolCallRecord,
         ctx: RunContext,
         emit: Emit,
-        cancellation_token: CancellationToken | None,
     ) -> ToolResult | None:
         emit(
             ToolCallEvent(
@@ -278,15 +275,13 @@ class ToolDispatcher:
         if record.is_rejected:
             said = f" They said: {record.approval_reason}" if record.approval_reason else ""
             return ToolResult.approval_denied(record.id, USER_SAID_NO + said)
-        if cancellation_token is not None and cancellation_token.is_cancelled():
-            return ToolResult.cancelled_before_start(record.id)
 
         # Can this call run at all?
         tool = self._check(record)
         if isinstance(tool, ToolResult):
             return tool
         tool_ctx = ToolContext(
-            ctx, self.sandbox, emit, dict(self.deps), cancellation_token, self.skills,
+            ctx, self.sandbox, emit, dict(self.deps), self.cancellation, self.skills,
             self.hook.max_result_chars,
         )
 
@@ -312,7 +307,7 @@ class ToolDispatcher:
         tool_ctx.sandbox = self.sandbox
 
         # 4 and 5. Run it; the hook sees how it went.
-        result = await self._execute(tool, record, tool_ctx, emit, cancellation_token)
+        result = await self._execute(tool, record, tool_ctx, emit)
         react = self.hook.after if result.success else self.hook.failed
         return await react(tool, record, tool_ctx, result)
 
@@ -399,7 +394,6 @@ class ToolDispatcher:
         record: ToolCallRecord,
         tool_ctx: ToolContext,
         emit: Emit,
-        cancellation_token: CancellationToken | None,
     ) -> ToolResult:
         """Run the tool. Only calls that passed ``before`` and ``permission``
         get here."""
@@ -414,8 +408,6 @@ class ToolDispatcher:
         self._running[record.id] = tool_ctx.to_background
         try:
             task = asyncio.create_task(invoke())
-            if cancellation_token is not None:
-                cancellation_token.link_future(task)
             # A tool stops itself at its own limit (bash inside the sandbox);
             # this is only the net for one that never returns.
             limit = getattr(tool, "timeout", None) or self.timeout
