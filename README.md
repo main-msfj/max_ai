@@ -864,7 +864,7 @@ Checked against the code on this branch:
   and tool calls stay) and the model thinks again from there.
 - **Examples** were run against a real model (DeepSeek through OpenRouter),
   except `examples/basic/12_skills.py`: GitHub's rate limit stops it without
-  a token. What is still missing is listed in [MILESTONES.md](MILESTONES.md).
+  a token. What is still missing is listed in [pending.md](pending.md).
 
 ## Repository map
 

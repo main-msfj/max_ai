@@ -94,4 +94,4 @@ describes the code as it is now.
 - Completion gates are kept in the package to be connected; the loop does
   not use them yet.
 - The examples were run against a real model, except `12_skills.py`
-  (GitHub's rate limit). What is missing is listed in `MILESTONES.md`.
+  (GitHub's rate limit). What is missing is listed in `pending.md`.
