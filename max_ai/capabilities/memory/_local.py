@@ -66,31 +66,14 @@ class LocalMemory(CoreMemory):
         facts = [cls.read_file(file, False) for file in files]
         return [fact for fact in facts if fact is not None]
 
-    @staticmethod
-    def read_file(file: Path, whole: bool) -> Fact | None:
-        """The fact a file holds: the fields between its two ``---`` lines,
-        then its content. A file written by hand without them is all content."""
+    @classmethod
+    def read_file(cls, file: Path, whole: bool) -> Fact | None:
+        """The fact a file holds, named as the file; ``None`` when it is gone."""
         try:
-            lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+            text = file.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
             return None
-        # 1. The header, when the file starts with one and closes it.
-        fields: dict[str, str] = {}
-        body = 0
-        if lines and lines[0].strip() == "---":
-            for number, line in enumerate(lines[1:], start=1):
-                if line.strip() == "---":
-                    body = number + 1
-                    break
-                key, _, value = line.partition(":")
-                fields[key.strip()] = value.strip()
-        if not body:
-            fields = {}
-        # 2. Its name is the file's: the header cannot say another one.
-        return Fact(
-            name=file.stem, type=fields.get("type", ""), description=fields.get("description", ""),
-            content="\n".join(lines[body:]).strip() if whole else "",
-        )
+        return cls.parsed(file.stem, text, whole)
 
     @staticmethod
     def write_file(file: Path, text: str) -> None:

@@ -14,7 +14,7 @@ the API may still change. See [Status and known gaps](#status-and-known-gaps).
 
 ```bash
 pip install maxai                       # the package is "maxai", the import is "max_ai"
-pip install "maxai[cli,embeddings,tracing,mongodb,e2b]"
+pip install "maxai[cli,embeddings,tracing,mongodb,e2b,azure]"
 ```
 
 | Extra | Adds | For |
@@ -240,7 +240,7 @@ Agent(
 | `mcp` | `StdioMCPServerConfig` / `HTTPServerConfig` | tools from MCP servers |
 | `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox` |
 | `skills` | `SkillsCore` | `LocalSkills`, `GitHubSkills`; needs a sandbox and `BashTool()` |
-| `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; needs no sandbox |
+| `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; `AzureBlobMemory(account, container)`: blobs in Azure. Neither needs a sandbox |
 | `middlewares` | list of `CoreMiddleware` | `LoggingMiddleware`, `BudgetMiddleware`, `TracingMiddleware` |
 | `output_format` | pydantic `BaseModel` class | structured final answer in `state.message.structured_output` |
 | `prompt_layers` | list of `CoreLayer` | your own prompt text, e.g. `CustomLayer("...")` |
@@ -698,6 +698,26 @@ The memory lives on the host, not in the sandbox. `LocalMemory(path)` keeps one
 Markdown file per fact in `<path>/<user_id>/<name>.md`, which the user can read
 and edit by hand. An index of the facts (one line each, up to 200) is shown in
 the system prompt: it is read when a session opens and again after a compaction.
+
+`AzureBlobMemory(account, container)` keeps the same text in Azure Blob
+Storage, one blob per fact in `<container>/<user_id>/<name>.md`
+(`pip install 'maxai[azure]'`):
+
+```python
+from max_ai.capabilities.memory import AzureBlobMemory
+
+AzureBlobMemory("myaccount", "memories", account_key_env="AZURE_STORAGE_KEY")  # by the account key
+AzureBlobMemory("myaccount", "memories")                                       # by the Azure identity
+```
+
+- `account_key_env` is the name of the variable that holds the key; the key
+  itself is never stored. Without it, it enters with `DefaultAzureCredential`
+  (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`, a managed
+  identity or `az login`).
+- It creates nothing: the account and the container must exist.
+- The index comes from one listing: type and description are also kept as the
+  blob's metadata. A blob edited by hand keeps its old line in the index.
+- The agent does not close it: `await memory.close()` when your program ends.
 
 The model has three tools: `read_memory(name)`, `update_memory(name, type,
 description, content)`, which always takes the whole fact and replaces the one

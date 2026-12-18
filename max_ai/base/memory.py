@@ -225,6 +225,29 @@ class CoreMemory(ComponentBase[BaseModel], ABC):
             f"type: {fact.type}\n---\n{fact.content}\n"
         )
 
+    @staticmethod
+    def parsed(name: str, text: str, whole: bool = True) -> Fact:
+        """The fact a text holds: the fields between its two ``---`` lines, then
+        its content. A text written by hand without them is all content."""
+        lines = text.splitlines()
+        # 1. The header, when the text starts with one and closes it.
+        fields: dict[str, str] = {}
+        body = 0
+        if lines and lines[0].strip() == "---":
+            for number, line in enumerate(lines[1:], start=1):
+                if line.strip() == "---":
+                    body = number + 1
+                    break
+                key, _, value = line.partition(":")
+                fields[key.strip()] = value.strip()
+        if not body:
+            fields = {}
+        # 2. Its name is the one it is stored under: the header cannot say another one.
+        return Fact(
+            name=name, type=fields.get("type", ""), description=fields.get("description", ""),
+            content="\n".join(lines[body:]).strip() if whole else "",
+        )
+
     # -------- BACKEND HOOKS ---------------------------------------------------------
     @abstractmethod
     async def _list(self, user_id: str) -> list[Fact]:

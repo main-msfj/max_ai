@@ -62,6 +62,9 @@ describes the code as it is now.
   `GITHUB_TOKEN`), installed into the sandbox and updated when they change.
 - Memory on the host: `LocalMemory(path)`, one Markdown file per fact, an index
   in the prompt and the tools `read_memory`, `update_memory`, `delete_memory`.
+- Memory in Azure Blob Storage: `AzureBlobMemory(account, container)`, one blob
+  per fact; it enters by the account key (`account_key_env`) or by the Azure
+  identity. Extra `maxai[azure]`.
 - Tools: `@tool` / `FunctionAsTool` (`read_only`, `deferred`), `BashTool`, file
   tools, MCP servers over stdio and HTTP. A long result is cut and saved whole
   in the sandbox.

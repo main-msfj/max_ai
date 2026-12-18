@@ -15,9 +15,6 @@ Last updated: 2026-12-18.
     taken out with the old design; it comes back on the new parent.
   - [ ] A rare code the embedding model does not understand is no longer
     saved by its word alone. Not seen in the measure; watch for it.
-- [ ] **Memory in Azure Blob Storage**, next to `LocalMemory`. A store writes
-  only `_get`, `_put`, `_remove` and `_list`; one fact, one blob, in the
-  user's folder.
 - [ ] **Sandbox in Azure Container Apps (ACA)**, next to Docker and E2B.
   Measure before building on a guess: on E2B a command never shortens the
   machine's clock, only `keep` does, and a pause keeps files and processes.

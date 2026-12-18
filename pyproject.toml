@@ -101,6 +101,11 @@ mongodb = [
 e2b = [
     "e2b>=2.64.0",
 ]
+# Azure: the memory in Blob Storage (max_ai.capabilities.memory.AzureBlobMemory).
+azure = [
+    "azure-storage-blob[aio]>=12.20",
+    "azure-identity>=1.17",
+]
 # A2A: calling remote agents (max_ai.capabilities.a2a) and being called (max_ai.interface.a2a).
 a2a = [
     "a2a-sdk[http-server]>=1.4.0",
