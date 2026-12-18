@@ -18,6 +18,7 @@ from ..retry import RetryPolicy
 from ..tokenizer import TokenCounter
 
 if t.TYPE_CHECKING:
+    from ...base.knowledge import CoreKnowledge
     from ...base.memory import CoreMemory
     from ...capabilities.loop import ReactLoop
     from ..tool.registry import ToolRegistry
@@ -175,11 +176,13 @@ class Harness:
         sandbox: SandboxCore | None,
         skills: SkillsCore | None,
         memory: "CoreMemory | None" = None,
+        knowledge: "Sequence[CoreKnowledge]" = (),
     ) -> list[CoreTool]:
         """The tools the agent ends with: the developer's first, then ours.
         ``combination_rules`` already said the pieces go together."""
         from ...capabilities.tools.ask_user import AskUserTool
         from ...capabilities.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
+        from ...capabilities.tools.knowledge import SearchKnowledgeTool
         from ...capabilities.tools.memory import DeleteMemoryTool, ReadMemoryTool, UpdateMemoryTool
         from ...capabilities.tools.skill import ReadSkillTool
         from ...capabilities.tools.tasks import StopTaskTool, TaskOutputTool
@@ -206,12 +209,16 @@ class Harness:
         if memory is not None:
             ours += [ReadMemoryTool(memory), UpdateMemoryTool(memory), DeleteMemoryTool(memory)]
 
-        # 4. Whoever runs commands can also work on a separate copy of the
+        # 4. An agent with knowledge searches all its sources with one tool.
+        if knowledge:
+            ours.append(SearchKnowledgeTool(knowledge))
+
+        # 5. Whoever runs commands can also work on a separate copy of the
         #    repository, and look at or stop what it left in the background.
         if cls.BASH in names:
             ours += [EnterWorktreeTool(), ExitWorktreeTool(), TaskOutputTool(), StopTaskTool()]
 
-        # 5. A tool of the developer with the same name wins.
+        # 6. A tool of the developer with the same name wins.
         return tools + [tool for tool in ours if tool.name not in names]
 
     @classmethod

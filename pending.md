@@ -8,10 +8,17 @@ Last updated: 2026-12-18.
 
 ## 1. Next
 
-- [ ] **Knowledge base.** `Agent(knowledge=...)` is accepted and saved, but
-  the `search_knowledge` tool never reaches the registry and the prompt layer
-  that names it renders empty: the model cannot query knowledge today. The
-  stores exist (`capabilities/knowledge`: local, sqlite, mongodb).
+- [>] **Knowledge base.** Built: `CoreKnowledge`, `LocalKnowledge` (SQLite)
+  and the `search_knowledge` tool. Left:
+  - [ ] A store for production, with a search of its own (`_find`):
+    `LocalKnowledge` reads every row at each search. The MongoDB one was
+    taken out with the old design; it comes back on the new parent.
+  - [ ] `min_score` 0.35 was measured with the local model on 40 texts;
+    another model (OpenAI) has another scale, not measured.
+  - [ ] A long text is not split: past `max_tokens` the model sees only its
+    start. Split texts into blocks at `add`, or let the model read the rest.
+  - [ ] A rare code the embedding model does not understand is no longer
+    saved by its word alone. Not seen in the measure; watch for it.
 - [ ] **Memory in Azure Blob Storage**, next to `LocalMemory`. A store writes
   only `_get`, `_put`, `_remove` and `_list`; one fact, one blob, in the
   user's folder.

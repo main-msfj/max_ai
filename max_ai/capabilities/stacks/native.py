@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import typing as t
 
+from ...base.knowledge import CoreKnowledge
 from ...base.layer import CoreLayer
 from ...core.tool.registry import ToolRegistry
 from .agent_policy_layer import AgentPolicyLayer
@@ -86,6 +87,7 @@ class NativePrompt:
         # 4. Knowledge to search.
         if knowledge:
             layers.append(KnowledgeLayer())
+            variables["retrieval_tools"] = [CoreKnowledge.SEARCH_TOOL]
 
         # 5. The other agents it can talk to.
         if remote_agents:

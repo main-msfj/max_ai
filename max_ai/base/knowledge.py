@@ -1,164 +1,200 @@
-"""
-Core contract for agent external knowledge sources.
-
-A knowledge source is a connection to an external retrieval backend
-(vector DB, Notion, SharePoint, web search, etc.) that the agent can
-query for information beyond its own context.
-
-An agent may have several knowledge sources at once — each is an
-independent backend with its own name. The LLM sees one search tool
-per source, named ``search_{name}``, so it can pick the right one
-based on the query.
-
-A ``CoreKnowledgeRegistry`` exposes two surfaces to the agent:
-
-  1. ``name``       → unique identifier that drives the tool's name.
-  2. ``as_tool()``  → the search tool the LLM can call. Controlled by
-                      ``tool_mode``.
-
-Subclasses implement ``search`` (storage-level retrieval). The base
-class handles tool generation.
-    """
+"""The contract of a knowledge source: texts the agent can search, shared by
+all the users of the agent. The agent only searches; the application adds them."""
 
 from __future__ import annotations
 
-import logging
+import hashlib
+import importlib.util
 import re
 import typing as t
+import warnings
 from abc import ABC, abstractmethod
-from enum import Enum
 
 from pydantic import BaseModel
 
-from ..capabilities.tools.function_as_tool import FunctionAsTool
-from ..core import KnowledgeBlock
-from ..loggers import ScopedLogger
-from ..types.tools import ToolApprovalMode
+from ..core.blocks import KnowledgeBlock
+from ..core.ranking import Ranking
+from ..core.tokenizer import TokenCounter, default_counter
+from ..errors.knowledge import KnowledgeError
 from .capability import CoreAgentCapabilities
-from .tools import CoreTool
+from .embedding import CoreEmbedding
 
-logger = logging.getLogger(__name__)
-log = ScopedLogger(logger, scope=["CoreKnowledgeRegistry"])
-
-
-# Valid tool names for most providers: letters, digits, underscores, hyphens.
-_VALID_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+SearchType = t.Literal["hybrid", "bm25"]
 
 
-class KnowledgeToolMode(str, Enum):
-    """Controls whether the knowledge search tool is exposed to the LLM.
+class CoreKnowledge(CoreAgentCapabilities[BaseModel], ABC):
+    """A backend keeps the blocks with three hooks: ``_stored``, ``_put`` and
+    ``_remove``. Adding, searching and cutting what is too long is done here.
+    A backend with a search of its own writes ``_find`` too."""
 
-    - ``NONE`` : No tool. The knowledge backend is still connectable and
-                 usable by the framework (e.g. to pre-populate context),
-                 but the LLM has no way to query it.
-    - ``FULL`` : The ``search_{name}`` tool is exposed. The LLM can
-                 query the backend on demand.
-    """
+    component_type = "knowledge"
 
-    NONE = "none"
-    FULL = "full"
-
-
-class CoreKnowledgeRegistry(CoreAgentCapabilities[BaseModel], ABC):
-    """Abstract base class for external knowledge sources."""
+    SEARCH_TOOL: t.ClassVar[str] = "search_knowledge"
+    NAME: t.ClassVar[str] = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"  # the model picks a source by it
+    MAX_TOP_K: t.ClassVar[int] = 100
+    # What the model reads at the end of a block that was cut.
+    CUT: t.ClassVar[str] = (
+        "[This text was cut because it is too long: only its start is shown. "
+        "The rest cannot be read here: say so when the answer may be in it.]"
+    )
+    BM25_WARNING: t.ClassVar[str] = (
+        'search_type="bm25" compares whole words: it finds little in a language written '
+        'without spaces (Chinese), and a question in one language does not find a text in '
+        'another. "hybrid" also compares the meaning.'
+    )
+    NO_EMBEDDING: t.ClassVar[str] = (
+        'search_type="hybrid" needs an embedding: pass embedding=..., install the local model '
+        "(pip install 'maxai[embeddings]'), or use search_type=\"bm25\"."
+    )
 
     def __init__(
         self,
         name: str,
         description: str,
-        tool_mode: KnowledgeToolMode = KnowledgeToolMode.FULL,
+        search_type: SearchType = "hybrid",
+        top_k: int = 5,
+        max_tokens: int = 2_000,
+        min_score: float = 0.35,
+        *,
+        embedding: CoreEmbedding | None = None,
+        tokenizer: TokenCounter | None = None,
     ) -> None:
-        """
-        Initialize a named knowledge source and its agent-facing description.
-
-        Parameters
-        ----------
-        name : str
-            Name assigned to the component or resource.
-        description : str
-            Human-readable description of the resource.
-        tool_mode : KnowledgeToolMode, default=KnowledgeToolMode.FULL
-            Controls which agent-facing tools are exposed.
-        """
         super().__init__()
-        self.name: str = self._validate_name(name)
-        self.description: str = self.require_type(
-            description, str, "description"
-        )
-        self.tool_mode: KnowledgeToolMode = self.require_type(
-            tool_mode, KnowledgeToolMode, "tool_mode"
-        )
+        # 1. What the model reads of the source: its name and what it holds.
+        if not re.fullmatch(self.NAME, name):
+            raise KnowledgeError(f"knowledge name {name!r}: use letters, digits, '_' and '-', 64 at most")
+        if not description.strip():
+            raise KnowledgeError(f"knowledge {name} needs a description: the model reads it to know when to search")
+        # 2. How it is searched: the developer says it, never the model.
+        if search_type not in t.get_args(SearchType):
+            raise KnowledgeError(f'knowledge {name}: search_type is "hybrid" or "bm25", not {search_type!r}')
+        if not 1 <= top_k <= self.MAX_TOP_K:
+            raise KnowledgeError(f"knowledge {name}: top_k goes from 1 to {self.MAX_TOP_K}")
+        if max_tokens < 1:
+            raise KnowledgeError(f"knowledge {name}: max_tokens must be 1 or more")
+        if not -1 <= min_score <= 1:
+            raise KnowledgeError(f"knowledge {name}: min_score goes from -1 to 1")
+        self.name = name
+        self.description = description.strip()
+        self.search_type: SearchType = search_type
+        self.top_k = top_k  # blocks one search gives
+        self.max_tokens = max_tokens  # the most one block gives; a longer one is cut
+        self.min_score = min_score  # "hybrid": how close in meaning a block must be to be given
+        self.embedding = self.embedding_for(search_type, embedding)  # None for "bm25"
+        self.tokenizer = tokenizer or default_counter()
 
-    @staticmethod
-    def _validate_name(name: str) -> str:
-        """Names become part of the tool identifier — keep them provider-safe."""
-        if not isinstance(name, str) or not name:   # type: ignore
-            raise TypeError("name must be a non-empty string")
-        if not _VALID_NAME_RE.match(name):
-            raise ValueError(
-                f"Invalid knowledge name {name!r}. Allowed characters: "
-                "letters, digits, underscores, hyphens."
-            )
-        return name
+    # -------- WHAT THE APPLICATION CALLS ------------------------------------------------
+    async def add(self, text: str, metadata: dict[str, t.Any] | None = None, id: str | None = None) -> str:
+        """Save ``text`` with its tokens counted and, for "hybrid", its vector;
+        returns its id. Without ``id`` it is a hash of the text: adding the same
+        text twice keeps one block. A long text is not split."""
+        content = text.strip()
+        if not content:
+            raise KnowledgeError("add takes a text that is not empty")
+        vector = await self.embedding.embed_one(content) if self.embedding is not None else None
+        block = KnowledgeBlock(
+            id=id or hashlib.sha256(content.encode()).hexdigest()[:16],
+            content=content,
+            tokens=self.tokenizer.count_text(content),
+            metadata=metadata or {},
+            vector=vector,
+            model=self.embedding.model_id if self.embedding is not None else None,
+        )
+        await self._ensure_connected()
+        await self._put(block)
+        return block.id
 
-    # -------- READ OPERATION -----------------------------------------------------------
+    async def delete(self, id: str) -> bool:
+        """Take one block out; False when it was not there."""
+        await self._ensure_connected()
+        return await self._remove(id)
+
+    async def reembed(self) -> int:
+        """Embed again, with this knowledge's embedding, the blocks another model
+        embedded or that have no vector; how many. Call it on purpose after
+        changing the embedding: a search never does it by itself."""
+        if self.embedding is None:
+            raise KnowledgeError(f'knowledge {self.name} searches with "bm25": it has no embedding')
+        await self._ensure_connected()
+        model = self.embedding.model_id
+        stale = [block for block in await self._stored() if block.vector is None or block.model != model]
+        vectors = await self.embedding.embed([block.content for block in stale])
+        for block, vector in zip(stale, vectors, strict=True):
+            await self._put(block.model_copy(update={"vector": vector, "model": model}))
+        return len(stale)
+
+    async def search(self, query: str, top_k: int | None = None) -> list[KnowledgeBlock]:
+        """The blocks that answer ``query`` best, best first; one longer than
+        ``max_tokens`` is cut and says so in its text."""
+        if not query.strip():
+            return []
+        await self._ensure_connected()
+        found = await self._find(query.strip(), top_k or self.top_k)
+        return [self.fit(block) for block in found]
+
+    # -------- BACKEND HOOKS ---------------------------------------------------------------
     @abstractmethod
-    async def search(self, query: str, limit: int = 5) -> list[KnowledgeBlock]:
-        """Retrieve relevant blocks for a query.
+    async def _stored(self) -> list[KnowledgeBlock]:
+        """Every block of this source, whole."""
 
-        Returns up to ``limit`` blocks ranked by the backend's relevance
-        criteria (vector similarity, BM25, hybrid, etc.). Each block
-        contains content plus optional score and free-form metadata.
-        """
-        ...
+    @abstractmethod
+    async def _put(self, block: KnowledgeBlock) -> None:
+        """Save ``block`` in place of the one with its id, if any."""
 
-    # -------- TOOL EXPOSURE -----------------------------------------------------------
-    def as_tool(self) -> CoreTool | None:
-        """
-        Generate the search tool the LLM can call for this knowledge source.
+    @abstractmethod
+    async def _remove(self, id: str) -> bool:
+        """Take the block out; False when it was not there."""
 
-        Returns ``None`` when ``tool_mode == NONE`` — the agent should
-        simply skip it when collecting tools.
+    async def _find(self, query: str, limit: int) -> list[KnowledgeBlock]:
+        """Rank every stored block here; a backend that searches by itself writes its own."""
+        blocks = {block.id: block for block in await self._stored()}
+        if not blocks:
+            return []
+        # 1. By words: only the blocks that share one with the question have a score.
+        words = {key: Ranking.words(block.content) for key, block in blocks.items()}
+        shared = Ranking.bm25(Ranking.words(query), words)
+        if self.embedding is None:
+            return [blocks[key] for key in Ranking.best(shared)[:limit]]
+        # 2. By meaning: only a block close enough is kept; a shared word alone is not enough.
+        asked = await self.embedding.embed_one(query)
+        close = Ranking.close(asked, {key: self.vector_of(block) for key, block in blocks.items()})
+        kept = {key: score for key, score in close.items() if score >= self.min_score}
+        # 3. Both orders become one: the words only move up what the meaning kept.
+        order = Ranking.fuse(Ranking.best({key: shared[key] for key in kept if key in shared}), Ranking.best(kept))
+        return [blocks[key] for key in order[:limit]]
 
-        The tool is named ``search_{self.name}``, so multiple sources
-        in the same agent stay distinguishable.
-        """
-        if self.tool_mode == KnowledgeToolMode.NONE:  # Does not make sense: knowledge must be injected, or it is never used
+    # -------- HELPERS ---------------------------------------------------------------------
+    def vector_of(self, block: KnowledgeBlock) -> list[float]:
+        """The block's vector, once it is sure the question's can be compared with it."""
+        assert self.embedding is not None
+        if block.vector is None or block.model != self.embedding.model_id:
+            raise KnowledgeError(
+                f"knowledge {self.name}: block {block.id} was embedded with {block.model or 'no model'} "
+                f"and the search uses {self.embedding.model_id}. Call reembed() once."
+            )
+        return block.vector
+
+    def fit(self, block: KnowledgeBlock) -> KnowledgeBlock:
+        """``block`` as it is when it fits in ``max_tokens``; else its start, with the notice."""
+        tokens = self.tokenizer.encode(block.content)
+        if len(tokens) <= self.max_tokens:
+            return block
+        start = self.tokenizer.decode(tokens[: self.max_tokens])
+        return block.model_copy(update={"content": f"{start}\n{self.CUT}", "cut": True})
+
+    @classmethod
+    def embedding_for(cls, search_type: SearchType, given: CoreEmbedding | None) -> CoreEmbedding | None:
+        """What embeds for this way of searching: none for "bm25", the local model when none is given."""
+        if search_type == "bm25":
+            warnings.warn(cls.BM25_WARNING, stacklevel=4)
             return None
-        return self._build_search_tool()
+        if given is not None:
+            return given
+        if importlib.util.find_spec("fastembed") is None:
+            raise KnowledgeError(cls.NO_EMBEDDING)
+        from ..core.embeddings import FastEmbedEmbedding
 
-    @property
-    def tools(self) -> list[CoreTool]:
-        """Public capability surface for tool aggregation."""
-        tool = self.as_tool()
-        return [] if tool is None else [tool]
+        return FastEmbedEmbedding()
 
-    # -------- TOOL FACTORIES -----------------------------------------------------------
-    def _build_search_tool(self) -> CoreTool:
-        """Tool: search this knowledge source."""
 
-        async def search_knowledge(
-            query: str, limit: int = 5
-        ) -> list[dict[str, t.Any]]:
-            """Search this knowledge source for relevant information.
-
-            Returns blocks with content and metadata. Use this when the
-            user's question needs information beyond your own knowledge —
-            facts, documentation, or domain-specific content stored in
-            this source.
-
-            Args:
-                query: Natural-language description of the information
-                    needed. Keep it focused.
-                limit: Maximum number of blocks to return.
-            """
-            await self._ensure_connected()
-            blocks = await self.search(query, limit=limit)
-            return [b.model_dump() for b in blocks]
-
-        return FunctionAsTool(
-            search_knowledge,
-            name=f"search_{self.name}",
-            description=self.description,
-            approval_mode=ToolApprovalMode.AUTO_APPROVED,
-        )
+__all__ = ["CoreKnowledge", "SearchType"]

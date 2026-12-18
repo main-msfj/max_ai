@@ -5,8 +5,12 @@ from pydantic import BaseModel, Field
 # -------- UNIT BLOCKS -----------------------------------------------------------
 
 class KnowledgeBlock(BaseModel):
-    """Single block of external item"""
+    """One text of a knowledge source, as it is stored and as a search gives it."""
 
-    content: str = Field(..., description="External Context")
-    tokens: int = Field(default=0)
-    metadata: dict[str, t.Any] = Field(default_factory=dict)
+    id: str
+    content: str
+    tokens: int = 0
+    metadata: dict[str, t.Any] = Field(default_factory=dict)  # where it comes from: file, page...
+    vector: list[float] | None = None  # its meaning, for "hybrid"
+    model: str | None = None  # the embedding model that made the vector
+    cut: bool = False  # a search gave only its start

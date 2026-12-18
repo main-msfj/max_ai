@@ -10,7 +10,6 @@ import pytest
 from max_ai.base import MCPSecret
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
-from max_ai.capabilities.knowledge.mongodb import MongoDBKnowledgeRegistry
 from max_ai.capabilities.mcp import (
     HTTPServerConfig,
     StdioMCPServerConfig,
@@ -43,7 +42,6 @@ def assert_clean(payload: str) -> None:
     lambda: OpenAIChatCompletionClient(model="m", api_key="sk-literal-SECRET"),
     lambda: OpenRouterChatCompletionClient(model="m:free"),
     lambda: MongoDBSessionStore(),
-    lambda: MongoDBKnowledgeRegistry(name="docs", description="d"),
 ])
 def test_components_store_env_var_names(component):
     instance = component()

@@ -1,13 +1,5 @@
-"""Module providing capability implementations and supporting utilities."""
-from .local import LocalKnowledgeRegistry, LocalKnowledgeRegistryConfig
-from .mongodb import MongoDBKnowledgeRegistry, MongoDBKnowledgeRegistryConfig
-from .sqlite import SQLiteKnowledgeRegistry, SQLiteKnowledgeRegistryConfig
+"""Where the knowledge is kept: one SQLite file, or MongoDB."""
 
-__all__ = [
-    "LocalKnowledgeRegistry",
-    "LocalKnowledgeRegistryConfig",
-    "MongoDBKnowledgeRegistry",
-    "MongoDBKnowledgeRegistryConfig",
-    "SQLiteKnowledgeRegistry",
-    "SQLiteKnowledgeRegistryConfig",
-]
+from ._local import LocalKnowledge, LocalKnowledgeConfig
+
+__all__ = ["LocalKnowledge", "LocalKnowledgeConfig"]

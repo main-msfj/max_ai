@@ -22,7 +22,7 @@ pip install "maxai[cli,embeddings,tracing,mongodb,e2b]"
 | `cli` | textual | the terminal UI (`max_ai.interface.cli.run_cli`) |
 | `embeddings` | fastembed | local embeddings (`FastEmbedEmbedding`) |
 | `tracing` | OpenTelemetry SDK + OTLP exporter | sending traces to Langfuse or any OTLP backend |
-| `mongodb` | pymongo | `MongoDBSessionStore`, MongoDB quota store and knowledge |
+| `mongodb` | pymongo | `MongoDBSessionStore` and the MongoDB quota store |
 | `e2b` | e2b | `E2BSandbox` |
 | `a2a` | a2a-sdk | calling other agents (`A2AAgentConfig`) and being called (`A2AServer`) |
 
@@ -244,7 +244,7 @@ Agent(
 | `middlewares` | list of `CoreMiddleware` | `LoggingMiddleware`, `BudgetMiddleware`, `TracingMiddleware` |
 | `output_format` | pydantic `BaseModel` class | structured final answer in `state.message.structured_output` |
 | `prompt_layers` | list of `CoreLayer` | your own prompt text, e.g. `CustomLayer("...")` |
-| `knowledge` | list of `CoreKnowledgeRegistry` | accepted but not wired yet, see known gaps |
+| `knowledge` | list of `CoreKnowledge` | texts the model searches with `search_knowledge` |
 
 Methods:
 
@@ -709,6 +709,50 @@ a fact is small, so `read_memory` always shows it whole).
 For another storage, inherit from `CoreMemory` and write `_list`, `_get`,
 `_put` and `_remove`.
 
+### Knowledge
+
+Texts the agent can search, shared by all its users. They live on the host.
+The agent only searches; the application adds the texts.
+
+```python
+from max_ai.capabilities.knowledge import LocalKnowledge
+
+kb = LocalKnowledge(
+    "hr_policies",                            # the model picks a source by its name
+    "Vacation, expenses and office rules.",   # it reads this to know when to search
+    "kb.sqlite3",
+)
+await kb.add("Vacation is asked for in the HR portal.", {"file": "vacation.md"})
+
+agent = Agent(..., knowledge=[kb, other])
+```
+
+The model gets one tool for all the sources, `search_knowledge(knowledge,
+query)`. A result gives where a text comes from (its metadata) and then the
+text.
+
+| Parameter | Default | What it does |
+|---|---|---|
+| `search_type` | `"hybrid"` | `"hybrid"`: words and meaning together. `"bm25"`: words only, with no embedding; it finds little in Chinese and never across languages |
+| `top_k` | 5 | blocks one search gives |
+| `max_tokens` | 2000 | the most one block gives; a longer one is cut and says so, and stays whole in the store |
+| `min_score` | 0.35 | for `"hybrid"`: a block is given only when its meaning is this close to the question; a shared word alone is not enough. Each embedding model has its own scale |
+| `embedding` | the local model | needs `pip install 'maxai[embeddings]'`, or pass `OpenAIEmbedding(...)` |
+
+- `await kb.add(text, metadata=None, id=None)` does not split a long text.
+  Without `id` the same text added twice stays one block.
+- `await kb.delete(id)` takes one block out.
+- Each vector is stored with the model that made it. A search with another
+  model fails and names both; `await kb.reembed()` embeds them again, on
+  purpose.
+- The agent does not close a knowledge source: several agents may share one.
+  Close it with `await kb.disconnect()`, or use `async with kb:`.
+
+`LocalKnowledge` reads every row of its source at each search and ranks them
+in memory: for development, not for tens of thousands of blocks. For another
+storage, inherit from `CoreKnowledge` and write `_stored`, `_put` and
+`_remove`; a backend with a search of its own also writes `_find`.
+
 ### Compaction
 
 The loop is the harness's: at most `HARNESS_MAX_ITERATIONS` model calls a
@@ -846,12 +890,6 @@ ones the code uses today:
 
 Checked against the code on this branch:
 
-- **`knowledge=` still has to be connected.** The agent validates and
-  serializes knowledge registries (local, SQLite, MongoDB), but never adds
-  their `search_knowledge` tool to the registry, and the knowledge prompt
-  layer receives no tool names, so it renders empty. The model cannot query
-  knowledge today. The code is kept on purpose: connecting it well is the
-  next piece of work.
 - **Completion gates still have to be connected.**
   `max_ai/capabilities/completion_gate` and `base/completion_gate.py` are
   kept on purpose, but no loop calls them and `Agent` has no `gates`
@@ -887,7 +925,7 @@ max_ai/
     middleware/     logging, budget, tracing
     session_store/  local, mongodb
     quota_store/    local, mongodb (used by BudgetMiddleware)
-    knowledge/      local, sqlite, mongodb (not wired, see above)
+    knowledge/      LocalKnowledge (one SQLite file)
     completion_gate/  not used by the current loop
   cli/              Textual terminal UI
   web/              browser UI
@@ -911,8 +949,6 @@ Planned, not started; order inside a group is not a commitment.
 
 **Gaps to close first**
 
-- Connect knowledge search to the agent: the tool in the registry and the
-  prompt layer that names it.
 - Connect completion gates to the loop.
 
 **Milestones**
