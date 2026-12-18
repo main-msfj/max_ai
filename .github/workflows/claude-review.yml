@@ -15,7 +15,7 @@ jobs:
     # Only branches of this repository: one from a fork gets no secrets.
     if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,8 +59,8 @@ jobs:
           git diff "origin/$BASE...HEAD" > full.diff
           head -c 150000 full.diff > pr.diff
           jq -n --rawfile diff pr.diff --arg model "$MODEL" --arg rules "$RULES" \
-            '{model: $model, max_tokens: 16000, system: $rules, messages: [{role: "user", content: $diff}]}' > body.json
-          curl -sS --max-time 600 https://api.anthropic.com/v1/messages \
+            '{model: $model, max_tokens: 64000, system: $rules, messages: [{role: "user", content: $diff}]}' > body.json
+          curl -sS --max-time 1200 https://api.anthropic.com/v1/messages \
             -H "x-api-key: $KEY" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
             --data-binary @body.json > answer.json
           # Only the text: a model may think first. No text is an error, and it is shown.
