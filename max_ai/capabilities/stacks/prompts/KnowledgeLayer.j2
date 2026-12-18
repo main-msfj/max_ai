@@ -7,6 +7,9 @@ with {% for name in retrieval_tools %}`{{ name }}`{% if not loop.last %}, {% end
   rules, policies, manuals, facts of this organization. Do not answer those
   from what you remember.
 - Do not search for casual conversation, or for what you can reason out.
+- A question that may be about a rule of this organization is searched
+  first, even a short one. Ask the user what they mean only after a search
+  found nothing.
 - Pick the source whose description fits the question, and ask in the
   user's own words. If nothing matches, try other words or another source
   once; then say that you did not find it.

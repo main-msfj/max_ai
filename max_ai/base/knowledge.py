@@ -79,7 +79,7 @@ class CoreKnowledge(CoreAgentCapabilities[BaseModel], ABC):
         self.search_type: SearchType = search_type
         self.top_k = top_k  # blocks one search gives
         self.max_tokens = max_tokens  # the most one block gives; a longer one is cut
-        self.min_score = min_score  # "hybrid": how close in meaning a block with no shared word must be
+        self.min_score = min_score  # "hybrid": how close in meaning a block must be to be given
         self.embedding = self.embedding_for(search_type, embedding)  # None for "bm25"
         self.tokenizer = tokenizer or default_counter()
 
@@ -155,12 +155,12 @@ class CoreKnowledge(CoreAgentCapabilities[BaseModel], ABC):
         shared = Ranking.bm25(Ranking.words(query), words)
         if self.embedding is None:
             return [blocks[key] for key in Ranking.best(shared)[:limit]]
-        # 2. By meaning: kept when it shares a word, or is close enough without one.
+        # 2. By meaning: only a block close enough is kept; a shared word alone is not enough.
         asked = await self.embedding.embed_one(query)
         close = Ranking.close(asked, {key: self.vector_of(block) for key, block in blocks.items()})
-        kept = {key: score for key, score in close.items() if key in shared or score >= self.min_score}
-        # 3. Both orders become one.
-        order = Ranking.fuse(Ranking.best(shared), Ranking.best(kept))
+        kept = {key: score for key, score in close.items() if score >= self.min_score}
+        # 3. Both orders become one: the words only move up what the meaning kept.
+        order = Ranking.fuse(Ranking.best({key: shared[key] for key in kept if key in shared}), Ranking.best(kept))
         return [blocks[key] for key in order[:limit]]
 
     # -------- HELPERS ---------------------------------------------------------------------

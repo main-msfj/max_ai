@@ -63,6 +63,16 @@ async def test_words_and_meaning_together_find_what_words_alone_miss(tmp_path):
     assert await kb.search("the weather tomorrow") == []
 
 
+async def test_a_shared_word_alone_does_not_bring_a_block(tmp_path):
+    kb = knowledge(tmp_path)
+    await kb.add("The office wifi password changes every month.", {"file": "wifi.md"})
+    await kb.add("The vacation is asked in the portal.", {"file": "vacation.md"})
+    # "the" is in both texts, but the question means neither of them.
+    assert await kb.search("the weather tomorrow") == []
+    # Among the blocks the meaning kept, the words still count.
+    assert [block.metadata["file"] for block in await kb.search("the vacation")] == ["vacation.md"]
+
+
 async def test_bm25_compares_words_only_and_says_so(tmp_path):
     with pytest.warns(UserWarning, match="whole words"):
         kb = knowledge(tmp_path, search_type="bm25", embedding=None)

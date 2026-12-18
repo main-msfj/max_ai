@@ -13,12 +13,10 @@ Last updated: 2026-12-18.
   - [ ] A store for production, with a search of its own (`_find`):
     `LocalKnowledge` reads every row at each search. The MongoDB one was
     taken out with the old design; it comes back on the new parent.
-  - [ ] A block that shares any word with the question is always kept, also a
-    very common one ("the"): in a large source a search would never come
-    back empty. Measure, then leave common words out or ask for a rare one.
-  - [ ] `min_score` 0.35 was measured in the other project with the local
-    model and few texts; another model has another scale.
-  - [ ] Not seen with a real model deciding when to search.
+  - [ ] `min_score` 0.35 was measured with the local model on 40 texts;
+    another model (OpenAI) has another scale, not measured.
+  - [ ] A rare code the embedding model does not understand is no longer
+    saved by its word alone. Not seen in the measure; watch for it.
 - [ ] **Memory in Azure Blob Storage**, next to `LocalMemory`. A store writes
   only `_get`, `_put`, `_remove` and `_list`; one fact, one blob, in the
   user's folder.
