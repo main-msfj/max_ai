@@ -17,7 +17,7 @@ from mcp.types import (
 )
 from pydantic import ValidationError
 
-from max_ai.base import Secret
+from max_ai.base import MCPSecret
 from max_ai.base.tools import CoreTool
 from max_ai.capabilities.mcp import (
     HTTPServerConfig,
@@ -94,10 +94,10 @@ def test_http_server_config_adds_bearer_token_header() -> None:
     config = HTTPServerConfig(
         server_id="github",
         url="http://localhost:3000/mcp",
-        secret=Secret(type="bearer", keys={"GITHUB_MCP_TOKEN": "secret"}),
+        secret=MCPSecret(type="bearer", keys=["GITHUB_MCP_TOKEN"]),
     )
 
-    assert config.request_headers["Authorization"] == "Bearer secret"
+    assert config.request_headers({"GITHUB_MCP_TOKEN": "secret"})["Authorization"] == "Bearer secret"
 
 
 @pytest.mark.asyncio
@@ -203,7 +203,7 @@ async def test_manager_connect_discovers_tools_and_resources(monkeypatch: pytest
             return CallToolResult(content=[TextContent(type="text", text="done")])
 
     client = FakeClient()
-    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None: client)
+    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, *_: client)
     manager = MCPClientManager()
     manager.add_server(HTTPServerConfig(
         server_id="docs", url="http://localhost:3000/mcp", trusted=True,
@@ -228,34 +228,30 @@ async def test_manager_connect_discovers_tools_and_resources(monkeypatch: pytest
     assert client.closed
 
 
-def test_server_configs_round_trip_as_json(monkeypatch) -> None:
-    monkeypatch.setenv("DOCS_TOKEN", "tok-123")
-    monkeypatch.setenv("DOCS_KEY", "key-123")
-    monkeypatch.setenv("CRM_KEY", "crm-456")
-    monkeypatch.setenv("CRM_ID", "id-789")
+def test_server_configs_round_trip_as_json() -> None:
     stdio = StdioMCPServerConfig(
         server_id="local", command="python", args=["-m", "server"],
-        secret=Secret(type="env", keys=["CRM_KEY", "CRM_ID"]),
+        secret=MCPSecret(type="env", keys=["CRM_KEY", "CRM_ID"]),
         tool_approval_modes={"search": "auto_approval"},
     )
     http = HTTPServerConfig(
         server_id="remote", url="https://example.com/mcp",
-        secret=Secret(type="bearer", keys=["DOCS_TOKEN"]),
+        secret=MCPSecret(type="bearer", keys=["DOCS_TOKEN"]),
     )
     keyed = HTTPServerConfig(
         server_id="keyed", url="https://example.com/mcp",
-        secret=Secret(type="api_key", header="X-Api-Key", keys=["DOCS_KEY"]),
+        secret=MCPSecret(type="api_key", header="X-Api-Key", keys=["DOCS_KEY"]),
     )
     assert StdioMCPServerConfig.model_validate_json(stdio.model_dump_json()) == stdio
     assert HTTPServerConfig.model_validate_json(http.model_dump_json()) == http
     payload = serialize_mcp_servers([stdio, http, keyed])
-    # Stored: only the names. Loaded: the values come from the environment again.
+    # Only the names are stored; the values come from outside, and each server takes its own.
     assert '"keys":["DOCS_TOKEN"]' in payload and '"keys":["CRM_KEY","CRM_ID"]' in payload
-    assert not any(value in payload for value in ("tok-123", "key-123", "crm-456", "id-789"))
+    given = {"DOCS_TOKEN": "tok-123", "DOCS_KEY": "key-123", "CRM_KEY": "crm-456", "CRM_ID": "id-789"}
     assert deserialize_mcp_servers(payload) == [stdio, http, keyed]
-    assert http.request_headers == {"Authorization": "Bearer tok-123"}
-    assert keyed.request_headers == {"X-Api-Key": "key-123"}
-    assert stdio.process_env == {"CRM_KEY": "crm-456", "CRM_ID": "id-789"}
+    assert http.request_headers(given) == {"Authorization": "Bearer tok-123"}
+    assert keyed.request_headers(given) == {"X-Api-Key": "key-123"}
+    assert stdio.process_env(given) == {"CRM_KEY": "crm-456", "CRM_ID": "id-789"}
 
 
 @pytest.mark.parametrize("build", [
@@ -271,45 +267,41 @@ def test_a_config_refuses_a_name_it_does_not_know(build) -> None:
         build()
 
 
-def test_a_secret_shows_its_names_and_never_its_values() -> None:
-    http = HTTPServerConfig(
-        server_id="remote", url="https://example.com/mcp",
-        secret=Secret(type="bearer", keys={"DOCS_TOKEN": "sk-value"}),
-    )
-    assert http.request_headers["Authorization"] == "Bearer sk-value"
-    for shown in (http.model_dump_json(), repr(http), str(http.secret)):
-        assert "sk-value" not in shown and "DOCS_TOKEN" in shown
+def test_a_value_written_in_a_config_is_refused_and_not_repeated() -> None:
+    with pytest.raises(ValidationError) as refused:
+        MCPSecret(type="bearer", keys={"DOCS_TOKEN": "sk-value"})  # type: ignore[arg-type]
+    assert "sk-value" not in str(refused.value)
 
 
-def test_a_missing_env_var_fails_when_connecting_and_is_named(monkeypatch) -> None:
-    monkeypatch.delenv("NOPE_TOKEN", raising=False)
+def test_a_key_that_was_not_given_is_named_also_when_the_environment_has_it(monkeypatch) -> None:
+    monkeypatch.setenv("NOPE_TOKEN", "from-env")
     stored = '{"server_id": "remote", "url": "https://example.com/mcp", '
     stored += '"secret": {"type": "bearer", "keys": ["NOPE_TOKEN"]}}'
     http = HTTPServerConfig.model_validate_json(stored)  # loading does not fail
-    with pytest.raises(MCPServerConfigError, match="needs the env var.*NOPE_TOKEN"):
-        http.request_headers
+    with pytest.raises(MCPServerConfigError, match="was not given: NOPE_TOKEN"):
+        http.request_headers({})
 
 
 @pytest.mark.parametrize(
     "secret",
     [
-        {"type": "bearer", "keys": {"A": "1", "B": "2"}},  # one value, one header
-        {"type": "bearer", "header": "x-api-key", "keys": {"A": "1"}},
-        {"type": "api_key", "keys": {"A": "1"}},  # which header?
-        {"keys": {"A": "1"}},  # no type
-        {"type": "bearer", "keys": {}},
+        {"type": "bearer", "keys": ["A", "B"]},  # one value, one header
+        {"type": "bearer", "header": "x-api-key", "keys": ["A"]},
+        {"type": "api_key", "keys": ["A"]},  # which header?
+        {"keys": ["A"]},  # no type
+        {"type": "bearer", "keys": []},
     ],
 )
 def test_an_http_secret_that_does_not_say_one_clear_way_is_refused(secret) -> None:
     with pytest.raises((MCPServerConfigError, ValueError)):
-        Secret(**secret)
+        MCPSecret(**secret)
 
 
 def test_each_kind_of_server_only_takes_its_own_secret() -> None:
     with pytest.raises(ValueError):
         StdioMCPServerConfig(
             server_id="local", command="python",
-            secret=Secret(type="bearer", keys={"A": "1"}),
+            secret=MCPSecret(type="bearer", keys=["A"]),
         )
 
 async def test_a_cancellation_inside_the_client_is_a_connection_error(monkeypatch) -> None:
@@ -337,7 +329,7 @@ async def test_a_cancellation_inside_the_client_is_a_connection_error(monkeypatc
         async def call_tool(self, name, arguments, read_timeout_seconds=None, progress_callback=None):
             raise asyncio.CancelledError  # what the transport does when the stream breaks
 
-    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None: DroppingClient())
+    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, *_: DroppingClient())
     manager = MCPClientManager()
     manager.add_server(HTTPServerConfig(server_id="web", url="http://localhost:3000/mcp"))
     await manager.connect("web")
@@ -353,6 +345,7 @@ async def test_only_read_only_calls_are_sent_again_after_a_drop(monkeypatch):
     from max_ai.capabilities.mcp import client_manager as client_manager_module
     from max_ai.capabilities.mcp.client_manager import MCPClientManager
     from max_ai.core.retry import RetryPolicy
+    from max_ai.types.connection import ConnectionProblem
 
     calls: list[str] = []
 
@@ -378,15 +371,17 @@ async def test_only_read_only_calls_are_sent_again_after_a_drop(monkeypatch):
                 raise asyncio.CancelledError  # the stream broke mid-call
             return CallToolResult(content=[TextContent(type="text", text="done")])
 
-    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, extensions=None: DropsOnce())
+    monkeypatch.setattr(client_manager_module, "create_mcp_client", lambda config, *_: DropsOnce())
     manager = MCPClientManager(retry=RetryPolicy(base_delay=0))
     manager.add_server(HTTPServerConfig(server_id="web", url="http://localhost:3000/mcp"))
     await manager.connect("web")
 
     result = await manager.call_tool("web", "search", {}, read_only=True)
     assert result.content[0].text == "done" and calls == ["search", "search"]
+    assert manager.problems == {}  # it was lost and worked again
     with pytest.raises(MCPConnectionLost):
         await manager.call_tool("web", "send_email", {})
     assert calls[2:] == ["send_email"]  # it may have run: never sent twice
+    assert manager.problems == {"web": ConnectionProblem.NOT_REACHED}
 
     await manager.disconnect_all()

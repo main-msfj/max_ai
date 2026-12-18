@@ -27,7 +27,7 @@ def test_the_compact_form_rebuilds_the_same_agent(tmp_path, fmt):
     agent = full_agent(tmp_path)
     text = getattr(agent, f"to_{fmt}")()
     assert stored(getattr(Agent, f"from_{fmt}")(text)) == stored(agent)
-    assert "component_type" not in text and "max_iterations: 12" in agent.to_yaml()
+    assert "component_type" not in text and "max_tokens: 5000" in agent.to_yaml()
 
 
 def test_a_hand_written_yaml_needs_only_what_differs(tmp_path):

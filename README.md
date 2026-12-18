@@ -1,10 +1,11 @@
 # Max AI
 
 Max AI is a Python framework (3.11+) for building tool-using LLM agents. One
-`Agent` instance serves many users: the conversation lives in a `RunContext`
-that your application keeps and saves, not in the agent. A built-in *harness*
-checks the agent when it is built, adds the tools it needs, decides which tool
-calls may run, and compacts the conversation when the context window fills.
+`Agent` instance serves one user, in as many conversations as they open: each
+conversation lives in a `RunContext` that your application keeps and saves, not
+in the agent. A built-in *harness* checks the agent when it is built, adds the
+tools it needs, decides which tool calls may run, and compacts the conversation
+when the context window fills.
 
 Status: alpha (0.1.0, unreleased). The core was rewritten in November 2026 and
 the API may still change. See [Status and known gaps](#status-and-known-gaps).
@@ -23,6 +24,7 @@ pip install "maxai[cli,embeddings,tracing,mongodb,e2b]"
 | `tracing` | OpenTelemetry SDK + OTLP exporter | sending traces to Langfuse or any OTLP backend |
 | `mongodb` | pymongo | `MongoDBSessionStore`, MongoDB quota store and knowledge |
 | `e2b` | e2b | `E2BSandbox` |
+| `a2a` | a2a-sdk | calling other agents (`A2AAgentConfig`) and being called (`A2AServer`) |
 
 For development: `uv sync --group dev`.
 
@@ -86,8 +88,9 @@ agent = Agent(
 
 ## Architecture
 
-One `Agent` is built once and serves every user. It keeps no conversation:
-each turn receives a `RunContext`, works on it and gives it back changed. The
+One `Agent` instance serves one user: it holds their permissions and their
+keys. For many users, build one instance for each from the same YAML. It keeps
+no conversation: each turn receives a `RunContext`, works on it and gives it back changed. The
 application decides where that context is stored.
 
 ```text
@@ -157,7 +160,7 @@ application decides where that context is stored.
                         ▼
  ┌──────────────────────────────────────────────┐
  │ 2. get ready                                 │
- │    bind the user's sandbox, sync the skills  │  once per user
+ │    look at the skills and background tasks   │  the sandbox opens when needed
  │    registry = yours + harness + MCP          │  first name wins
  │    permissions from the agent's policy       │
  │    system prompt from the layers             │
@@ -225,7 +228,7 @@ result, and the turn goes on.
 Agent(
     name, description, instructions, client,
     *, toolset=None, mcp=None, memory=None, knowledge=None, skills=None,
-    reasoning=None, middlewares=None, output_format=None, prompt_layers=None,
+    middlewares=None, output_format=None, prompt_layers=None,
     sandbox=None,
 )
 ```
@@ -238,7 +241,6 @@ Agent(
 | `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox` |
 | `skills` | `SkillsCore` | `LocalSkills`, `GitHubSkills`; needs a sandbox and `BashTool()` |
 | `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; needs no sandbox |
-| `reasoning` | `CoreLoop` | default `ReactLoop(compaction=SummaryCompaction(...))` |
 | `middlewares` | list of `CoreMiddleware` | `LoggingMiddleware`, `BudgetMiddleware`, `TracingMiddleware` |
 | `output_format` | pydantic `BaseModel` class | structured final answer in `state.message.structured_output` |
 | `prompt_layers` | list of `CoreLayer` | your own prompt text, e.g. `CustomLayer("...")` |
@@ -256,6 +258,28 @@ Methods:
   dangerous command).
 - `await agent.close()` refuses new runs, waits for running ones, then closes MCP
   connections, the users' sandboxes and the client. `Agent` has no `async with`.
+
+What the user says may be text, an image, or a list of them in the order the
+model reads them. An image is its bytes: downloading one from a link is the
+host's work.
+
+```python
+from pathlib import Path
+
+from max_ai.core.inputs.image import ImagePart
+
+photo = ImagePart(data=Path("receipt.jpg").read_bytes())
+await agent.run(["How much did I pay?", photo], ctx)
+await agent.say(ctx, photo)   # while a turn runs: read before its next model call
+```
+
+JPEG, PNG, WebP and GIF (its first picture). Each image is turned upright and
+made smaller, to 1,200 pixels on its longest side, and counts 1,500 tokens. It
+stays in the conversation until a compaction takes its message out. The images
+a tool or an MCP server returns go the same way, next to its text: at most
+five of one result, the rest only saved in the sandbox. A damaged image, or any
+image when the model has `ModelConfig(supports_vision=False)`, is a
+`ValueError` before anything is kept; from a tool it stays as text.
 
 Pausing for the user:
 
@@ -448,37 +472,81 @@ keeps the tool out of the prompt until found with `search_tools`.
 ### MCP
 
 ```python
-import os
-
-from max_ai.base import Secret
+from max_ai.base import MCPSecret
 from max_ai.capabilities.mcp import HTTPServerConfig, StdioMCPServerConfig
 
 mcp = [
     # A server reached by URL: the key goes in a header of every request.
     HTTPServerConfig(
         server_id="docs", url="https://example.com/mcp",
-        secret=Secret(type="bearer", keys={"DOCS_TOKEN": os.getenv("DOCS_TOKEN")}),
+        secret=MCPSecret(type="bearer", keys=["DOCS_TOKEN"]),
     ),
     # A server started as a process: it gets the keys as environment variables.
     StdioMCPServerConfig(
         server_id="crm", command="uvx", args=["crm-mcp"],
-        secret=Secret(type="env", keys={"CRM_KEY": os.getenv("CRM_KEY")}),
+        secret=MCPSecret(type="env", keys=["CRM_KEY"]),
     ),
     StdioMCPServerConfig(server_id="fetch", command="uvx", args=["mcp-server-fetch"]),
 ]
 ```
 
-A secret stores only the names of its keys (`keys: [DOCS_TOKEN]` in JSON and
-YAML), so each key must be named after the environment variable that holds it:
-loading a stored agent reads the values from the environment again.
-`Secret(type="api_key", header="x-api-key", keys=...)` sends the key in
+`MCPSecret(type="api_key", header="x-api-key", keys=[...])` sends the key in
 another header.
 
 Servers connect on the first run and are shared until `agent.close()`. Each has
-`connect_timeout_seconds` (30), `retry_after_seconds` (60) and `required`
-(fail the run instead of skipping a server that is down). MCP tools default to
+`connect_timeout_seconds` (30) and `retry_after_seconds` (60). One that fails
+never stops the turn: a `ConnectionErrorEvent` says which and why. MCP tools default to
 `ASK_APPROVED` (`approval_mode`, `tool_approval_modes`) and run in the host
 process, not in the sandbox.
+
+### Secrets and deps
+
+The config of an agent holds only the names of its keys: `MCPSecret`,
+`A2ASecret` and `SkillSecret`. The values come with the run, and are never
+looked for in the environment nor stored:
+
+```python
+await agent.run(
+    "How much did we sell?", ctx,
+    secrets={"DOCS_TOKEN": token, "CRM_KEY": key},
+    deps={"db": connection},
+)
+```
+
+`secrets` are all the keys the agent works with from then on; a run without
+them keeps the last ones. When a key changes, its MCP server is connected
+again with the new one. A key that is missing turns off only what needs it.
+`deps` are your own objects, for the function tools of that turn:
+`tool_ctx.deps["db"]`. `cli`, `serve`, `AgentServer` and `A2AServer` take both.
+
+### Stopping a turn
+
+Give the turn a `CancellationToken` and call `cancel()` from anywhere, also
+from another thread:
+
+```python
+from max_ai.core.cancellation import CancellationToken
+
+token = CancellationToken()
+job = asyncio.create_task(agent.run("Send the report", ctx, cancellation=token))
+token.cancel()
+state = await job          # state.finish_reason == "cancelled"
+```
+
+It stops whatever the turn is doing: the model, a compaction or every tool at
+once. It is not an error: each open call gets its answer, the model is told it
+was interrupted, and the next message goes on with the same `ctx`. Each turn
+takes a new token. With streaming, the text the model had already shown stays in
+the conversation, so "go on" works. What a tool already did is not undone, and:
+
+| Tool | What it hears |
+|---|---|
+| `bash`, an `async` function | it is stopped |
+| MCP | the server is told; whether it stops is up to the server |
+| a function without `async` | it goes on in its thread: it should look at `tool_ctx.cancelled` and return |
+| background tasks, and work another agent (A2A) already took | they go on; `agent.stop_background` stops them |
+
+`esc` in the CLI and `AgentServer.stop` use this same token.
 
 ### Sandbox
 
@@ -517,8 +585,10 @@ Security:
 - **`E2BSandbox`** runs a cloud machine per user; commands run as a user
   without sudo, with the same network allowlist model. The machine pauses when
   nobody uses it and the next command wakes it, with its files and with what
-  was running (`snapshot = True`): a background task sleeps with it and goes on.
-- Only variables named in `extra_env` (and the skills' `skill_env`) reach the
+  was running. A background task is stopped at `HARNESS_TASK_SECONDS` as in
+  any sandbox; with `E2BSandbox(freeze=True)` it has no limit of its own: it
+  sleeps with the machine and goes on when the user comes back.
+- Only variables named in `extra_env` (and the keys of the skills' `SkillSecret`) reach the
   commands.
 
 ### Background tasks
@@ -542,21 +612,25 @@ depends on the agent's process staying alive. Its record is the folder
 - **How it ends:** `done` (by itself, with its exit code), `cap` (stopped at
   `HARNESS_TASK_SECONDS`), `stopped` (by `stop_task` or by closing the agent)
   or `lost` (it is not running and never said how it ended).
-- **How long the sandbox stays on:** at the end of each turn the harness tells
-  it: `HARNESS_TASK_SECONDS` when the conversation left a task running,
-  `HARNESS_SANDBOX_IDLE_SECONDS` when not (`sandbox.keep(seconds)`; today only
-  `E2BSandbox` follows it). Where a pause keeps the processes (`snapshot = True`)
-  a task has no `cap`: when that time passes the machine sleeps, the task with
-  it, and it goes on when the user comes back. Anywhere else it is stopped at
-  the cap and its report stays.
+- **How long the sandbox stays on:** a turn that leaves a task running tells
+  the sandbox to stay on for `HARNESS_TASK_SECONDS` and one more look of the
+  watcher; the turn that finds its tasks ended puts it back to
+  `HARNESS_SANDBOX_IDLE_SECONDS`, unless another conversation of the user
+  still has one. A conversation that never had a task tells it nothing
+  (`sandbox.keep(seconds)`; today only `E2BSandbox` follows it).
+- **A task past its time:** it is stopped (`cap`) and its report stays. A
+  sandbox with `freeze = True` (`E2BSandbox(freeze=True)`) gives it no limit:
+  when the time passes the machine sleeps, the task with it, and it goes on
+  when the user comes back.
 - **The model is told:** before each model call the harness checks the tasks
   the conversation still expects and adds one `[harness]` message for each
   that ended, with how it ended and its last lines. On the first model call
   of a turn it also says which ones are still running.
 - **While nobody writes:** a host (a CLI, a web page, an API) watches with
   `BackgroundWatcher`. It looks at bash's tasks and the MCP servers' after
-  5 s, 10 s, 20 s... (`HARNESS_TASK_WATCH_SECONDS`, doubling, never past
-  `HARNESS_TASK_SECONDS`, so a sandbox that sleeps is not woken) and gives
+  5 s, 10 s, 20 s, then every 30 s (`HARNESS_TASK_WATCH_SECONDS`, doubling up
+  to `HARNESS_TASK_WATCH_MAX_SECONDS`, until `HARNESS_TASK_SECONDS` has
+  passed, so the last look sees how a task at its limit ended) and gives
   out a `BackgroundTask` (`type`, `id`, `state`, `name`) for each one that
   ended, once. After the last look it gives out the ones still running and
   stops until the next turn. `agent.tell_background(ctx)` runs the turn that
@@ -615,8 +689,8 @@ optional scripts. `LocalSkills(path, skills=[...])` reads `<path>/<name>/`;
 token from `token=` or `GITHUB_TOKEN`, never serialized). Skills are
 installed into the sandbox and updated when their hash or git id changes; the
 prompt lists their descriptions and the model reads one with `read_skill`.
-`skill_env={"NAME_IN_SKILL": "NAME_IN_YOUR_ENV"}` passes values to their
-commands. Check each skill's license.
+`secret=SkillSecret(keys=["PDF_KEY"])` names the keys their commands see as
+environment variables. Check each skill's license.
 
 ### Memory
 
@@ -637,8 +711,8 @@ For another storage, inherit from `CoreMemory` and write `_list`, `_get`,
 
 ### Compaction
 
-`ReactLoop(max_iterations=50, compaction=...)`. The default loop uses
-`SummaryCompaction`: when the messages fill `threshold` (0.8) of the room, long
+The loop is the harness's: at most `HARNESS_MAX_ITERATIONS` model calls a
+turn, and the `COMPACTION_*` settings. It uses `SummaryCompaction`: when the messages fill `threshold` (0.8) of the room, long
 old tool results are cut, then old messages are replaced by a summary. The
 summary model is `SUMMARY_MODEL` on OpenRouter if that variable and
 `OPENROUTER_API_KEY` are set, otherwise the agent's own model.
@@ -746,8 +820,9 @@ ones the code uses today:
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
-| `HARNESS_TASK_SECONDS` | 600 | how long a sandbox stays on for a background task: then the task is stopped, or sleeps where the sandbox keeps its processes |
-| `HARNESS_TASK_WATCH_SECONDS` | 5 | the first wait before a host looks at the background tasks; each next wait is twice as long, inside `HARNESS_TASK_SECONDS` |
+| `HARNESS_TASK_SECONDS` | 240 | how long a background task may run: then it is stopped, or sleeps with a sandbox that freezes. Also the longest `timeout` a `bash` call may ask for |
+| `HARNESS_TASK_WATCH_SECONDS` | 5 | the first wait before a host looks at the background tasks; each next wait is twice as long, up to `HARNESS_TASK_WATCH_MAX_SECONDS` |
+| `HARNESS_TASK_WATCH_MAX_SECONDS` | 30 | the longest wait between two looks at the background tasks |
 | `HARNESS_TASK_MAX` | 3 | background tasks one session may have running at once |
 | `HARNESS_TASK_OUTPUT_CHARS` | 100000 | most that is kept of what a background task prints |
 | `HARNESS_RETRY_ATTEMPTS` | 3 | tries per model call |
@@ -789,7 +864,7 @@ Checked against the code on this branch:
   and tool calls stay) and the model thinks again from there.
 - **Examples** were run against a real model (DeepSeek through OpenRouter),
   except `examples/basic/12_skills.py`: GitHub's rate limit stops it without
-  a token. What is still missing is listed in [MILESTONES.md](MILESTONES.md).
+  a token. What is still missing is listed in [pending.md](pending.md).
 
 ## Repository map
 
@@ -844,8 +919,6 @@ Planned, not started; order inside a group is not a commitment.
 
 - **Multi-agent:** an agent starts other agents and gathers their work, on
   the stateless `Agent`.
-- **A2A:** talk to agents of other frameworks over the Agent2Agent protocol,
-  as a client and as a server.
 - **Always-on agent:** an agent that stays up and wakes on a schedule or an
   event, not only on a user message.
 - **Any slow call to the background:** today only a bash command can be let
@@ -853,10 +926,6 @@ Planned, not started; order inside a group is not a commitment.
   should be let go the same way so the work goes on. Where the server runs
   tasks the client only stops waiting; where it does not, the host keeps the
   call open and tells the result when it comes (lost if the program closes).
-- **Sandbox on first use:** today a turn starts the user's sandbox before the
-  model is called, even for a greeting. Start it at the first tool that needs
-  it; the memory no longer needs it. Measure
-  the first message on Docker and E2B before building.
 
 **Later**
 

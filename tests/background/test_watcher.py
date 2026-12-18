@@ -41,10 +41,17 @@ async def told(agent, ctx) -> list[BackgroundTask]:
     return [task async for task in BackgroundWatcher(agent).watch(ctx)]
 
 
-def test_each_wait_is_twice_the_one_before_and_they_stay_under_the_task_time(monkeypatch):
+def test_each_wait_is_twice_the_one_before_up_to_the_cap_and_the_last_look_is_past_the_task_time(monkeypatch):
     monkeypatch.setattr(setting, "harness_task_watch_seconds", 5)
-    monkeypatch.setattr(setting, "harness_task_seconds", 600)
-    assert BackgroundWatcher.waits() == [5, 10, 20, 40, 80, 160]
+    monkeypatch.setattr(setting, "harness_task_watch_max_seconds", 30)
+    monkeypatch.setattr(setting, "harness_task_seconds", 240)
+    waits = BackgroundWatcher.waits()
+    assert waits == [5, 10, 20, 30, 30, 30, 30, 30, 30, 30]
+    # The last look is after the task time, the one before it is not.
+    assert sum(waits) >= 240 > sum(waits[:-1])
+    # A first wait set over the cap is the cap.
+    monkeypatch.setattr(setting, "harness_task_watch_seconds", 60)
+    assert BackgroundWatcher.waits()[0] == 30
 
 
 def test_what_is_expected_is_every_kind_of_task_the_conversation_waits_for():

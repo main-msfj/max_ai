@@ -6,7 +6,6 @@ from max_ai.agents.agent import Agent
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.compaction import SummaryCompaction
-from max_ai.capabilities.loop import ReactLoop
 from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware.tracing import TracingMiddleware
 from max_ai.capabilities.sandbox.local import LocalSandbox
@@ -157,16 +156,14 @@ def test_a_model_call_is_tried_three_times_at_most_and_the_waits_are_kept():
     assert (made.attempts, made.base_delay) == (3, 0.5)
 
 
-def test_an_agent_given_no_loop_gets_the_harness_one(monkeypatch):
+def test_the_loop_of_an_agent_is_the_harness_one(monkeypatch):
     monkeypatch.setattr(setting, "harness_max_iterations", 7)
     client = OpenRouterChatCompletionClient("openai/gpt-test", api_key="sk-test")
 
     made = Agent("helper", "Answers questions.", "Be brief.", client)
-    own = Agent("helper", "Answers questions.", "Be brief.", client, reasoning=ReactLoop(3))
 
-    assert made.reasoning.max_iterations == 7
-    assert isinstance(made.reasoning.compaction, SummaryCompaction)
-    assert own.reasoning.max_iterations == 3
+    assert made._loop.max_iterations == 7
+    assert isinstance(made._loop.compaction, SummaryCompaction)
 
 
 async def test_the_harness_hook_shortens_a_result_longer_than_its_share_of_the_window(

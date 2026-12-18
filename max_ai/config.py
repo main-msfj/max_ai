@@ -117,8 +117,14 @@ class Settings(BaseSettings):
         validation_alias="HARNESS_TASK_WATCH_SECONDS",
         description=(
             "The first wait before a host looks at the background tasks; each next "
-            "wait is twice as long, inside HARNESS_TASK_SECONDS."
+            "wait is twice as long, up to HARNESS_TASK_WATCH_MAX_SECONDS."
         ),
+    )
+    harness_task_watch_max_seconds: float = Field(
+        default=30,
+        gt=0,
+        validation_alias="HARNESS_TASK_WATCH_MAX_SECONDS",
+        description="The longest wait between two looks at the background tasks.",
     )
     harness_sandbox_seconds: float = Field(
         default=600,
@@ -175,11 +181,11 @@ class Settings(BaseSettings):
         description="Background tasks one session may have running at once.",
     )
     harness_task_seconds: float = Field(
-        default=600,
-        gt=0,
+        default=240,
+        ge=1,
         validation_alias="HARNESS_TASK_SECONDS",
-        description="How long a sandbox stays on for a background task: then the task is stopped, "
-        "or sleeps where the sandbox keeps its processes.",
+        description="How long a background task may run: then it is stopped, or sleeps "
+        "with a sandbox that freezes.",
     )
     harness_task_output_chars: int = Field(
         default=100_000,

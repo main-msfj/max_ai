@@ -12,6 +12,7 @@ its sha256 first, so a connection cut in the middle changes nothing.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -58,7 +59,10 @@ CUT = "\n[output cut to make room: {left} characters left out here]\n"
 
 
 def inside(folder: str, path: str) -> str:
-    """``path`` under ``folder`` with symlinks followed, or an error."""
+    """``path`` under ``folder`` with symlinks followed, or an error. ``folder``
+    itself is never a link: it would lead to another session's."""
+    if os.path.islink(folder):
+        raise ValueError(f"{folder} is a link")
     folder = os.path.realpath(folder)
     full = os.path.realpath(os.path.join(folder, path))
     if not full.startswith(folder + os.sep):
@@ -145,6 +149,20 @@ def upload(request: Json) -> Json:
     os.replace(temp, full)
     sweep(os.path.dirname(full))
     return {"path": full}
+
+
+def download(request: Json) -> Json:
+    """One file of ``folder``, whole, as base64: JSON carries no bytes."""
+    full = inside(request["folder"], request["path"])
+    # 1. Only a plain file: a pipe would never end.
+    if not os.path.isfile(full):
+        raise ValueError(f"{request['path']} is not a file")
+    # 2. One byte more than allowed is enough to know it is too large.
+    with open(full, "rb") as file:
+        data = file.read(request["max"] + 1)
+    if len(data) > request["max"]:
+        raise ValueError(f"{request['path']} is larger than {request['max']} bytes")
+    return {"data": base64.b64encode(data).decode()}
 
 
 def unpack(packed: str, folder: str) -> None:
@@ -367,9 +385,10 @@ def watch(folder: str, command: str, cwd: str, seconds: float, limit: int) -> No
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        put(folder, "pid", process.pid)
-        # A stop that came before the pid was written.
-        if get(folder, "exit") is not None:
+        with contextlib.suppress(OSError):
+            put(folder, "pid", process.pid)
+        # A stop that came before the pid was written, or whose folder is gone already.
+        if get(folder, "exit") is not None or get(folder, "pid") is None:
             os.killpg(process.pid, signal.SIGKILL)
         # 2. What it prints is kept until it ends by itself, or the cap ends it.
         output, pipe = Output(file, limit), t.cast("t.IO[bytes]", process.stdout).fileno()
@@ -536,9 +555,17 @@ def task_drop(request: Json) -> Json:
     """The harness stopped waiting for a command and nobody wants it: stop it
     and remove what it left."""
     waited = inside(request["folder"], WAITED + request["token"])
+    # 1. Stop it, if it still runs.
     if os.path.isdir(waited):
         stop(waited)
-        shutil.rmtree(waited, ignore_errors=True)
+    # 2. Its watcher still writes in the folder until it leaves: up to two seconds for it.
+    for _ in range(100):
+        watcher = get(waited, "watcher")
+        if not os.path.isdir(waited) or (watcher is not None and not alive(watcher)):
+            break
+        time.sleep(WAIT_SECONDS)
+    # 3. Nobody writes there any more: nothing is left of it.
+    shutil.rmtree(waited, ignore_errors=True)
     return {}
 
 
@@ -605,12 +632,43 @@ def task_stop_all(request: Json) -> Json:
     return {}
 
 
+NOT_LISTED = (".git", "node_modules")  # folders that would fill the list of a session's files
+
+
+def fail(error: OSError) -> None:
+    """For ``os.walk``: a folder that cannot be read is an error, never skipped."""
+    raise error
+
+
+def files(request: Json) -> Json:
+    """The files under ``folder``, as paths inside it, sorted and cut at
+    ``max``. The folders of ``NOT_LISTED`` are not walked."""
+    root: str = request["folder"]
+    # 1. A session that made no file yet has no folder: nothing to list.
+    #    One that cannot be looked at is an error, never an empty list.
+    try:
+        os.lstat(root)
+    except FileNotFoundError:
+        return {"files": []}
+    # 2. The folder must be the session's own: one that is a link is refused.
+    if os.path.islink(root):
+        raise ValueError(f"{root} is a link")
+    # 3. A folder that cannot be read ends the listing: never a short list.
+    found: list[str] = []
+    for top, folders, names in os.walk(root, onerror=fail):
+        folders[:] = [name for name in folders if name not in NOT_LISTED]
+        found += [os.path.relpath(os.path.join(top, name), root) for name in names]
+    return {"files": sorted(found)[: request["max"]]}
+
+
 OPERATIONS: dict[str, t.Callable[[Json], Json]] = {
     "create": create,
     "settings": settings,
     "upload": upload,
+    "download": download,
     "install": install,
     "hashes": hashes,
+    "files": files,
     "task_start": task_start,
     "task_list": task_list,
     "task_stop": task_stop,

@@ -1,61 +1,57 @@
-"""
-Cancellation token for async task control.
+"""How whoever runs an agent stops its turn."""
 
-Provides a lightweight, thread-safe mechanism to cancel ongoing or pending
-asynchronous operations. Designed to coordinate cancellation across asyncio
-and threaded execution contexts.
-"""
+from __future__ import annotations
 
 import asyncio
 import threading
-from concurrent.futures import Future
-from typing import Any, Callable, List, Union
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 
 
 class CancellationToken:
-    """Thread-safe token used to cancel async or pending operations."""
+    """Stops one turn: ``agent.run(..., cancellation=token)`` and, from anywhere,
+    ``token.cancel()``. Another thread may call it. It cannot be used again:
+    each turn takes a new one."""
 
     def __init__(self) -> None:
-        self._cancelled: bool = False
+        self._cancelled = False
         self._lock = threading.Lock()
-        self._callbacks: List[Callable[[], None]] = []
+        self._stop: Callable[[], object] | None = None  # stops what the turn waits for now
 
     def cancel(self) -> None:
-        """Trigger cancellation and notify all registered callbacks."""
         with self._lock:
-            if self._cancelled:
-                return
-
             self._cancelled = True
-
-            for callback in self._callbacks:
-                try:
-                    callback()
-                except Exception:
-                    pass
+            if self._stop is not None:
+                self._stop()
 
     def is_cancelled(self) -> bool:
-        """Return True if cancellation has been requested."""
-        with self._lock:
-            return self._cancelled
+        return self._cancelled
 
-    def link_future(
-        self,
-        future: Union[Future[Any], asyncio.Future[Any], asyncio.Task[Any]],
-    ) -> Union[Future[Any], asyncio.Future[Any], asyncio.Task[Any]]:
-        """
-        Link a future or task to this token.
+    @contextmanager
+    def stopping(self) -> Generator[None]:
+        """While inside, ``cancel()`` cancels what this task waits for."""
+        task, loop = asyncio.current_task(), asyncio.get_running_loop()
+        assert task is not None
+        inside, asked = True, False
 
-        The future will be cancelled automatically if the token is triggered.
-        """
+        def now() -> None:
+            # Run by the loop: the task is waiting, so it hears it right there.
+            nonlocal asked
+            if inside and not asked:
+                asked = True
+                task.cancel()
+
+        # 1. Cancelled before this step began: it is stopped at its first wait.
         with self._lock:
+            self._stop = lambda: loop.call_soon_threadsafe(now)
             if self._cancelled:
-                future.cancel()
-                return future
-
-            def _cancel() -> None:
-                future.cancel()
-
-            self._callbacks.append(_cancel)
-
-        return future
+                self._stop()
+        try:
+            yield
+        finally:
+            # 2. Out of here nothing is cancelled: that code is not the turn's.
+            inside = False
+            with self._lock:
+                self._stop = None
+            if asked:
+                task.uncancel()

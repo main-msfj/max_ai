@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from max_ai.base import SkillSecret
 from max_ai.capabilities.sandbox.docker import DockerSandbox
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.skills.github import GitHubSkills
@@ -15,7 +16,7 @@ from .test_docker_sandbox import needs_docker
 from .test_github_skills import synced
 
 REPOSITORY = "https://github.com/anthropics/skills/tree/main/skills"
-ENV = {"NAME_IN_SKILL": "NAME_IN_MY_ENV"}
+SECRET = SkillSecret(keys=["NAME_IN_SKILL"])
 
 
 @pytest.fixture
@@ -26,18 +27,17 @@ def local_skills(tmp_path):
         (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Work with {name} files\n---\n")
         (folder / "run.sh").write_text("echo v1")
         (folder / "run.sh").chmod(0o755)
-    return LocalSkills(str(tmp_path / "source"), ["pdf", "docx"], skill_env=ENV)
+    return LocalSkills(str(tmp_path / "source"), ["pdf", "docx"], secret=SECRET)
 
 
 @pytest.fixture
 def github_skills():
-    return GitHubSkills(REPOSITORY, ["brand-guidelines", "internal-comms"], skill_env=ENV)
+    return GitHubSkills(REPOSITORY, ["brand-guidelines", "internal-comms"], secret=SECRET)
 
 
 @pytest.fixture
-async def sandbox(request, tmp_path, monkeypatch):
+async def sandbox(request, tmp_path):
     """``local`` or ``docker``, with nothing bound yet."""
-    monkeypatch.setenv("NAME_IN_MY_ENV", "secret-1")
     if request.param == "local":
         (tmp_path / "env").mkdir()
         yield LocalSandbox(root=str(tmp_path / "env"))
@@ -56,7 +56,7 @@ SANDBOXES = ["local", pytest.param("docker", marks=needs_docker)]
 async def start(shared, skills, request):
     """What the Agent will do at the start of a run."""
     name = f"test-sync-{request.node.callspec.id.replace('_', '-')}"
-    sandbox = shared.bind(name, skills.variables())
+    sandbox = shared.bind(name, skills.variables({"NAME_IN_SKILL": "secret-1"}))
     await sandbox.prepare()
     return sandbox
 

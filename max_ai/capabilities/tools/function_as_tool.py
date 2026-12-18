@@ -141,14 +141,10 @@ class FunctionAsTool(CoreTool):
                 task: t.Any = asyncio.create_task(self.func(**kwargs))
             else:
                 # Sync functions run in the default executor. Note:
-                # threads are not truly cancellable in Python —
-                # link_future marks the future as cancelled but the
-                # thread runs to completion.
+                # a thread cannot be stopped from outside: the turn ends
+                # and the function looks at ``tool_ctx.cancelled``.
                 loop = asyncio.get_running_loop()
                 task = loop.run_in_executor(None, lambda: self.func(**kwargs))
-
-            if tool_ctx is not None and tool_ctx.cancellation is not None:
-                tool_ctx.cancellation.link_future(task)
 
             result = await asyncio.wait_for(task, timeout=setting.tool_timeout_seconds)
             return ToolResult.success_result(

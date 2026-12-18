@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
 from ...base.tools import CoreTool, ToolContext
 from ...loggers import ScopedLogger
@@ -21,7 +21,7 @@ from ..event_type import (
     ToolCallResponseEvent,
     UserInputRequestEvent,
 )
-from ..messages import ToolMessage
+from ..messages import TextPart, ToolCall, ToolMessage
 from .hook import ToolHook
 from .registry import ToolRegistry
 
@@ -37,6 +37,10 @@ Emit = Callable[[Any], None]
 
 # What the model reads. General on purpose: who denied and why is the hook's to say.
 DENIED = "The tool call was denied."
+USER_SAID_NO = (
+    "The user said no to this call, so nothing ran. Do not repeat it. Go on "
+    "without it, or ask the user what they want instead."
+)
 INTERRUPTED = (
     "The tool call was interrupted and may not have finished. Check before calling it again."
 )
@@ -56,6 +60,17 @@ class ToolDispatcher:
     ``record.approve()`` / ``record.reject()`` and dispatches it again.
     """
 
+    NOT_READ = (
+        "the arguments of this call to {tool} are not valid JSON, so nothing ran. Either "
+        "the JSON was written wrong, or your answer reached its length limit and the call "
+        "was cut. Call {tool} again with valid JSON. If the arguments were long, send less "
+        "in each call and do the work in several smaller calls."
+    )
+    NOT_OPENED = (
+        "The sandbox could not be opened, so {tool} did not run. Try once more; "
+        "if it fails again, tell the user the sandbox is not available now."
+    )
+
     def __init__(
         self,
         registry: ToolRegistry,
@@ -67,9 +82,13 @@ class ToolDispatcher:
         skills: Sequence[str] = (),
         timeout: float = 360,
         max_parallel: int = 8,
+        open_sandbox: Callable[[], Awaitable[SandboxCore]] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> None:
         self.registry = registry
         self.sandbox = sandbox
+        self.open_sandbox = open_sandbox  # gives the sandbox when a tool first needs it and there is none yet
+        self.cancellation = cancellation  # the turn's, handed to every tool
         self.hook = hook or ToolHook()
         self.middleware = middleware
         self.source = "tool_dispatcher"  # who the events say they come from
@@ -91,7 +110,6 @@ class ToolDispatcher:
         self,
         records: Iterable[ToolCallRecord],
         ctx: RunContext,
-        cancellation_token: CancellationToken | None = None,
     ) -> AsyncIterator[CoreEvent | ToolMessage]:
         """Stream tool events and transcript results, preserving call order.
         Read-only calls next to each other run at once."""
@@ -101,13 +119,11 @@ class ToolDispatcher:
 
         async def run(record: ToolCallRecord) -> ToolResult | None:
             async with limit:
-                return await self.dispatch(record, ctx, queue.put_nowait, cancellation_token)
+                return await self.dispatch(record, ctx, queue.put_nowait)
 
         async def produce() -> None:
             try:
                 for batch in self._batches(list(records)):
-                    if cancellation_token is not None and cancellation_token.is_cancelled():
-                        raise asyncio.CancelledError()
                     results = await asyncio.gather(*(run(record) for record in batch))
                     # Results enter the transcript in call order, whatever finished first.
                     for record, result in zip(batch, results):
@@ -146,17 +162,18 @@ class ToolDispatcher:
     @staticmethod
     def tool_message(record: ToolCallRecord, result: ToolResult) -> ToolMessage:
         """The message that answers ``record``'s call in the conversation."""
+        text = (
+            json.dumps(result.result, ensure_ascii=False, default=str)
+            if result.success
+            else result.error or "Tool failed"
+        )
         return ToolMessage(
             source=record.tool_name,
             tool_call_id=record.id,
             tool_name=record.called_as or record.tool_name,
             success=result.success,
             error=result.error or None,
-            content=(
-                json.dumps(result.result, ensure_ascii=False, default=str)
-                if result.success
-                else result.error or "Tool failed"
-            ),
+            content=[TextPart(text=text), *result.images] if result.images else text,
         )
 
     @classmethod
@@ -205,7 +222,6 @@ class ToolDispatcher:
         record: ToolCallRecord,
         ctx: RunContext,
         emit: Emit | None = None,
-        cancellation_token: CancellationToken | None = None,
     ) -> ToolResult | None:
         """Run one call. None means it waits for a person: approve or answer
         it and dispatch it again."""
@@ -233,10 +249,10 @@ class ToolDispatcher:
             # Every call passes through the middlewares, whatever happens to it.
             if self.middleware:
                 result = await self.middleware.tool(
-                    ctx, record, lambda given: self._dispatch(given, ctx, emit, cancellation_token)
+                    ctx, record, lambda given: self._dispatch(given, ctx, emit)
                 )
             else:
-                result = await self._dispatch(record, ctx, emit, cancellation_token)
+                result = await self._dispatch(record, ctx, emit)
             # The record closes with what the middlewares left: that is kept and shown.
             return None if result is None else self._finish(record, result, emit)
         finally:
@@ -247,7 +263,6 @@ class ToolDispatcher:
         record: ToolCallRecord,
         ctx: RunContext,
         emit: Emit,
-        cancellation_token: CancellationToken | None,
     ) -> ToolResult | None:
         emit(
             ToolCallEvent(
@@ -258,17 +273,15 @@ class ToolDispatcher:
             )
         )
         if record.is_rejected:
-            reason = record.approval_reason or "User declined approval"
-            return ToolResult.approval_denied(record.id, reason)
-        if cancellation_token is not None and cancellation_token.is_cancelled():
-            return ToolResult.cancelled_before_start(record.id)
+            said = f" They said: {record.approval_reason}" if record.approval_reason else ""
+            return ToolResult.approval_denied(record.id, USER_SAID_NO + said)
 
         # Can this call run at all?
         tool = self._check(record)
         if isinstance(tool, ToolResult):
             return tool
         tool_ctx = ToolContext(
-            ctx, self.sandbox, emit, dict(self.deps), cancellation_token, self.skills,
+            ctx, self.sandbox, emit, dict(self.deps), self.cancellation, self.skills,
             self.hook.max_result_chars,
         )
 
@@ -283,8 +296,18 @@ class ToolDispatcher:
         if not ready:
             return None
 
-        # 3 and 4. Run it; the hook sees how it went.
-        result = await self._execute(tool, record, tool_ctx, emit, cancellation_token)
+        # 3. A tool that works in the sandbox opens it the first time; one that
+        #    cannot be opened is an error the model reads, with the reason in the log.
+        if tool.sandbox and self.sandbox is None and self.open_sandbox is not None:
+            try:
+                self.sandbox = await self.open_sandbox()
+            except Exception:  # noqa: BLE001 — never ends the turn
+                logger.warning("The sandbox could not be opened for %s", tool.name, exc_info=True)
+                return ToolResult.execution_error(record.id, self.NOT_OPENED.format(tool=tool.name))
+        tool_ctx.sandbox = self.sandbox
+
+        # 4 and 5. Run it; the hook sees how it went.
+        result = await self._execute(tool, record, tool_ctx, emit)
         react = self.hook.after if result.success else self.hook.failed
         return await react(tool, record, tool_ctx, result)
 
@@ -304,6 +327,9 @@ class ToolDispatcher:
         tool = self.registry.get(record.tool_name)
         if tool is None:
             return ToolResult.execution_error(record.id, "Unknown tool")
+        # Arguments that were not JSON: said plainly, before any other check.
+        if ToolCall.is_unreadable(record.parameters):
+            return ToolResult.invalid_parameters(record.id, self.NOT_READ.format(tool=tool.name))
         try:
             validation = tool.validate_parameters(record)
         except (ValueError, TypeError) as error:
@@ -312,7 +338,7 @@ class ToolDispatcher:
             return ToolResult.invalid_parameters(
                 record.id, validation.msg_error or "Invalid arguments"
             )
-        if tool.sandbox and self.sandbox is None:
+        if tool.sandbox and self.sandbox is None and self.open_sandbox is None:
             return ToolResult.execution_error(record.id, f"{tool.name} needs a sandbox")
         return tool
 
@@ -351,7 +377,7 @@ class ToolDispatcher:
                 )
                 return False
             if answer is False:
-                return ToolResult.approval_denied(record.id, DENIED)
+                return ToolResult.approval_denied(record.id, record.approval_reason or DENIED)
             record.auto_approve()
             emit(
                 ToolAutoApprovalEvent(
@@ -368,7 +394,6 @@ class ToolDispatcher:
         record: ToolCallRecord,
         tool_ctx: ToolContext,
         emit: Emit,
-        cancellation_token: CancellationToken | None,
     ) -> ToolResult:
         """Run the tool. Only calls that passed ``before`` and ``permission``
         get here."""
@@ -383,8 +408,6 @@ class ToolDispatcher:
         self._running[record.id] = tool_ctx.to_background
         try:
             task = asyncio.create_task(invoke())
-            if cancellation_token is not None:
-                cancellation_token.link_future(task)
             # A tool stops itself at its own limit (bash inside the sandbox);
             # this is only the net for one that never returns.
             limit = getattr(tool, "timeout", None) or self.timeout

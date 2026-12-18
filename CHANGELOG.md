@@ -7,56 +7,76 @@ the API.
 
 ## [Unreleased] — 0.1.0
 
-First public version. The core was rewritten between 2026-11-15 and
-2026-11-19 (PRs #28–#39); this entry describes the code as it is now.
+First public version. The core was rewritten in November 2026; this entry
+describes the code as it is now.
 
 ### Added
-- `Agent(name, description, instructions, client, *, toolset, mcp, memory,
-  knowledge, skills, reasoning, middlewares, output_format, prompt_layers,
-  sandbox)` with `run`, `run_stream`, `run_stream_events`, `approve` and
-  `close`. `run` returns a `LoopState` (`message`, `finish_reason`, `usage`).
-  One instance serves many users; turns of one session queue, other sessions
-  run in parallel. The conversation lives in the `RunContext` the host keeps.
+- `Agent(name, description, instructions, client, *, toolset, mcp, a2a, memory,
+  knowledge, skills, middlewares, output_format, prompt_layers, sandbox,
+  policy)` with `run`, `run_stream`, `run_stream_events`, `say`, `approve`,
+  `use_secrets`, the background tasks and `close`. `run` returns a `LoopState`
+  (`message`, `text`, `finish_reason`, `usage`). One instance serves one user;
+  turns of one session queue, their other sessions run in parallel. The
+  conversation lives in the `RunContext` the host keeps.
+- `run(..., secrets={...}, deps={...})`: the configs hold only the names of the
+  keys (`MCPSecret`, `A2ASecret`, `SkillSecret`) and the values come with the
+  run; `deps` are the developer's own objects, handed to the tools. Neither is
+  ever stored. A missing key turns off only its part.
+- `run(..., cancellation=CancellationToken())`: `cancel()`, from any thread,
+  stops the turn: the model, a compaction and every tool. It ends without an
+  error (`finish_reason == "cancelled"`) and the text already shown stays.
+- Text and images in a message, and images returned by tools.
 - Harness (`max_ai/core/harness`): token limits on description, instructions,
   tools, prompt layers and the system prompt; the tools it adds (`ask_user`,
-  `write_todos`, file tools, `save_memory`, `read_skill`, worktree tools,
+  `write_todos`, file tools, the memory tools, `read_skill`, worktree tools,
   `search_tools`/`call_tool` for deferred tools); `TracingMiddleware` always
   first; retries per model call.
-- Permissions: per-user `allow` / `ask` / `deny` rules in the sandbox's
-  `.agent/setting.json`; dangerous commands are always asked; "always allow"
-  saves a rule through `agent.approve(..., always=True)`.
-- Optional judge (`HARNESS_JUDGE_MODEL`): an OpenRouter decisions model may let
-  a bash command run without asking. It receives the command, the model's
-  description of it and the user's last message.
-- Clients: `OpenAIChatCompletionClient` and `OpenRouterChatCompletionClient`.
-  Configs store the env var name of the API key, never the key.
-- `ReactLoop(max_iterations=50, compaction=...)` with guards for repeated
-  calls, empty answers and the iteration limit; approvals and `ask_user`
-  questions pause the turn (`waiting_for_user`) and `run(None, ctx)` resumes it.
+- Permissions: `AgentPolicy` with the developer's rules and the user's own
+  (`allow` / `ask` / `deny`) and three modes (`ask`, `auto`, `always-approve`).
+  The host loads and saves the user's as YAML; "always allow" adds a rule
+  through `agent.approve(..., always=True)`. The harness's own deny list is
+  lifted by nothing.
+- Optional judge (`HARNESS_JUDGE_MODEL`, mode `auto`): an OpenRouter decisions
+  model may let a call that would ask run without asking.
+- Clients: `OpenAIChatCompletionClient`, `OpenAIResponsesClient`,
+  `OpenRouterChatCompletionClient` and `AnthropicClient`. Configs store the
+  env var name of the API key, never the key.
+- `ReactLoop` with guards for repeated calls, empty answers and the iteration
+  limit; approvals and `ask_user` questions pause the turn
+  (`waiting_for_user`) and `run(None, ctx)` resumes it.
 - Compaction: `SummaryCompaction` (default; `SUMMARY_MODEL` on OpenRouter or
   the agent's model) and `SlidingWindowCompaction`. At compaction, facts the
   user stated are saved to the memory (`HARNESS_MEMORY_AT_COMPACTION`).
-- Sandboxes: `LocalSandbox` (not isolated), `DockerSandbox` (one container per
-  user, uid 1000, all capabilities dropped, read-only root, network only to an
-  allowlist through a proxy) and `E2BSandbox` (`maxai[e2b]`).
+- Sandboxes, opened when first needed: `LocalSandbox` (not isolated),
+  `DockerSandbox` (one container per user, uid 1000, all capabilities dropped,
+  read-only root, network only to an allowlist through a proxy) and
+  `E2BSandbox` (`maxai[e2b]`).
+- Background tasks: `bash(background=true)`, `task_output` and `stop_task`; a
+  running command can be sent to the background, and the model is told when a
+  task ends.
 - Skills: `LocalSkills` and `GitHubSkills` (GitHub API, token from
   `GITHUB_TOKEN`), installed into the sandbox and updated when they change.
-- Memory: `Memory(read_only=False)`, one Markdown file per fact in the
-  sandbox, an index in the prompt and the `save_memory` tool.
+- Memory on the host: `LocalMemory(path)`, one Markdown file per fact, an index
+  in the prompt and the tools `read_memory`, `update_memory`, `delete_memory`.
 - Tools: `@tool` / `FunctionAsTool` (`read_only`, `deferred`), `BashTool`, file
-  tools, MCP servers over stdio and HTTP shared by all runs.
+  tools, MCP servers over stdio and HTTP. A long result is cut and saved whole
+  in the sandbox.
+- A2A (`maxai[a2a]`): a remote agent is one tool (`A2AAgentConfig`), and
+  `A2AServer` serves this agent to others. Text and data only.
+- `ConnectionErrorEvent`: tells the host which server, agent or key is missing.
 - Prompt layers built by `NativePrompt` in a cache-friendly order;
   `CustomLayer` for your own text.
 - Middleware with `turn`, `model`, `stream` and `tool` hooks;
   `LoggingMiddleware`, `BudgetMiddleware` (per-turn limits and per-user quotas
   in `LocalQuotaStore` / `MongoDBQuotaStore`) and `TracingMiddleware`
   (OpenTelemetry, Langfuse).
-- Sessions: `LocalSessionStore` and `MongoDBSessionStore`; the host loads and
-  saves.
+- Sessions: `LocalSessionStore`, `SQLiteSessionStore` and
+  `MongoDBSessionStore`; the host loads and saves.
 - Serialization with no secrets: `serialize` / `deserialize`, `to_yaml` /
   `from_yaml`, `to_json` / `from_json`, and an allowlist for third-party
   classes (`allow_providers`, `MAXAI_ALLOWED_PROVIDERS`).
-- Terminal UI (`run_cli`, `maxai[cli]`) and web UI (`run_web`).
+- Terminal UI (`run_cli`, `cli`, `maxai[cli]`) and `AgentServer` / `serve`, a
+  server on this machine to try an agent.
 - `docker-infra/`: MongoDB Atlas Local, an MCP server and Langfuse.
 
 ### Removed (compared with the pre-rewrite code)
@@ -74,4 +94,4 @@ First public version. The core was rewritten between 2026-11-15 and
 - Completion gates are kept in the package to be connected; the loop does
   not use them yet.
 - The examples were run against a real model, except `12_skills.py`
-  (GitHub's rate limit). What is missing is listed in `MILESTONES.md`.
+  (GitHub's rate limit). What is missing is listed in `pending.md`.

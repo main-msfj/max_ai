@@ -12,7 +12,7 @@ from pydantic import (
     field_validator,
 )
 
-from ...base.secret import Secret
+from ...base.secret import MCPSecret
 from ...errors.mcp import MCPServerConfigError
 from ...errors.secret import MissingSecretError
 from ...types.tools import ToolApprovalMode
@@ -24,8 +24,8 @@ HTTPTransportProtocol = t.Literal["sse", "streamable-http"]
 class MCPServerConfig(BaseModel):
     """Base configuration for one MCP server.
 
-    Secrets never live in a serialized config: ``secret`` stores the names
-    of the env vars that hold them, read when the connection opens.
+    Secrets never live in a config: ``secret`` stores the names of the
+    keys, and their values come with the run (``given`` below).
     """
 
     # An unknown name is an error, never ignored. There is no ``env`` or
@@ -34,6 +34,7 @@ class MCPServerConfig(BaseModel):
 
     server_id: str
     transport_protocol: TransportProtocol = "streamable-http"
+    secret: MCPSecret | None = None  # None: the server gets no credentials from us
     approval_mode: ToolApprovalMode = ToolApprovalMode.ASK_APPROVED
     resource_approval_mode: ToolApprovalMode | None = None
     tool_approval_modes: dict[str, ToolApprovalMode] = Field(default_factory=dict)
@@ -45,9 +46,6 @@ class MCPServerConfig(BaseModel):
     # Trusted: believe what the server says about its own tools (read-only,
     # destructive). Otherwise only this config decides what needs approval.
     trusted: bool = False
-    # Required: a run fails if this server is unavailable. Otherwise the run
-    # goes on and the server's tools answer that it is unavailable.
-    required: bool = False
 
     @field_validator("server_id")
     @classmethod
@@ -56,13 +54,13 @@ class MCPServerConfig(BaseModel):
             raise MCPServerConfigError("server_id cannot be empty.")
         return value
 
-    def secret_values(self, secret: Secret) -> dict[str, str]:
-        """The secret's values, read now; one that is missing names this server."""
+    def secret_values(self, given: t.Mapping[str, str]) -> dict[str, str]:
+        """The values of its secret; one that was not given names this server."""
         try:
-            return secret.values()
+            return self.secret.values(given) if self.secret is not None else {}
         except MissingSecretError as error:
             raise MCPServerConfigError(
-                f"MCP server {self.server_id!r} needs the env var(s): {', '.join(error.names)}."
+                f"MCP server {self.server_id!r} was not given: {', '.join(error.names)}."
             ) from error
 
     @property
@@ -76,20 +74,17 @@ class StdioMCPServerConfig(MCPServerConfig):
     transport_protocol: t.Literal["stdio"] = "stdio"
     command: str
     args: list[str] = Field(default_factory=list)
-    secret: Secret | None = None  # None: the process gets no credentials
 
     @field_validator("secret")
     @classmethod
-    def _for_a_process(cls, value: Secret | None) -> Secret | None:
+    def _for_a_process(cls, value: MCPSecret | None) -> MCPSecret | None:
         if value is not None and value.type != "env":
             raise MCPServerConfigError('A stdio server takes a secret of type="env".')
         return value
 
-    @property
-    def process_env(self) -> dict[str, str]:
-        """What the child sees of our environment: the secret's values and
-        nothing else (call when connecting)."""
-        return self.secret_values(self.secret) if self.secret else {}
+    def process_env(self, given: t.Mapping[str, str]) -> dict[str, str]:
+        """What the child gets from us: the secret's values and nothing else."""
+        return self.secret_values(given)
 
     @field_validator("command")
     @classmethod
@@ -104,11 +99,10 @@ class HTTPServerConfig(MCPServerConfig):
 
     transport_protocol: HTTPTransportProtocol = "streamable-http"
     url: str
-    secret: Secret | None = None  # None: the server is used without authentication
 
     @field_validator("secret")
     @classmethod
-    def _for_a_header(cls, value: Secret | None) -> Secret | None:
+    def _for_a_header(cls, value: MCPSecret | None) -> MCPSecret | None:
         if value is not None and value.type == "env":
             raise MCPServerConfigError('A server reached by URL takes a secret of type="bearer" or "api_key".')
         return value
@@ -120,14 +114,9 @@ class HTTPServerConfig(MCPServerConfig):
             raise MCPServerConfigError("url cannot be empty.")
         return value
 
-    @property
-    def request_headers(self) -> dict[str, str]:
-        """The header with the secret's value, the only one we add (call
-        when connecting)."""
-        if self.secret is None:
-            return {}
-        self.secret_values(self.secret)
-        return self.secret.headers()
+    def request_headers(self, given: t.Mapping[str, str]) -> dict[str, str]:
+        """The header with the secret's value, the only one we add."""
+        return self.secret.headers(self.secret_values(given)) if self.secret is not None else {}
 
 
 _server_list_adapter = TypeAdapter(list[StdioMCPServerConfig | HTTPServerConfig])

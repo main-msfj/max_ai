@@ -95,16 +95,20 @@ class CoreMemory(ComponentBase[BaseModel], ABC):
     )
 
     # -------- WHAT THE AGENT AND THE TOOLS CALL ---------------------------------
+    async def facts(self, user_id: str) -> list[Fact]:
+        """Every fact of ``user_id``, by name, each with its content left empty."""
+        facts = await self._list(validate_id("user_id", user_id))
+        return sorted(facts, key=lambda fact: fact.name)
+
     async def index(self, user_id: str) -> str:
         """One line per fact of ``user_id``, as they are now."""
         # 1. A memory that cannot be read never stops the agent.
         try:
-            facts = await self._list(validate_id("user_id", user_id))
+            facts = await self.facts(user_id)
         except Exception:
             logger.exception("The memory of %s could not be read", user_id)
             return ""
-        # 2. One line per fact, in order, and a note when some did not fit.
-        facts = sorted(facts, key=lambda fact: fact.name)
+        # 2. One line per fact, and a note when some did not fit.
         lines = [self.line(fact) for fact in facts[: self.MAX_ENTRIES]]
         if len(facts) > self.MAX_ENTRIES:
             lines.append(f"[{len(facts) - self.MAX_ENTRIES} more facts not listed]")

@@ -1,11 +1,11 @@
-"""Tools from an MCP server. Its key stays in the environment: the config
-keeps only the name of the variable. Needs EXA_API_KEY."""
+"""Tools from an MCP server. The config keeps only the name of its
+key; the value is given to each run. Needs EXA_API_KEY."""
 
 import asyncio
 import os
 
 from max_ai.agents import Agent
-from max_ai.base import Secret
+from max_ai.base import MCPSecret
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
 from max_ai.capabilities.mcp import HTTPServerConfig
 from max_ai.types.tools import ToolApprovalMode
@@ -21,16 +21,16 @@ async def main() -> None:
             HTTPServerConfig(
                 server_id="exa",
                 url="https://mcp.exa.ai/mcp",
-                secret=Secret(
-                    type="api_key", header="x-api-key",
-                    keys={"EXA_API_KEY": os.getenv("EXA_API_KEY")},
-                ),
+                secret=MCPSecret(type="api_key", header="x-api-key", keys=["EXA_API_KEY"]),
                 approval_mode=ToolApprovalMode.AUTO_APPROVED,  # its tools only read
             )
         ],
     )
     try:
-        state = await agent.run("What is the Model Context Protocol? One paragraph.")
+        state = await agent.run(
+            "What is the Model Context Protocol? One paragraph.",
+            secrets={"EXA_API_KEY": os.getenv("EXA_API_KEY")},
+        )
         print(state.text)
     finally:
         await agent.close()

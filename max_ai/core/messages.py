@@ -33,6 +33,7 @@ from pydantic import (
 )
 
 from .ids import short_id
+from .inputs.image import ImagePart
 
 # Source of messages the harness itself writes (gate rejections, limits),
 # as opposed to the user or the model.
@@ -49,23 +50,6 @@ HARNESS_TAG = "[harness]"
 class TextPart(BaseModel):
     type: Literal["text"] = "text"
     text: str
-
-
-class ImagePart(BaseModel):
-    """An image. Provide EITHER a url OR raw bytes in `data`."""
-
-    type: Literal["image"] = "image"
-    url: str | None = None
-    data: bytes | None = None
-    mime_type: str = Field(
-        default="image/png", description="e.g. image/png, image/jpeg"
-    )
-
-    @model_validator(mode="after")
-    def _one_source(self):
-        if (self.url is None) == (self.data is None):
-            raise ValueError("ImagePart requires exactly one of: url or data")
-        return self
 
 
 class AudioPart(BaseModel):
@@ -115,9 +99,25 @@ MessageContent = Union[str, list[ContentPart]]
 class ToolCall(BaseModel):
     """A tool invocation requested by the assistant."""
 
+    UNREADABLE: t.ClassVar[str] = "parsing_error"  # in the parameters of a call that was not JSON
+    UNREADABLE_KEPT: t.ClassVar[int] = 300  # characters kept of what the model wrote
+
     id: str = Field(default_factory=short_id)
     tool_name: str = Field(..., description="Name of the tool to call")
     parameters: dict[str, t.Any] = Field(default_factory=dict)
+
+    @classmethod
+    def unreadable(cls, arguments: str) -> dict[str, t.Any]:
+        """The parameters of a call whose arguments were not JSON: the mark and
+        how they began. A call cut at the model's limit is long: kept whole, it
+        would fill the conversation each time the model tries again."""
+        return {cls.UNREADABLE: True, "raw_error_content": arguments[: cls.UNREADABLE_KEPT]}
+
+    @classmethod
+    def is_unreadable(cls, parameters: dict[str, t.Any]) -> bool:
+        """True for the parameters ``unreadable`` made, and only for those: a
+        tool may have a parameter of its own with the same name."""
+        return set(parameters) == {cls.UNREADABLE, "raw_error_content"} and parameters[cls.UNREADABLE] is True
 
 
 # -------- CORE MESSAGE -----------------------------------------------------------
@@ -146,6 +146,13 @@ class CoreMessage(BaseModel):
         if isinstance(self.content, str):
             return self.content
         return "".join(p.text for p in self.content if isinstance(p, TextPart))
+
+    def shown(self) -> str:
+        """The content as text, with a mark where each part that is not text
+        was: for who reads the conversation and cannot see it."""
+        if isinstance(self.content, str):
+            return self.content
+        return "\n".join(p.text if isinstance(p, TextPart) else f"[{p.type}]" for p in self.content)
 
     def parts(self) -> list[ContentPart]:
         """Always return a list of parts (wrapping a string in a TextPart)."""

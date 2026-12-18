@@ -43,6 +43,7 @@ from ...capabilities.tools.todos import WriteTodosTool
 from ...config import setting
 from ...core.event_type import (
     CompactionEvent,
+    CompactionStartEvent,
     CoreEvent,
     LoopNoticeEvent,
     ModelCallEvent,
@@ -125,6 +126,7 @@ COMMANDS = {
     "/agents": "the same window, open at the other agents it can talk to",
     "/config": "a window to see and change the mode, thinking, verbose and your rules",
     "/tasks": "list the tasks running in the background, and stop one",
+    "/memory": "show what the agent remembers about you, or one fact whole: /memory prefers-uv",
     "/activity": "a window with the latest 50 turns: what each did and how long each part took",
     "/resume": "pick a saved conversation and continue it",
     "/new": "start a new conversation (the current one stays saved)",
@@ -337,6 +339,7 @@ class MaxAIApp(App[None]):
         # The line that closed the last turn, while nothing came after it.
         self._summary: tuple[NoteLine, Text] | None = None
         self._todos: TodoBlock | None = None
+        self._compacting: CompactionBlock | None = None  # a compaction that has not ended
         self._tasks_shown = 0  # background tasks the usage line counts now
         self._skills: list[tuple[str, str]] = []  # name and description
         self._tools: dict[str, ToolBlock] = {}
@@ -408,7 +411,7 @@ class MaxAIApp(App[None]):
         if skills is None or sandbox is None:
             return
         try:
-            box = sandbox.bind(self.user_id, skills.variables())
+            box = sandbox.bind(self.user_id)
             await box.prepare()
             await skills.sync(box)
             installed = await box.installed_skills()
@@ -493,6 +496,8 @@ class MaxAIApp(App[None]):
         self._frame += 1
         for block in self._tools.values():
             block.tick()
+        if self._compacting is not None:
+            self._compacting.tick()
         self._refresh_status()
         # A background task started or ended: the count below follows.
         if self._tasks_running() != self._tasks_shown:
@@ -590,6 +595,8 @@ class MaxAIApp(App[None]):
 
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:
+        # Before the wait: a compaction that ends meanwhile draws its line anew.
+        self._compacting = None
         await self._transcript().remove_children()
         self._rail = self._summary = None
         self._tools.clear()
@@ -1097,7 +1104,7 @@ class MaxAIApp(App[None]):
         if kind == "task_running":
             sandbox = self.agent.sandbox
             bash = told["type"] == BackgroundType.BASH.value
-            asleep = bash and sandbox is not None and sandbox.snapshot
+            asleep = bash and sandbox is not None and sandbox.freeze
             text = self.HELD.format(id=told["id"], name=told["name"])
             await self._write_system(text + (self.HELD_ASLEEP if asleep else ""))
             return
@@ -1134,6 +1141,10 @@ class MaxAIApp(App[None]):
 
     async def _turn_ends(self) -> None:
         await self._finish_assistant()
+        # A compaction the turn was stopped in never ends: its line goes.
+        if self._compacting is not None:
+            await self._compacting.remove()
+            self._compacting = None
         self._close_finished_blocks()
         self._in_turn, self._rail = False, None
         self._refresh_workspace()
@@ -1390,6 +1401,8 @@ class MaxAIApp(App[None]):
             await self._open(command)
         elif command == "/tasks":
             await self._show_tasks()
+        elif command == "/memory":
+            await self._show_memory(args.strip())
         elif command in ("/new", "/clear"):
             session_id = short_id()
             await self._switch_to(session_id, f"New conversation · session {session_id}.")
@@ -1467,6 +1480,39 @@ class MaxAIApp(App[None]):
     def _first_line(text: str | None) -> str:
         lines = (text or "").strip().splitlines()
         return lines[0][:80] if lines else ""
+
+    async def _show_memory(self, name: str) -> None:
+        """``/memory``: the user's facts, one line each; ``/memory <name>``: one whole.
+        Only shown: the agent is the one that changes them."""
+        # 1. Read through the server; an error is said, never raised.
+        try:
+            facts = [] if name else await self.server.facts()
+            fact = await self.server.fact(name) if name else None
+        except Exception as error:  # noqa: BLE001 — the panel must not kill the UI
+            self._show("Memory", Text(str(error), style=WARNING))
+            return
+        # 2. One fact: its fields, then its content.
+        if name:
+            if fact is None:
+                self._show("Memory", Text(f"No fact named {name!r}. /memory lists them.", style=MUTED))
+                return
+            body = Text(f"{fact.name}", style=f"bold {PRIMARY}")
+            body.append(f"  {fact.type}\n", style=DIM)
+            body.append(f"{fact.description}\n\n", style=TEXT)
+            body.append(fact.content, style=TEXT)
+            self._show("Memory", body)
+            return
+        # 3. The list: name, kind and its line.
+        if not facts:
+            self._show("Memory", Text("Nothing remembered yet.", style=MUTED))
+            return
+        body = Text()
+        for one in facts:
+            body.append(f"  {one.name}", style=f"bold {PRIMARY}")
+            body.append(f" ({one.type})" if one.type else "", style=DIM)
+            body.append(f"  {one.description}\n", style=TEXT)
+        body.append("\n/memory <name> shows one whole.", style=DIM)
+        self._show("Memory", body)
 
     async def _show_tasks(self) -> None:
         """The background tasks of this conversation, of bash, the MCP servers
@@ -1666,6 +1712,9 @@ class MaxAIApp(App[None]):
                 await self._write_thinking(event.thinking)
             if event.chunk and not event.is_final:
                 await self._write_assistant_chunk(event.chunk)
+            # What the model writes in a tool call is not drawn, only counted.
+            if event.writing:
+                self._turn_tokens += default_counter().count_text(event.writing)
             return
         if isinstance(event, ModelRetryEvent):
             await self._write_system(
@@ -1697,6 +1746,11 @@ class MaxAIApp(App[None]):
             await self._write_tool_event(event)
             return
         # 3. Compaction, and everything else as one line.
+        if isinstance(event, CompactionStartEvent):
+            await self._finish_assistant()
+            self._compacting = CompactionBlock(event.strategy)
+            await self._mount(self._compacting)
+            return
         if isinstance(event, CompactionEvent):
             await self._render_compaction(event)
             return
@@ -1842,12 +1896,18 @@ class MaxAIApp(App[None]):
                 del self._tools[call_id]
 
     async def _render_compaction(self, event: CompactionEvent) -> None:
-        """One folded line per compaction; its body is the summary."""
+        """The line a compaction ends as: what it kept and the tokens before and
+        after; its body is the summary. One that took nothing out leaves no line."""
         await self._finish_assistant()
+        block, self._compacting = self._compacting, None
         if not event.changed:
+            if block is not None:
+                await block.remove()
             return
-        block = CompactionBlock(event.strategy)
-        await self._mount(block)
+        # A session told from its middle has no block waiting: one is made now.
+        if block is None:
+            block = CompactionBlock(event.strategy)
+            await self._mount(block)
         block.finish(event)
         self._refresh_usage()
 
@@ -2107,6 +2167,7 @@ class MaxAIApp(App[None]):
         # 4. Heard from now and drawn after the replay: nothing it tells meanwhile is lost.
         await self._hear_held()
         try:
+            self._compacting = None
             await self._transcript().remove_children()
             self._rail = self._summary = None
             self._tools.clear()
@@ -2354,6 +2415,8 @@ async def run_cli(
     store: CoreSessionStore | None = None,
     user_id: str | None = None,
     session_id: str | None = None,
+    deps: t.Mapping[str, t.Any] | None = None,
+    secrets: t.Mapping[str, str | None] | None = None,
 ) -> None:
     """Run the Textual interface for an already configured agent.
 
@@ -2362,14 +2425,15 @@ async def run_cli(
     and ``/resume`` (or ``session_id``) continues a saved one. Without a
     ``store`` they are kept in a SQLite file of the agent in the user's folder
     (``AgentServer.own_store``). ``show_thinking`` sets the initial state;
-    ctrl+t or /thinking toggles it. The agent is closed when the CLI ends.
+    ctrl+t or /thinking toggles it. ``deps`` and ``secrets`` are those of
+    ``agent.run``, for every turn. The agent is closed when the CLI ends.
     """
     # 1. No store given: the agent's own file in the user's folder, closed with the CLI.
     own = None
     if store is None:
         store = own = AgentServer.own_store(agent.name)
     # 2. The server runs the agent for the CLI, in this process: it keeps the spans too.
-    served = AgentServer(agent, store, user_id or "user")
+    served = AgentServer(agent, store, user_id or "user", deps=deps, secrets=secrets)
     served.start()
     app = MaxAIApp(
         agent, show_thinking=show_thinking, user_id=user_id, session_id=session_id, server=served,
@@ -2395,10 +2459,13 @@ def cli(
     store: CoreSessionStore | None = None,
     user_id: str | None = None,
     session_id: str | None = None,
+    deps: t.Mapping[str, t.Any] | None = None,
+    secrets: t.Mapping[str, str | None] | None = None,
 ) -> None:
     """``run_cli`` for a plain script: ``cli(agent)``, with no ``await`` to write."""
     asyncio.run(run_cli(
         agent, show_thinking=show_thinking, store=store, user_id=user_id, session_id=session_id,
+        deps=deps, secrets=secrets,
     ))
 
 

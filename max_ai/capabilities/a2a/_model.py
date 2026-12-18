@@ -10,7 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ...base.secret import Secret
+from ...base.secret import A2ASecret
 from ...errors.a2a import A2AConfigError
 from ...errors.secret import MissingSecretError
 from ...types.tools import ToolApprovalMode
@@ -19,9 +19,8 @@ from ...types.tools import ToolApprovalMode
 class A2AAgentConfig(BaseModel):
     """One remote agent the model may talk to.
 
-    The secret never lives in a serialized config: ``secret`` stores the
-    name of the env var that holds it, and its value goes only to ``url``'s
-    own server, in a header.
+    The secret never lives in a config: ``secret`` stores the name of the key.
+    Its value comes with the run and goes only to ``url``'s own server, in a header.
     """
 
     # An unknown name is an error, never ignored. An error does not repeat
@@ -34,7 +33,7 @@ class A2AAgentConfig(BaseModel):
 
     agent_id: str  # names the tool: agent_<agent_id>
     url: str  # the agent's address; its card is at <url>/.well-known/agent-card.json
-    secret: Secret | None = None  # None: the agent is used without authentication
+    secret: A2ASecret | None = None  # None: the agent is used without authentication
     approval_mode: ToolApprovalMode = ToolApprovalMode.ASK_APPROVED  # what is said leaves this machine
     timeout_seconds: float = Field(default=30.0, gt=0)  # one request to the agent may take this long
     wait_seconds: float = Field(default=10.0, ge=0)  # a call waits this long for a task, then leaves it running
@@ -46,16 +45,13 @@ class A2AAgentConfig(BaseModel):
             raise A2AConfigError(f"agent_id {value!r} must be snake_case, at most 58 characters.")
         return value
 
-    @field_validator("secret")
-    @classmethod
-    def _for_a_header(cls, value: Secret | None) -> Secret | None:
-        if value is not None and value.type == "env":
-            raise A2AConfigError('A remote agent takes a secret of type="bearer" or "api_key".')
-        return value
-
     @field_validator("url")
     @classmethod
     def _safe_url(cls, value: str) -> str:
+        return cls.address(value)
+
+    @classmethod
+    def address(cls, value: str) -> str:
         """https, or plain http only to this same machine; never with a user or password in it."""
         parts = urlsplit(value)
         # Said without the address: it holds a password.
@@ -71,16 +67,15 @@ class A2AAgentConfig(BaseModel):
     def tool_name(self) -> str:
         return f"agent_{self.agent_id}"
 
-    @property
-    def headers(self) -> dict[str, str]:
-        """The header with the secret's value, the only one we add (call when sending)."""
+    def headers(self, given: t.Mapping[str, str]) -> dict[str, str]:
+        """The header with the secret's value, the only one we add."""
         if self.secret is None:
             return {}
         try:
-            return self.secret.headers()
+            return self.secret.headers(given)
         except MissingSecretError as error:
             raise A2AConfigError(
-                f"Agent {self.agent_id!r} needs the env var(s): {', '.join(error.names)}."
+                f"Agent {self.agent_id!r} was not given: {', '.join(error.names)}."
             ) from error
 
     @classmethod

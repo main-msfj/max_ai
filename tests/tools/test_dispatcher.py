@@ -9,7 +9,7 @@ from max_ai.base.tools import ToolContext
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.core.event_type import ToolApprovalEvent, ToolCallResponseEvent
-from max_ai.core.messages import ToolMessage
+from max_ai.core.messages import ToolCall, ToolMessage
 from max_ai.core.tool import ToolDispatcher, ToolHook, ToolRegistry
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord, ToolResult
@@ -79,6 +79,17 @@ async def test_an_unknown_tool_and_bad_parameters_are_answered_not_raised():
     wrong = await dispatcher.dispatch(call("add", a="two", b=3), RunContext())
     assert not unknown.success and "Unknown tool" in unknown.error
     assert not wrong.success
+
+
+async def test_a_call_whose_arguments_were_cut_is_told_to_send_less():
+    # The model's answer reached its limit in the middle of the call: what arrived is not JSON.
+    record = ToolCallRecord(tool_name="add", parameters=ToolCall.unreadable('{"a": 2, "b'))
+    result = await ToolDispatcher(registry()).dispatch(record, RunContext())
+    assert not result.success and "not valid JSON" in result.error
+    assert "several smaller calls" in result.error and "required property" not in result.error
+    # A tool's own parameter with that name is not the mark: the call is checked as any other.
+    assert not ToolCall.is_unreadable({"parsing_error": True})
+    assert not ToolCall.is_unreadable({"parsing_error": True, "raw_error_content": "x", "a": 1})
 
 
 async def test_a_sandbox_tool_without_a_sandbox_says_so_and_does_not_run():
@@ -166,6 +177,11 @@ async def test_permission_can_run_a_call_alone_deny_it_or_ask_the_user():
         call("delete_everything"), RunContext()
     )
     assert not denied.success and "The tool call was denied." in denied.error
+
+    # What the user said no to is told as theirs, with their words when they gave some.
+    for said, told in ((None, "what they want instead."), ("wrong account", "They said: wrong account")):
+        no = await ToolDispatcher(registry()).dispatch(call("delete_everything").reject(said), RunContext())
+        assert (no.error or "").startswith("The user said no") and (no.error or "").endswith(told)
 
     waiting = call("delete_everything")
     assert await ToolDispatcher(registry(), hook=Harness(None)).dispatch(waiting, RunContext()) is None
@@ -273,8 +289,8 @@ async def test_without_a_sandbox_a_long_result_shows_its_ends_and_says_the_rest_
     result = await ToolDispatcher(big_tools()).dispatch(call("export_report"), RunContext())
     assert result.result.startswith("[lines 1 to ") and "END" in result.result
     assert len(result.result) < 8_500
-    assert result.result.endswith("could not be saved, so the lines not shown are lost. "
-                                  "If you need them, run the tool again asking for less.]")
+    assert result.result.endswith("your answer may have errors because this result was cut. "
+                                  "If you need the lines not shown, run the tool again asking for less.]")
 
 
 async def test_with_a_sandbox_a_long_result_is_saved_whole_in_the_sessions_tmp(tmp_path):
@@ -356,8 +372,9 @@ async def test_a_long_line_that_is_not_json_is_split_at_the_width(tmp_path):
 async def test_without_a_sandbox_a_long_result_says_it_could_not_be_saved(tmp_path):
     shown, files = await shorten(tmp_path, "\n".join(f"row {n}" for n in range(2000)), sandbox=False)
     assert files == []
-    assert shown.endswith("[This result has 2000 lines. It could not be saved, so the lines "
-                          "not shown are lost. If you need them, run the tool again asking for less.]")
+    assert shown.endswith("[This result has 2000 lines and was cut because it is too long. The lines "
+                          "not shown are lost. Tell the user that your answer may have errors because this "
+                          "result was cut. If you need the lines not shown, run the tool again asking for less.]")
 
 
 async def test_a_long_result_that_is_short_once_laid_out_is_given_laid_out(tmp_path):

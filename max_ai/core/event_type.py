@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..types.completions import Usage
+from ..types.connection import ConnectionProblem
 from ..types.todos import Todo
 from ..types.tool_call import ToolResult
 from .ids import short_id
@@ -145,6 +146,7 @@ class ModelStreamChunkEvent(ModelEvent):
     EVENT_TYPE = "model_stream_chunk"
     chunk: str = Field(..., description="Incremental text chunk")
     thinking: str | None = Field(default=None, description="Incremental reasoning")
+    writing: str = Field(default="", description="A piece of a tool call's arguments")
     is_final: bool = Field(default=False, description="Whether this is the final chunk")
 
 
@@ -196,8 +198,16 @@ class UserInputRequestEvent(ReasoningEvent):
 # -------- -----------------------------------------------------------
 
 
+class CompactionStartEvent(AgentEvent):
+    """Emitted when a compaction starts: a summary takes seconds, so it is told before."""
+
+    EVENT_TYPE = "compaction_start"
+    strategy: str = Field(..., description="Compaction strategy class name")
+    tokens_before: int = Field(default=0, description="Live tokens before compacting")
+
+
 class CompactionEvent(AgentEvent):
-    """Emitted when a compaction ends and changed the conversation."""
+    """Emitted when a compaction ends. ``changed`` is False when no message could leave."""
 
     EVENT_TYPE = "compaction"
     strategy: str = Field(..., description="Compaction strategy class name")
@@ -311,6 +321,16 @@ class ToolAutoApprovalEvent(ToolEvent):
 # -------- -----------------------------------------------------------
 #  Error Events
 # -------- -----------------------------------------------------------
+class ConnectionErrorEvent(ErrorsEvent):
+    """An MCP server or a remote agent is not connected, or the skills miss a
+    key; the turn goes on without it."""
+
+    EVENT_TYPE = "connection_error"
+    kind: t.Literal["mcp", "a2a", "skill"]
+    name: str = Field(..., description="Its server_id, its agent_id, or the name of the key the skills miss")
+    problem: ConnectionProblem
+
+
 class FatalErrorEvent(ErrorsEvent):
     """Event emitted for unrecoverable errors that terminate execution."""
 

@@ -17,6 +17,7 @@ from contextlib import suppress
 from ...agents.agent import Agent
 from ...background import BackgroundTask, BackgroundType, BackgroundWatcher
 from ...base.loop import LoopState
+from ...base.memory import CoreMemory, Fact
 from ...base.sandbox import TaskStatus
 from ...base.session_store import CoreSessionStore, validate_id
 from ...capabilities.loop import ReactLoop
@@ -25,10 +26,9 @@ from ...capabilities.session_store.sqlite import SQLiteSessionStore
 from ...capabilities.tools.ask_user import AskUserTool
 from ...capabilities.tools.todos import WriteTodosTool
 from ...config import setting
-from ...core.harness import messages as harness
-from ...core.messages import HARNESS_SOURCE, HARNESS_TAG, Message, UserMessage
+from ...core.cancellation import CancellationToken
+from ...core.messages import HARNESS_SOURCE, Message
 from ...core.model.session import SessionInfo
-from ...core.tool.dispatcher import ToolDispatcher
 from ...types.run_context import RunContext
 from .http import Routes
 from .talk import Begun, Sent, Talk, Told
@@ -48,11 +48,18 @@ class AgentServer:
 
     FULL: t.ClassVar[str] = "This conversation reached its maximum length. Start a new session to continue."
 
-    def __init__(self, agent: Agent, store: CoreSessionStore | None = None, user_id: str = "user") -> None:
+    def __init__(
+        self, agent: Agent, store: CoreSessionStore | None = None, user_id: str = "user",
+        memory: CoreMemory | None = None, *, deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
+    ) -> None:
         self.agent = agent
+        self.deps = deps  # given to the agent in every turn, as they are
+        self.secrets = secrets  # None: the host gives them to the agent itself
         # No store given: always SQLite, so the conversations and their spans are kept.
         self.store = store or self.own_store(agent.name)
         self.user_id = validate_id("user_id", user_id)
+        self.memory = memory if memory is not None else agent.memory  # the user's facts, read without the model
         self.talks: dict[str, Talk] = {}
         self.kept: SQLiteSpanExporter | None = None  # where the spans are read from
         self.writer: SpanProcessor | None = None  # what writes them
@@ -98,6 +105,9 @@ class AgentServer:
         validate_id("session_id", session_id)
         if session_id not in self.talks:
             ctx = await self.store.load(self.user_id, session_id)
+            # The keys, once, before anything of the conversation is looked at.
+            if self.secrets is not None:
+                await self.agent.use_secrets(self.secrets)
             # Two requests may load at once: the first to finish is the one kept.
             self.talks.setdefault(session_id, Talk(ctx or RunContext(user_id=self.user_id, session_id=session_id)))
         talk = self.talks[session_id]
@@ -182,20 +192,16 @@ class AgentServer:
     async def stop(self, talk: Talk) -> None:
         """Stop the turn that runs, or give up the calls that wait for the user.
         What was done stays in the conversation."""
-        # 1. A turn runs: it is cancelled, and it closes its own calls. One already
-        #    being saved ends by itself: cancelled there, nobody would be told how it ended.
+        # 1. A turn runs: it is stopped and closes its own calls. One that is
+        #    already being saved ends by itself.
         if talk.job is not None and talk.busy:
-            if not talk.ending:
-                talk.job.cancel()
+            talk.cancellation.cancel()
             with suppress(asyncio.CancelledError):
                 await talk.job
             return
         # 2. None runs but calls wait: closed as those of a stopped turn, and saved.
         if self.waiting(talk.ctx):
-            ToolDispatcher.close_interrupted(talk.ctx)
-            talk.ctx.messages.append(UserMessage(
-                source=HARNESS_SOURCE, content=f"{HARNESS_TAG} {harness.TURN_INTERRUPTED}"
-            ))
+            self.agent.interrupt(talk.ctx)
             await self.store.save(talk.ctx)
             talk.tell({"event_type": "stopped"})
 
@@ -246,6 +252,21 @@ class AgentServer:
 
         return await asyncio.to_thread(read)
 
+    # -------- THE USER'S MEMORY -------------------------------------------------------
+    async def facts(self) -> list[Fact]:
+        """The user's facts, by name, each without its content."""
+        return await self._memory().facts(self.user_id)
+
+    async def fact(self, name: str) -> Fact | None:
+        """One whole fact, or ``None`` when there is none with that name."""
+        return await self._memory().read(self.user_id, name)
+
+    def _memory(self) -> CoreMemory:
+        """The memory, or a plain error the host shows."""
+        if self.memory is None:
+            raise ValueError("This agent has no memory: there are no facts to show.")
+        return self.memory
+
     @staticmethod
     def waiting(ctx: RunContext) -> list[Sent]:
         """The calls that wait for the user, and for what."""
@@ -265,7 +286,7 @@ class AgentServer:
         if watch is not None:
             watch.cancel()
         talk.stopped &= BackgroundWatcher.expected(talk.ctx)
-        talk.ending = False
+        talk.cancellation = begun[2] if begun is not None else CancellationToken()
         talk.job = asyncio.create_task(self._turn(talk, text, begun))
 
     def _go_on(self, talk: Talk) -> None:
@@ -284,18 +305,24 @@ class AgentServer:
             while True:
                 # 1. One run of the agent.
                 state = LoopState()
-                events = self.agent.run_stream_events(text, ctx, state=state, stream=True)
+                events = self.agent.run_stream_events(
+                    text, ctx, state=state, stream=True, deps=self.deps,
+                    cancellation=talk.cancellation,
+                )
                 if begun is not None:
-                    (events, state), begun = begun, None
+                    (events, state, _), begun = begun, None
                 runs.append(state)
                 async for event in events:
                     talk.tell(event)
                 calls, compactions = calls + state.iteration, compactions + state.compactions
-                # 2. Written while it ran and not read yet: one more run reads it.
+                # 2. Stopped: what was written meanwhile waits for the next message.
+                if state.finish_reason == "cancelled":
+                    return
+                # 3. Written while it ran and not read yet: one more run reads it.
                 if ctx.inbox:
                     text = None
                     continue
-                # 3. Calls wait for the user, or the turn is done.
+                # 4. Calls wait for the user, or the turn is done.
                 if state.finish_reason == ReactLoop.WAITING:
                     ended = {"event_type": "waiting", "calls": self.waiting(ctx)}
                 else:
@@ -313,15 +340,11 @@ class AgentServer:
                     }
                 return
         except asyncio.CancelledError:
-            # Stopped: every open call gets its answer and the model is told.
-            ToolDispatcher.close_interrupted(ctx)
-            ctx.messages.append(UserMessage(
-                source=HARNESS_SOURCE, content=f"{HARNESS_TAG} {harness.TURN_INTERRUPTED}"
-            ))
+            # The server closes in the middle of the turn.
+            self.agent.interrupt(ctx)
         except Exception as error:  # noqa: BLE001 — a failed turn must not kill the server
             ended = {"event_type": "failed", "error": str(error)}
         finally:
-            talk.ending = True
             try:
                 await self.store.save(ctx, [message for run in runs for message in run.removed])
             except Exception as error:  # noqa: BLE001 — said, not hidden
@@ -357,15 +380,17 @@ class AgentServer:
                 if (task.type, task.id) in talk.stopped:
                     continue
                 # 3. One ended: its turn starts, unless another turn told it meanwhile.
-                state = LoopState()
-                events = self.agent.tell_background(talk.ctx, state=state, stream=True)
+                state, cancellation = LoopState(), CancellationToken()
+                events = self.agent.tell_background(
+                    talk.ctx, state=state, stream=True, deps=self.deps, cancellation=cancellation
+                )
                 first = await anext(events, None)
                 if first is None:
                     continue
                 # 4. A turn began: it is followed as any other, and this wait is over.
                 talk.tell(first)
                 talk.watch = None
-                self._start(talk, None, (events, state))
+                self._start(talk, None, (events, state, cancellation))
                 return
         talk.watch = None
 
@@ -387,9 +412,12 @@ def serve(
     store: CoreSessionStore | None = None,
     user_id: str = "user",
     port: int = 8000,
+    deps: t.Mapping[str, t.Any] | None = None,
+    secrets: t.Mapping[str, str | None] | None = None,
 ) -> None:
     """Try ``agent`` over HTTP on this machine: ``serve(agent)``."""
     import uvicorn
 
     # Only this machine: there is no login.
-    uvicorn.run(AgentServer(agent, store, user_id).app, host="127.0.0.1", port=port)
+    served = AgentServer(agent, store, user_id, deps=deps, secrets=secrets)
+    uvicorn.run(served.app, host="127.0.0.1", port=port)

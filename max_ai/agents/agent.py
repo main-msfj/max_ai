@@ -7,8 +7,10 @@ import json
 import logging
 import time
 import typing as t
+import uuid
 import weakref
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Generator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
@@ -18,7 +20,7 @@ from ..base.clients import CoreLLMClient
 from ..base.component import ComponentBase
 from ..base.knowledge import CoreKnowledgeRegistry
 from ..base.layer import CoreLayer
-from ..base.loop import CoreLoop, LoopState, Stop
+from ..base.loop import LoopState, Stop
 from ..base.memory import CoreMemory
 from ..base.middleware import CoreMiddleware
 from ..base.sandbox import SandboxCore, TaskStatus
@@ -35,19 +37,30 @@ from ..capabilities.mcp._model import (
 )
 from ..capabilities.stacks import NativePrompt
 from ..config import setting
-from ..core.event_type import CoreEvent, FatalErrorEvent, ModelStreamChunkEvent
+from ..core.cancellation import CancellationToken
+from ..core.event_type import (
+    ConnectionErrorEvent,
+    CoreEvent,
+    FatalErrorEvent,
+    ModelStreamChunkEvent,
+    ReasoningCompleteEvent,
+)
+from ..core.harness import messages as harness
 from ..core.harness.hook import HarnessLoopHook, HarnessToolHook
 from ..core.harness.permission import AgentPolicy, Permissions
 from ..core.harness.rules import Harness
+from ..core.inputs.image import ImagePart
+from ..core.inputs.message import InputMessage, UserInput
+from ..core.messages import HARNESS_SOURCE, HARNESS_TAG, UserMessage
 from ..core.middleware.chain import MiddlewareChain
 from ..core.model.agent import AgentSpec
 from ..core.model.json_schema import model_from_schema, schema_of
 from ..core.tool import ToolDispatcher, ToolRegistry
 from ..errors.middleware import StopRun
+from ..types.connection import ConnectionProblem
 from ..types.run_context import RunContext
 
 AnyClient = CoreLLMClient[t.Any]
-AnyLoop = CoreLoop[t.Any]
 ServerConfig = StdioMCPServerConfig | HTTPServerConfig
 
 
@@ -76,7 +89,6 @@ class Agent(ComponentBase[AgentSpec]):
     # What each piece must be; True when the agent may go without it.
     PIECES: t.ClassVar[tuple[tuple[str, type, bool], ...]] = (
         ("client", CoreLLMClient, False),
-        ("reasoning", CoreLoop, False),
         ("memory", CoreMemory, True),
         ("skills", SkillsCore, True),
         ("sandbox", SandboxCore, True),
@@ -104,14 +116,13 @@ class Agent(ComponentBase[AgentSpec]):
         memory: CoreMemory | None = None,
         knowledge: Sequence[CoreKnowledgeRegistry] | None = None,
         skills: SkillsCore | None = None,
-        reasoning: AnyLoop | None = None,
         middlewares: Sequence[CoreMiddleware] | None = None,
         output_format: type[BaseModel] | None = None,
         prompt_layers: Sequence[CoreLayer] | None = None,
         sandbox: SandboxCore | None = None,
         policy: AgentPolicy | None = None,
     ) -> None:
-        # 1. Keep what was given; the loop is the only piece with a default.
+        # 1. Keep what was given.
         self.name = name
         self.description = description
         self.instructions = instructions
@@ -122,8 +133,6 @@ class Agent(ComponentBase[AgentSpec]):
         self.memory = memory
         self.knowledge = list(knowledge or ())
         self.skills = skills
-        # The loop the harness gives when none is passed.
-        self.reasoning: AnyLoop = reasoning if reasoning is not None else Harness.loop_rules()
         self.middlewares = list(middlewares or ())
         self.output_format = output_format
         self.prompt_layers = list(prompt_layers or ())
@@ -186,7 +195,8 @@ class Agent(ComponentBase[AgentSpec]):
 
     def _build(self) -> None:
         """What the agent is made of once its pieces are known to be right."""
-        # 1. What the harness adds: tracing first, and its own tools.
+        # 1. What the harness adds: the loop, tracing first, and its own tools.
+        self._loop = Harness.loop_rules()
         self.middlewares = Harness.middleware_rules(self.middlewares, self.name)
         self._chain = MiddlewareChain(self.middlewares)
         self.tools = Harness.tool_combination(
@@ -201,6 +211,7 @@ class Agent(ComponentBase[AgentSpec]):
 
         # 3. The remote agents, reached when a run first needs them.
         self._a2a = A2AClientManager()
+        self._secrets: dict[str, str] = {}  # see use_secrets
         for remote in self.a2a:
             self._a2a.add_agent(remote)
 
@@ -211,7 +222,8 @@ class Agent(ComponentBase[AgentSpec]):
         self._boxes: dict[str, SandboxCore] = {}  # closed when idle, and by close()
         self._dispatchers: dict[tuple[str, str], ToolDispatcher] = {}  # of the turns running now
         self._used: dict[str, float] = {}  # when each user's sandbox was last used
-        self._kept_until: dict[str, float] = {}  # user -> until when a task of theirs keeps the sandbox on
+        # user -> session -> until when its task keeps the sandbox on
+        self._kept_until: dict[str, dict[str, float]] = {}
         self._closed = False
 
         # 4. close() waits for the runs that are still going.
@@ -223,42 +235,91 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def run(
         self,
-        task: str | None = None,
+        task: UserInput | None = None,
         ctx: RunContext | None = None,
+        *,
+        deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> LoopState:
         """Run one turn to its end. The answer is ``state.message``, why it
-        ended ``state.finish_reason``; the conversation stays in ``ctx``."""
+        ended ``state.finish_reason``; the conversation stays in ``ctx``.
+
+        ``deps`` are your own objects, for the tools of this turn (``tool_ctx.deps``).
+        ``secrets`` are the keys the configs name, as in ``use_secrets``.
+        ``cancellation`` stops the turn from outside: it ends with ``cancelled``."""
         state = LoopState()
-        async for _ in self.run_stream_events(task, ctx, state=state):
+        async for _ in self.run_stream_events(
+            task, ctx, state=state, deps=deps, secrets=secrets, cancellation=cancellation
+        ):
             pass
         return state
 
     async def run_stream(
         self,
-        task: str | None = None,
+        task: UserInput | None = None,
         ctx: RunContext | None = None,
         *,
         state: LoopState | None = None,
+        deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> AsyncGenerator[str]:
         """Run one turn and give out only the text of the answer, as the model writes it."""
-        events = self.run_stream_events(task, ctx, state=state, stream=True)
+        events = self.run_stream_events(
+            task, ctx, state=state, stream=True, deps=deps, secrets=secrets, cancellation=cancellation
+        )
         async for event in events:
             if isinstance(event, ModelStreamChunkEvent) and event.chunk:
                 yield event.chunk
 
     async def run_stream_events(
         self,
-        task: str | None = None,
+        task: UserInput | None = None,
         ctx: RunContext | None = None,
         *,
         state: LoopState | None = None,
         stream: bool = False,
+        deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """Run one turn and give out what happens. ``task`` is what the user
-        says now; None goes on with ``ctx`` (an approval was answered).
-        ``state`` is filled with how the turn ended;"""
-        async for event in self._events(task, ctx, state or LoopState(), stream):
+        says now: text, an image, or a list of them; None goes on with ``ctx``
+        (an approval was answered). ``state`` is filled with how the turn ended."""
+        state, cancellation = state or LoopState(), cancellation or CancellationToken()
+        events = self._events(task, ctx, state, stream, deps, secrets, cancellation)
+        async for event in self._stoppable(events, state, cancellation):
             yield event
+
+    async def use_secrets(self, secrets: t.Mapping[str, str | None]) -> None:
+        """The keys the agent works with from now, all of them: what each MCP
+        server, remote agent and skill named in its config. ``run(secrets=...)``
+        calls it. They stay in memory until others come, and are never stored."""
+        self._secrets = {name: value for name, value in secrets.items() if value}
+        self._a2a.use_secrets(self._secrets)
+        # A sandbox already open too: its next command reads the new keys.
+        if self.skills is not None:
+            for box in self._boxes.values():
+                box.variables = self.skills.variables(self._secrets)
+        async with self._mcp_lock:
+            await self._mcp.use_secrets(self._secrets)
+
+    async def say(self, ctx: RunContext, message: UserInput) -> None:
+        """Leave what the user says in ``ctx.inbox``, each image made to fit: the
+        turn that runs reads it before its next model call. An image is also
+        saved in the user's sandbox. What cannot be sent is a ValueError and
+        is not kept."""
+        # close() waits for an image being saved, as it does for a turn.
+        with self._counted():
+            await self._hear(ctx, message)
+
+    async def _hear(self, ctx: RunContext, message: UserInput) -> None:
+        """``say`` from inside a turn, which is counted already."""
+        vision = self.client.config.supports_vision
+        ctx.inbox.append(
+            await InputMessage.content(message, vision=vision, save=lambda image: self._save_image(ctx, image))
+        )
 
     async def background(self, ctx: RunContext) -> list[BackgroundTask]:
         """How each background task ``ctx`` expects is now: bash's, the MCP
@@ -311,33 +372,87 @@ class Agent(ComponentBase[AgentSpec]):
             await box.stop_task(ctx.session_id, task.id)
 
     async def tell_background(
-        self, ctx: RunContext, *, state: LoopState | None = None, stream: bool = False
+        self, ctx: RunContext, *, state: LoopState | None = None, stream: bool = False,
+        deps: t.Mapping[str, t.Any] | None = None,
+        secrets: t.Mapping[str, str | None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """The turn that tells the model the background tasks that ended; no
         turn when another one told them meanwhile."""
-        events = self._events(None, ctx, state or LoopState(), stream, only_if=lambda: self._ended(ctx))
-        async for event in events:
+        state, cancellation = state or LoopState(), cancellation or CancellationToken()
+        events = self._events(
+            None, ctx, state, stream, deps, secrets, cancellation, only_if=lambda: self._ended(ctx)
+        )
+        async for event in self._stoppable(events, state, cancellation):
             yield event
 
     async def _ended(self, ctx: RunContext) -> bool:
         return any(task.state is not TaskStatus.RUNNING for task in await self.background(ctx))
 
+    async def _stoppable(
+        self, events: AsyncGenerator[CoreEvent], state: LoopState, cancellation: CancellationToken
+    ) -> AsyncGenerator[CoreEvent]:
+        """``events`` until ``cancellation`` stops them: then the turn ends, without
+        an error. Only the turn is cancelled, never the code that reads its events."""
+        # 1. Stopped before it began: nothing runs.
+        stopped = cancellation.is_cancelled()
+        while not stopped:
+            try:
+                with cancellation.stopping():
+                    event = await anext(events, None)
+            except asyncio.CancelledError:
+                # 2. Stopped from outside, without the token: the tools learn it from the
+                #    token all the same, and who cancelled the task gets their cancel.
+                task = asyncio.current_task()
+                stopped = cancellation.is_cancelled() and not (task and task.cancelling())
+                cancellation.cancel()
+                if not stopped:
+                    raise
+                continue
+            if event is None:
+                return
+            yield event
+        # 3. How it ended, as in any other turn.
+        state.finish_reason = "cancelled"
+        yield ReasoningCompleteEvent(
+            source=self.name, finish_reason=state.finish_reason, total_iterations=state.iteration
+        )
+
+    @staticmethod
+    def interrupt(ctx: RunContext) -> None:
+        """The user stopped: every open call gets its answer and the model is told."""
+        ToolDispatcher.close_interrupted(ctx)
+        ctx.messages.append(
+            UserMessage(source=HARNESS_SOURCE, content=f"{HARNESS_TAG} {harness.TURN_INTERRUPTED}")
+        )
+
     async def _events(
         self,
-        task: str | None,
+        task: UserInput | None,
         ctx: RunContext | None,
         state: LoopState,
         stream: bool,
+        deps: t.Mapping[str, t.Any] | None,
+        secrets: t.Mapping[str, str | None] | None,
+        cancellation: CancellationToken,
         only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """One turn, counted while it runs so ``close()`` can wait for it."""
+        with self._counted():
+            if secrets is not None:
+                await self.use_secrets(secrets)
+            async for item in self._turn(task, ctx, state, stream, deps, cancellation, only_if):
+                yield item
+
+    @contextmanager
+    def _counted(self) -> Generator[None]:
+        """Work that ``close()`` waits for; none begins once it was called."""
         if self._closed:
             raise RuntimeError(self.CLOSED)
         self._active += 1
         self._idle.clear()
         try:
-            async for item in self._turn(task, ctx, state, stream, only_if):
-                yield item
+            yield
         finally:
             self._active -= 1
             if self._active == 0:
@@ -387,10 +502,12 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _turn(
         self,
-        task: str | None,
+        task: UserInput | None,
         ctx: RunContext | None,
         state: LoopState,
         stream: bool,
+        deps: t.Mapping[str, t.Any] | None,
+        cancellation: CancellationToken,
         only_if: t.Callable[[], t.Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """One turn over ``ctx``: each step below is one small method.
@@ -403,72 +520,119 @@ class Agent(ComponentBase[AgentSpec]):
                 return
             # 2. What the user says enters as steering: the loop puts it in the
             #    conversation and closes a question left without answer.
+            said = None
             if task is not None:
-                ctx.inbox.append(task)
+                await self._hear(ctx, task)
+                said = ctx.inbox[-1]
             # 3. The turn, with the middlewares around all of it.
             try:
-                async for event in self._chain.turn(ctx, lambda: self._steps(ctx, state, stream)):
+                async for event in self._chain.turn(
+                    ctx, lambda: self._steps(ctx, state, stream, deps, cancellation)
+                ):
                     yield event
+            except asyncio.CancelledError:
+                # Stopped with the token: the conversation is left ready to go on.
+                if cancellation.is_cancelled():
+                    self.interrupt(ctx)
+                raise
             except StopRun as error:
                 # A middleware ended it: nothing is kept for the next turn.
                 ctx.inbox.clear()
                 ToolDispatcher.close_interrupted(ctx, f"Interrupted by the system: {error.label}.")
-                yield self.reasoning.end(
+                yield self._loop.end(
                     ctx, state, Stop(reason=error.finish_reason, answer=error.message)
                 )
             except Exception:
                 # It failed before the loop took what the user said: a new try sends it again.
-                if task is not None and ctx.inbox and ctx.inbox[-1] == task:
+                if said is not None and ctx.inbox and ctx.inbox[-1] == said:
                     ctx.inbox.pop()
                 raise
             finally:
-                # The sandbox's idle time is counted from the end of the turn.
-                box = self._boxes.get(ctx.user_id)
+                # 4. Only a turn that used the sandbox looks at it again: the session's
+                #    files, and its idle time counted from now.
+                dispatcher = self._dispatchers.pop((ctx.user_id, ctx.session_id or ctx.run_id), None)
+                box = dispatcher.sandbox if dispatcher is not None else None
                 if box is not None:
+                    await self._take_files(box, ctx)
                     self._used[ctx.user_id] = time.monotonic()
                     await self._keep(box, ctx)
 
-    async def _steps(self, ctx: RunContext, state: LoopState, stream: bool) -> AsyncGenerator[CoreEvent]:
+    async def _steps(
+        self, ctx: RunContext, state: LoopState, stream: bool, deps: t.Mapping[str, t.Any] | None,
+        cancellation: CancellationToken,
+    ) -> AsyncGenerator[CoreEvent]:
         """What a turn does: get ready, then the loop. A failure while
         getting ready ends like one in the loop: an event, then the error."""
         try:
-            # 1. Where the tools run, which tools there are and who watches them.
-            box = await self._sandbox(ctx)
+            # 1. Sandboxes idle too long are closed. This turn opens its own now only to
+            #    look in it: the first photo of the skills, or the session's background tasks.
+            await self._release_idle()
+            if self.skills is None:
+                ctx.skills = {}
+            box = await self._sandbox(ctx, sync=True) if ctx.skills is None or ctx.tasks else None
+            # 2. Which tools there are and who watches them; the first tool that
+            #    needs the sandbox opens it. The dispatcher is the turn's from now.
             registry = await self._registry()
-            dispatcher = await self._dispatcher(registry, box, ctx)
             # The model that writes the summaries also keeps the memory at compaction.
-            keeper = getattr(self.reasoning.compaction, "client", None)
+            keeper = getattr(self._loop.compaction, "client", None)
             loop_hook = HarnessLoopHook(
                 memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper
             )
-            # 2. The prompt, with the memory as it is now.
+            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation)
+            self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
+            # 3. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
                 await loop_hook.refresh_memory(ctx)
-            prompt = await self._prompt(ctx, box, registry)
-            # 3. The harness's limits, and the window known before the model.
-            counter = self.reasoning.compaction.counter
+            prompt = await self._prompt(ctx, registry)
+            # 4. The harness's limits, and the window known before the model.
+            counter = self._loop.compaction.counter
             Harness.tools_total_rules(registry.tokens(counter))
             Harness.prompt_rules(counter.count_text(prompt), self.client.config.max_context_window)
-            self.reasoning.measure(ctx, prompt, self.client, dispatcher)
+            self._loop.measure(ctx, prompt, self.client, dispatcher)
+            # 5. What is not connected is told; the turn goes on without it.
+            told: set[tuple[str, str]] = set()
+            for event in self._not_connected(told):
+                yield event
         except Exception as error:
             state.finish_reason = "error"
             yield FatalErrorEvent(
                 source=self.name, error_message=str(error), error_type=type(error).__name__
             )
             raise
-        # 4. The loop; while it goes, its dispatcher can be told from outside.
-        events = self.reasoning.run(
+        # 6. The loop; while it goes, its dispatcher can be told from outside.
+        events = self._loop.run(
             ctx, prompt, self.client, dispatcher, stream=stream, hook=loop_hook,
             state=state, output_format=self.output_format,
             retry=Harness.retry_rules(self.client.retry),
         )
-        turn = (ctx.user_id, ctx.session_id or ctx.run_id)
-        self._dispatchers[turn] = dispatcher
         try:
             async for event in events:
                 yield event
-        finally:
-            self._dispatchers.pop(turn, None)
+        except Exception:
+            # 7. What stopped working meanwhile is told also when the turn failed.
+            for event in self._not_connected(told):
+                yield event
+            raise
+        for event in self._not_connected(told):
+            yield event
+
+    def _not_connected(self, told: set[tuple[str, str]]) -> list[ConnectionErrorEvent]:
+        """One event for each MCP server and remote agent that is not connected,
+        and each key the skills miss, that is not in ``told`` yet."""
+        secret = self.skills.secret if self.skills is not None else None
+        events = [
+            ConnectionErrorEvent(source=self.name, kind="mcp", name=name, problem=problem)
+            for name, problem in self._mcp.problems.items()
+        ] + [
+            ConnectionErrorEvent(source=self.name, kind="a2a", name=name, problem=problem)
+            for name, problem in self._a2a.problems.items()
+        ] + [
+            ConnectionErrorEvent(source=self.name, kind="skill", name=name, problem=ConnectionProblem.MISSING_KEY)
+            for name in (secret.missing(self._secrets) if secret is not None else ())
+        ]
+        new = [event for event in events if (event.kind, event.name) not in told]
+        told.update((event.kind, event.name) for event in new)
+        return new
 
     def send_to_background(self, ctx: RunContext) -> None:
         """Stop waiting for the command the turn of ``ctx`` is running: it
@@ -487,24 +651,83 @@ class Agent(ComponentBase[AgentSpec]):
             lock = self._locks[key] = asyncio.Lock()
         return lock
 
-    async def _sandbox(self, ctx: RunContext) -> SandboxCore | None:
-        """The user's sandbox, ready and with the skills installed; None
-        without one. Made ready once per user: later turns get the same one."""
+    async def _sandbox(self, ctx: RunContext, *, sync: bool = False) -> SandboxCore | None:
+        """The user's sandbox, ready; None without one. Made ready once per
+        user: later turns get the same one. ``sync``: a turn opens it, so the
+        skills are synced and ``ctx.skills`` is taken again."""
         if self.sandbox is None:
             return None
         await self._release_idle()
         async with self._lock(ctx, self.SANDBOX_LOCK):
+            # 1. Made ready the first time, and again after it was idle.
             box = self._boxes.get(ctx.user_id)
             if box is None:
-                variables = self.skills.variables() if self.skills is not None else None
-                box = self.sandbox.bind(ctx.user_id, variables)
+                box = self.sandbox.bind(ctx.user_id)
                 await box.prepare()
-                if self.skills is not None:
-                    await self.skills.sync(box)
-                # Kept only once it is ready: a failure tries again next turn.
-                self._boxes[ctx.user_id] = box
+            # The keys of the skills as they are now: each command reads them when it starts.
+            if self.skills is not None:
+                box.variables = self.skills.variables(self._secrets)
+            # 2. Under the lock: two turns of the user never install at once.
+            if sync:
+                await self._sync_skills(box, ctx)
+            # 3. Kept only once it is ready: a failure tries again next turn.
+            self._boxes[ctx.user_id] = box
             self._used[ctx.user_id] = time.monotonic()
         return box
+
+    async def _sync_skills(self, box: SandboxCore, ctx: RunContext) -> None:
+        """Install the skills that are missing or changed, then take ``ctx.skills``
+        again. A source that fails, fails the turn that has no photo yet; with
+        one, it is only logged and the photo stays."""
+        # 1. An agent without skills has nothing to install: its photo is empty already.
+        if self.skills is None:
+            return
+        # 2. Install what changed.
+        try:
+            await self.skills.sync(box)
+        except Exception:
+            if ctx.skills is None:
+                raise
+            logger.warning("The skills of %s could not be synced", ctx.user_id, exc_info=True)
+            return
+        # 3. The photo: the skills this agent was given, as they are installed.
+        installed = await box.installed_skills()
+        ctx.skills = {
+            name: {"key": installed[name]["key"], "description": installed[name]["description"]}
+            for name in self.skills.skills
+            if name in installed
+        }
+
+    async def _open(self, ctx: RunContext, loop_hook: HarnessLoopHook) -> SandboxCore:
+        """The user's sandbox for the first tool of the turn that needs it; the
+        loop's hook gets it too, for the background tasks that tool may start."""
+        box = t.cast("SandboxCore", await self._sandbox(ctx, sync=True))  # asked only when the agent has one
+        loop_hook.sandbox = box
+        return box
+
+    async def _save_image(self, ctx: RunContext, image: ImagePart) -> str | None:
+        """Save an image of the user in the session's workspace, as it came, and
+        return where it is; None without a sandbox or when it fails: the model
+        still sees the image."""
+        try:
+            # 1. The user's sandbox: it is opened now when it was not.
+            box = await self._sandbox(ctx)
+            if box is None:
+                return None
+            # 2. A name of its own: two images never take each other's place.
+            name = f"images/{uuid.uuid4().hex[:8]}{image.extension}"
+            return await box.upload_file(ctx.session_id or ctx.run_id, name, image.data)
+        except Exception:  # noqa: BLE001 — a file not saved never stops what the user said
+            logger.warning("An image of session %s could not be saved", ctx.session_id, exc_info=True)
+            return None
+
+    async def _take_files(self, box: SandboxCore, ctx: RunContext) -> None:
+        """Look again at the files of the session's workspace. When they
+        cannot be listed the last list stays: the turn ended well."""
+        try:
+            ctx.workspace_files = await box.workspace_files(ctx.session_id or ctx.run_id)
+        except Exception:  # noqa: BLE001 — never breaks a turn that ended
+            logger.warning("The files of session %s could not be listed", ctx.session_id, exc_info=True)
 
     async def _release_idle(self) -> None:
         """Close the sandbox of each user with no turn going and none for
@@ -536,21 +759,35 @@ class Agent(ComponentBase[AgentSpec]):
         )
 
     async def _keep(self, box: SandboxCore, ctx: RunContext) -> None:
-        """Tell the sandbox how long to stay on after this turn: the task time when the
-        session left a task running, the idle time when not; never less than what is
-        left of the time another session of the user was given for its task."""
-        # 1. Another session of this user is at work: its commands keep the sandbox on.
-        if self._turns(ctx.user_id) > 1:
+        """Tell the sandbox how long to stay on after this turn, only when the
+        session has or had background tasks: the task time while one runs, the
+        idle time once its last one ended and no other session has one."""
+        sessions = self._kept_until.setdefault(ctx.user_id, {})
+        session, now = ctx.session_id or ctx.run_id, time.monotonic()
+        # 1. No session of the user has or had tasks: the time is not this turn's to set.
+        if not ctx.tasks and not sessions:
             return
-        now = time.monotonic()
+        # 2. It left tasks: on for the task time and one more look of the watcher.
+        had = sessions.pop(session, None) is not None
         if ctx.tasks:
-            self._kept_until[ctx.user_id] = now + setting.harness_task_seconds
-        # A task of another session of this user keeps its time: never less than what is left of it.
-        left = self._kept_until.get(ctx.user_id, 0) - now
-        seconds = max(setting.harness_sandbox_idle_seconds, left)
-        # 2. A sandbox that cannot be told stays on its own time: the turn ended well.
+            margin = setting.harness_task_watch_max_seconds
+            sessions[session] = now + setting.harness_task_seconds + margin
+        left = max(sessions.values(), default=0) - now
+        # 3. Its tasks ended while another turn is at work: a mark already past
+        #    is left, so that turn gives the time back at its own end.
+        if not ctx.tasks and self._turns(ctx.user_id) > 1:
+            if had:
+                sessions[session] = now
+            return
+        # 4. Its tasks ended while another session still has one: that one's time stays.
+        if not ctx.tasks and left > 0:
+            return
+        # 5. Back to idle: the marks that passed are forgotten.
+        if left <= 0:
+            sessions.clear()
+        # 6. A sandbox that cannot be told stays on its own time: the turn ended well.
         try:
-            await box.keep(seconds)
+            await box.keep(max(setting.harness_sandbox_idle_seconds, left))
         except Exception:  # noqa: BLE001 — never breaks a turn that ended
             logger.warning("The sandbox of %s could not be told how long to stay on", ctx.user_id, exc_info=True)
 
@@ -578,36 +815,43 @@ class Agent(ComponentBase[AgentSpec]):
         return registry
 
     async def _dispatcher(
-        self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext
+        self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext,
+        loop_hook: HarnessLoopHook, deps: t.Mapping[str, t.Any] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> ToolDispatcher:
-        """Who runs the tools of a run, watched by the harness's hook with the user's rules."""
+        """Who runs the tools of a run, watched by the harness's hook with the user's rules.
+        ``box`` is the sandbox when the turn opened it already; else a tool opens it."""
         # Only the skills this agent was given count, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
         # A script of theirs is trusted only where the model cannot write it:
-        # a sandbox that isolates (Docker, E2B).
-        isolated = box is not None and box.isolated
-        skills = [str(box.layout.skills / name) for name in loaded] if box is not None and isolated else []
+        # a sandbox that isolates (Docker, E2B). Both facts need no open sandbox.
+        sandbox = self.sandbox
+        isolated = sandbox is not None and sandbox.isolated
+        skills = [str(sandbox.layout.skills / name) for name in loaded] if sandbox is not None and isolated else []
         hook = HarnessToolHook(
             agent=self.name, policy=self.policy, skills=skills, isolated=isolated,
             context_window=self.client.config.max_context_window,
         )
         return ToolDispatcher(
-            registry, box, hook=hook, middleware=self._chain, skills=loaded,
+            registry, box, deps=dict(deps or {}), hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
+            open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
+            cancellation=cancellation,
         )
 
-    async def _prompt(self, ctx: RunContext, box: SandboxCore | None, registry: ToolRegistry) -> str:
+    async def _prompt(self, ctx: RunContext, registry: ToolRegistry) -> str:
         """The system prompt: who the agent is and the pieces it has. Which
         layer goes with each piece is the prompt stack's to know."""
         variables = {
             "name": self.name, "description": self.description,
             "instructions": self.instructions,
             "current_date": datetime.now(UTC).date().isoformat(),
+            "max_output_tokens": self.client.config.max_output_tokens,
         }
         return await NativePrompt.build(
             registry, variables,
             session=ctx.session_id or ctx.run_id,
-            sandbox=box, skills=self.skills, memory=self.memory,
+            sandbox=self.sandbox, skills=ctx.skills, memory=self.memory,
             memory_index=ctx.memory_index or "",
             knowledge=bool(self.knowledge),
             remote_agents=[tool.name for tool in registry.all_tools() if isinstance(tool, A2ATool)],
@@ -624,7 +868,6 @@ class Agent(ComponentBase[AgentSpec]):
             description=self.description,
             instructions=self.instructions,
             client=dump(self.client, "client"),
-            reasoning=dump(self.reasoning, "reasoning"),
             toolset=[dump(tool, "tool") for tool in self.toolset],
             mcp=json.loads(serialize_mcp_servers(self.mcp)),
             a2a=list(self.a2a),
@@ -647,7 +890,6 @@ class Agent(ComponentBase[AgentSpec]):
             description=config.description,
             instructions=config.instructions,
             client=load(config.client),
-            reasoning=load(config.reasoning),
             toolset=[load(tool) for tool in config.toolset],
             mcp=list(config.mcp),
             a2a=list(config.a2a),

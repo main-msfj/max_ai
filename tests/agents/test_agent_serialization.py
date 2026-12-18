@@ -9,9 +9,8 @@ import pytest
 from pydantic import BaseModel, Field
 
 from max_ai.agents import Agent
-from max_ai.base import Secret, component
+from max_ai.base import MCPSecret, component
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
-from max_ai.capabilities.loop import ReactLoop
 from max_ai.capabilities.mcp import HTTPServerConfig
 from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware import BudgetMiddleware
@@ -45,11 +44,10 @@ def full_agent(tmp_path, **extra) -> Agent:
         "billing", "d", "i", OpenAIChatCompletionClient(model="gpt-4o-mini"),
         sandbox=LocalSandbox(str(tmp_path / "work")),
         memory=LocalMemory(tmp_path / "memory"),
-        reasoning=ReactLoop(max_iterations=12),
         middlewares=[BudgetMiddleware(max_tokens=5000)],
         output_format=Invoice,
         mcp=[HTTPServerConfig(server_id="docs", url="http://localhost:9000/mcp",
-                              secret=Secret(type="bearer", keys={"DOCS_TOKEN": "tok-never-stored"}))],
+                              secret=MCPSecret(type="bearer", keys=["DOCS_TOKEN"]))],
         **extra,
     )
 
@@ -60,9 +58,8 @@ def test_an_agent_round_trips_through_json(tmp_path):
 
     assert (agent.name, agent.client.model) == ("billing", "gpt-4o-mini")
     assert isinstance(agent.sandbox, LocalSandbox) and agent.memory is not None
-    assert isinstance(agent.reasoning, ReactLoop) and agent.reasoning.max_iterations == 12
     assert isinstance(agent.middlewares[1], BudgetMiddleware) and agent.middlewares[1].max_tokens == 5000
-    assert list(agent.mcp[0].secret.keys) == ["DOCS_TOKEN"] and "tok-never-stored" not in row
+    assert list(agent.mcp[0].secret.keys) == ["DOCS_TOKEN"]
     assert agent.serialize().model_dump_json() == row  # stable
 
 

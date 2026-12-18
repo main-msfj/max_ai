@@ -114,8 +114,10 @@ class TracingMiddleware(CoreMiddleware):
 
     # -------- TURN ---------------------------------------------------------------------
     async def turn(self, ctx: RunContext, call_next: NextTurn) -> AsyncGenerator[CoreEvent]:
+        from ...core.messages import UserMessage
+
         # 1. The turn's span: what the user said is waiting in the inbox.
-        task = "\n".join(ctx.inbox) or None
+        task = "\n".join(UserMessage(source=ctx.user_id, content=said).shown() for said in ctx.inbox) or None
         span = self._tracer.start_span(
             f"invoke_agent {self.agent}",
             kind=SpanKind.INTERNAL,
@@ -143,7 +145,7 @@ class TracingMiddleware(CoreMiddleware):
                     finish = event.finish_reason
                 elif isinstance(event, ReasoningIterationEvent):
                     self._steps[ctx.run_id] = event.iteration
-                elif isinstance(event, CompactionEvent):
+                elif isinstance(event, CompactionEvent) and event.changed:
                     self._compacted(ctx, event)
                 elif (marked := self._mark(event)) is not None:
                     # Something that happened at one moment: a span with no length, shown as an event.
@@ -207,7 +209,7 @@ class TracingMiddleware(CoreMiddleware):
         try:
             async for chunk in call_next(call):
                 # The first piece with something in it: how long the user waited to see the answer start.
-                if not first and (chunk.content or chunk.thinking or chunk.tool_call_chunk):
+                if not first and (chunk.content or chunk.thinking or chunk.writing or chunk.tool_call_chunk):
                     first = True
                     waited = int((time.monotonic() - started) * 1000)
                     span.set_attribute("max_ai.time_to_first_token_ms", waited)
@@ -331,7 +333,7 @@ class TracingMiddleware(CoreMiddleware):
         return None
 
     def _model_span(self, ctx: RunContext, call: ModelCall) -> Span:
-        messages = [{"role": m.role, "content": m.text()} for m in call.messages]
+        messages = [{"role": m.role, "content": m.shown()} for m in call.messages]
         return self._child(ctx, f"chat {call.model}", {
             "gen_ai.operation.name": "chat",
             "gen_ai.request.model": call.model,

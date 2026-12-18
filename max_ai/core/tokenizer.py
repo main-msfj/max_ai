@@ -17,6 +17,7 @@ import tiktoken
 from pydantic import BaseModel, Field, PrivateAttr
 
 from ..config import setting
+from .inputs.image import ImagePart
 
 if t.TYPE_CHECKING:
     from .messages import CoreMessage
@@ -87,15 +88,17 @@ class TokenCounter(BaseModel):
         return count
 
     def _count_message(self, message: CoreMessage) -> int:
+        # An image counts the same whatever its bytes are.
+        if message.is_multimodal():
+            images = sum(isinstance(part, ImagePart) for part in message.parts())
+            return self.count_text(self._message_budget_payload(message)) + images * ImagePart.TOKENS
+
         # Tool traffic is counted serialized: arguments and ids weigh too.
         # Assistant thinking is never sent back to the model, so it is left out.
         if message.role == "tool" or getattr(message, "tool_calls", None):
             return self.count_text(
                 message.model_dump_json(exclude_none=True, exclude={"thinking"})
             )
-
-        if message.is_multimodal():
-            return self.count_text(self._message_budget_payload(message))
 
         return self.count_text(message.text()) + self.message_overhead_tokens
 

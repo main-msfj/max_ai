@@ -5,6 +5,7 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.ids import short_id
+from ..core.inputs.image import ImagePart
 
 # -------- ENUMS -----------------------------------------------------------
 
@@ -57,6 +58,9 @@ class ToolResult(BaseModel):
     # Never saved with the session: the dispatcher's hook keeps each file in
     # the sandbox and leaves its path in the text.
     files: list[ToolFile] = Field(default_factory=list, exclude=True)
+
+    # The images the model sees next to the text; they stay in its ToolMessage.
+    images: list[ImagePart] = Field(default_factory=list[ImagePart], exclude=True)
 
     # -------- TRACKING -----------------------------------------------------------
     tool_call_id: str = Field(
@@ -310,7 +314,7 @@ class ToolCallRecord(BaseModel):
                 f"Tool call {self.id} cannot be rejected from status {self.status}."
             )
         self.status = ToolCallStatus.REJECTED
-        self.approval_reason = reason or "Rejected from UI."
+        self.approval_reason = reason
         self.approval_decided_at = datetime.now(timezone.utc)
         return self
 

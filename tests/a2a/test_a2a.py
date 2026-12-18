@@ -25,7 +25,7 @@ from a2a.utils.errors import TaskNotCancelableError, TaskNotFoundError
 
 from max_ai.agents import Agent
 from max_ai.background import BackgroundType
-from max_ai.base import Secret
+from max_ai.base import A2ASecret
 from max_ai.base.loop import LoopState
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2AState, A2ATool
@@ -109,22 +109,20 @@ async def call(tool: A2ATool, ctx: RunContext, message: str = "how much is invoi
 
 
 # -------- CONFIG ------------------------------------------------------------------------
-def test_a_config_names_the_env_var_and_never_holds_its_value(monkeypatch):
-    monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
+def test_a_config_names_the_key_and_never_holds_its_value():
     config = A2AAgentConfig(
-        agent_id="billing", url=URL + "/", secret=Secret(type="bearer", keys=["BILLING_TOKEN"]),
+        agent_id="billing", url=URL + "/", secret=A2ASecret(type="bearer", keys=["BILLING_TOKEN"]),
     )
     payload = config.model_dump_json()
     assert "SECRET" not in payload and "SECRET" not in repr(config)
     assert json.loads(payload)["secret"]["keys"] == ["BILLING_TOKEN"]
-    # Loaded again it reads the variable, and sends it as the header its kind says.
+    # The value comes from outside, and goes as the header its kind says.
     back = A2AAgentConfig.model_validate_json(payload)
-    assert back.headers == {"Authorization": "Bearer tok-SECRET"} and back.url == URL
+    assert back.headers({"BILLING_TOKEN": "tok-SECRET"}) == {"Authorization": "Bearer tok-SECRET"} and back.url == URL
     assert back.tool_name == "agent_billing" and back.approval_mode is ToolApprovalMode.ASK_APPROVED
-    # A variable that is not set is named, when the header is needed.
-    monkeypatch.delenv("BILLING_TOKEN")
+    # One that was not given is named.
     with pytest.raises(A2AConfigError, match="BILLING_TOKEN"):
-        _ = A2AAgentConfig.model_validate_json(payload).headers
+        back.headers({"OTHER": "x"})
 
 
 def test_a_config_refuses_an_address_with_a_password_and_never_says_it():
@@ -152,10 +150,10 @@ def test_a_config_refuses_what_it_does_not_know_and_plain_http_to_another_machin
 
 
 # -------- WHAT THE TOOL TELLS THE MODEL -------------------------------------------------
-async def test_a_direct_answer_is_the_result_marked_as_another_agents_words(monkeypatch):
-    monkeypatch.setenv("BILLING_TOKEN", "tok-SECRET")
+async def test_a_direct_answer_is_the_result_marked_as_another_agents_words():
     fake = FakeClient(StreamResponse(message=new_text_message("It is 40 USD.", context_id="c1")))
-    manager, tool = reached(fake, secret=Secret(type="bearer", keys=["BILLING_TOKEN"]))
+    manager, tool = reached(fake, secret=A2ASecret(type="bearer", keys=["BILLING_TOKEN"]))
+    manager.use_secrets({"BILLING_TOKEN": "tok-SECRET"})
     ctx = RunContext(session_id="s1")
     result = await call(tool, ctx)
     assert result.success and "It is 40 USD." in result.result
@@ -446,7 +444,7 @@ async def test_the_model_is_told_each_task_that_no_longer_runs_and_how_it_stands
 
 async def test_a_turn_cancelled_while_the_sandbox_is_asked_forgets_no_task_that_had_ended():
     class SlowBox:
-        snapshot = False
+        freeze = False
 
         async def tasks(self, session: str, lines: int = 0):
             await asyncio.sleep(30)

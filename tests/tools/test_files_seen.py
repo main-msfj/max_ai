@@ -96,3 +96,11 @@ async def test_a_path_outside_says_where_it_resolved_and_where_to_write(sandbox)
     workspace = sandbox.session_paths("s1")["workspace"]
     assert not result.success and f"resolves to {path}" in result.error
     assert workspace in result.error and "use a full path inside one of them" in result.error
+
+
+async def test_a_long_file_is_written_in_parts_as_write_file_says(sandbox, ctx, workspace):
+    assert (await call(sandbox, ctx, "write_file", path="long.txt", content="one\ntwo\n")).success
+    for last, part in (("two\n", "three\n"), ("three\n", "four\n")):
+        added = await call(sandbox, ctx, "edit_file", path="long.txt", old_text=last, new_text=last + part)
+        assert added.success
+    assert (workspace / "long.txt").read_text() == "one\ntwo\nthree\nfour\n"

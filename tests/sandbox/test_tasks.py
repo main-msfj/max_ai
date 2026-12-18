@@ -278,7 +278,7 @@ async def test_a_command_out_of_time_is_stopped_with_what_it_printed(tmp_path):
 
 async def test_where_a_pause_keeps_the_processes_a_waited_command_has_no_cap_either(tmp_path):
     class Sleeping(LocalSandbox):
-        snapshot = True  # stands for E2B: only the flag is looked at
+        freeze = True  # stands for E2B: only the flag is looked at
 
     sandbox = Sleeping(root=str(tmp_path)).bind("user-1")
     await sandbox.prepare()
@@ -315,6 +315,22 @@ async def test_a_waited_command_is_not_one_of_the_sessions_tasks(tmp_path):
     assert folders(sandbox) == ["1", "2", "3"]
     await sandbox.stop_tasks()
     assert await sandbox.start_task("s1", "true", str(tmp_path)) == "4"
+
+
+async def test_dropping_a_command_waits_for_its_watcher_to_leave(tmp_path, monkeypatch):
+    sandbox = await box(tmp_path)
+    # A shorter limit for the tools does not cut the wait.
+    monkeypatch.setattr(setting, "tool_timeout_seconds", 0.2)
+    folder = Path(str(sandbox.layout.tasks)) / "s1" / "waited-tok1"
+    folder.mkdir(parents=True)
+    # A watcher that takes half a second to leave, of a command that already ended.
+    watcher = await asyncio.create_subprocess_exec("sleep", "0.5")
+    (folder / "watcher").write_text(str(watcher.pid))
+    (folder / "exit").write_text('{"reason": "done", "code": 0}')
+    await sandbox.drop_task("s1", "tok1")
+    with pytest.raises(ProcessLookupError):
+        os.kill(watcher.pid, 0)
+    assert folders(sandbox) == []
 
 
 async def test_a_command_nobody_waits_for_any_more_is_kept_or_dropped(tmp_path):
@@ -381,7 +397,7 @@ async def test_what_is_asked_for_after_a_waited_command_runs_also_when_it_is_sto
 
 async def test_where_a_pause_keeps_the_processes_a_task_has_no_cap_and_is_not_lost(tmp_path, monkeypatch):
     class Sleeping(LocalSandbox):
-        snapshot = True  # stands for E2B: only the flag is looked at
+        freeze = True  # stands for E2B: only the flag is looked at
 
     monkeypatch.setattr(setting, "harness_task_seconds", 0.4)
     sandbox = Sleeping(root=str(tmp_path)).bind("user-1")

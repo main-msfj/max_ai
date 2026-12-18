@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from pydantic import BaseModel
 
 from ....base.tools import CoreTool, CoreToolParameters, ToolContext
+from ....config import setting
 from ....core.ids import short_id
 from ....errors.sandbox import SandboxError
 from ....types.tool_call import ToolCallRecord, ToolResult
@@ -51,7 +52,6 @@ class BashTool(CoreTool):
     # what the harness shows, so the model reads one cut, the harness's.
     MAX_OUTPUT_BYTES: t.ClassVar[int] = 200_000
     DEFAULT_TIMEOUT: t.ClassVar[int] = 120  # seconds, when the model gives none
-    MAX_TIMEOUT: t.ClassVar[int] = 600  # seconds the model can ask for
     MAX_SEEN: t.ClassVar[int] = 200  # files checked after a command; the rest, when written
     MAX_NAMED: t.ClassVar[int] = 10  # files a note names; the rest are counted
     CHANGED: t.ClassVar[str] = (
@@ -61,10 +61,17 @@ class BashTool(CoreTool):
     DELETED: t.ClassVar[str] = "[this command deleted {count} file(s) you had read: {names}.]"
 
     sandbox = True  # commands never run on the host
-    timeout = MAX_TIMEOUT + 10  # the dispatcher waits a bit longer than the command
 
     def __init__(self) -> None:
         super().__init__(name=self.TOOL_NAME, description=self.DESCRIPTION)
+        # The dispatcher waits a bit longer than the longest command.
+        self.timeout = self.max_timeout() + 10
+
+    @staticmethod
+    def max_timeout() -> int:
+        """The longest a command may be waited for: what anything may run in the
+        sandbox, so no command outlives the time the sandbox stays on."""
+        return int(setting.harness_task_seconds)
 
     def _to_config(self) -> BashToolConfig:
         return BashToolConfig()
@@ -97,8 +104,12 @@ class BashTool(CoreTool):
                 "timeout": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": self.MAX_TIMEOUT,
-                    "description": f"Seconds to wait. Default {self.DEFAULT_TIMEOUT}.",
+                    "maximum": self.max_timeout(),
+                    "description": (
+                        f"Seconds to wait. Default {min(self.DEFAULT_TIMEOUT, self.max_timeout())}, "
+                        f"at most {self.max_timeout()}: no command may run longer. "
+                        "Tell the user when you think that time is not enough for the command."
+                    ),
                 },
                 "background": {
                     "type": "boolean",
@@ -115,7 +126,7 @@ class BashTool(CoreTool):
 
     async def execute(self, tool_request: ToolCallRecord, tool_ctx: ToolContext) -> ToolResult:
         command = tool_request.parameters["command"]
-        limit = min(tool_request.parameters.get("timeout", self.DEFAULT_TIMEOUT), self.MAX_TIMEOUT)
+        limit = min(tool_request.parameters.get("timeout", self.DEFAULT_TIMEOUT), self.max_timeout())
 
         # 1. The folders of this session, and where the last command ended.
         sandbox, ctx = tool_ctx.sandbox, tool_ctx.run_context

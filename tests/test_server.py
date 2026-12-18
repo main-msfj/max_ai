@@ -16,6 +16,8 @@ import uvicorn
 from sse_starlette.sse import AppStatus
 
 from max_ai.agents import Agent
+from max_ai.base.memory import Fact
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware import TracingMiddleware
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
@@ -194,6 +196,24 @@ def test_without_a_store_the_conversations_go_to_the_users_folder(tmp_path):
 def test_a_user_that_cannot_be_a_key_is_refused(tmp_path, user):
     with pytest.raises(ValueError, match="user_id"):
         AgentServer(Agent("a", "d", "i", FakeClient()), SQLiteSessionStore(tmp_path / "s.db"), user)
+
+
+async def test_the_users_memory_is_shown_without_the_model(tmp_path):
+    # The agent has no memory: the server reads the one it is given, of its own user.
+    memory = LocalMemory(tmp_path / "memory")
+    await memory.update("marvin", Fact(name="uses-uv", type="user", description="Uses uv", content="Never pip."))
+    await memory.update("sofia", Fact(name="other", type="user", description="Not his", content="x"))
+    served = AgentServer(Agent("a", "d", "i", FakeClient()), SQLiteSessionStore(tmp_path / "s.db"), "marvin", memory)
+    assert [fact.name for fact in await served.facts()] == ["uses-uv"]
+    fact = await served.fact("uses-uv")
+    assert fact is not None and fact.content == "Never pip."
+    assert await served.fact("missing") is None
+
+
+async def test_without_a_memory_the_server_says_so(tmp_path):
+    served = AgentServer(Agent("a", "d", "i", FakeClient()), SQLiteSessionStore(tmp_path / "s.db"))
+    with pytest.raises(ValueError, match="no memory"):
+        await served.facts()
 
 
 async def test_the_history_the_sessions_and_the_tasks_are_given(tmp_path, monkeypatch):

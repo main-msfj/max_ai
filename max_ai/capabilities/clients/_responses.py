@@ -10,9 +10,9 @@ import typing as t
 from pydantic import BaseModel
 
 from ...base.component import ConfigT
+from ...core.inputs.image import ImagePart
 from ...core.messages import (
     AssistantMessage,
-    ImagePart,
     Message,
     SystemMessage,
     TextPart,
@@ -53,11 +53,11 @@ class ResponsesClient(OpenAISDKClient[ConfigT]):
         if isinstance(message, SystemMessage):
             return [{"role": "system", "content": message.text()}]
         if isinstance(message, UserMessage):
-            return [{"role": "user", "content": self.user_content(message)}]
+            return [{"role": "user", "content": self.content(message)}]
         if isinstance(message, ToolMessage):
             return [{
                 "type": "function_call_output", "call_id": message.tool_call_id,
-                "output": message.text(),
+                "output": self.tool_content(message),
             }]
 
         # The assistant: its reasoning first, as it was given; then what it said and asked for.
@@ -71,7 +71,7 @@ class ResponsesClient(OpenAISDKClient[ConfigT]):
             })
         return said
 
-    def user_content(self, message: UserMessage) -> str | list[dict[str, t.Any]]:
+    def content(self, message: UserMessage | ToolMessage) -> str | list[dict[str, t.Any]]:
         """Plain text as it is; text and images as a list of parts."""
         if isinstance(message.content, str):
             return message.content
@@ -85,6 +85,11 @@ class ResponsesClient(OpenAISDKClient[ConfigT]):
                 kind = "vision" if isinstance(part, ImagePart) else type(part).__name__
                 raise ClientError.unsupported_feature(kind, self.model)
         return parts
+
+    def tool_content(self, message: ToolMessage) -> str | list[dict[str, t.Any]]:
+        """What a tool returned. A model that does not read images gets its
+        text, which says where each one was saved."""
+        return self.content(message) if self.config.supports_vision else message.text()
 
     # -------- TOOLS, USAGE -------------------------------------------------------------
     def build_tool_schema(self, tools: list[CoreToolDefinition]) -> list[dict[str, t.Any]]:
@@ -136,6 +141,8 @@ class ResponsesClient(OpenAISDKClient[ConfigT]):
                 yield LLMChunk(
                     content="", thinking=self.get(event, "delta") or "", is_complete=False
                 )
+            elif kind == "response.function_call_arguments.delta":
+                yield LLMChunk(content="", writing=self.get(event, "delta") or "", is_complete=False)
             # 2. The last event carries the whole answer: it is read as one not streamed.
             elif kind in ("response.completed", "response.incomplete", "response.failed"):
                 done = self.read(self.get(event, "response"), output_format, start)
@@ -261,7 +268,7 @@ class ResponsesClient(OpenAISDKClient[ConfigT]):
         try:
             parameters = json.loads(arguments) if arguments else {}
         except json.JSONDecodeError:
-            parameters = {"raw_error_content": arguments, "parsing_error": True}
+            parameters = ToolCall.unreadable(arguments)
         given: dict[str, str] = {"id": identifier} if (identifier := self.get(item, "call_id")) else {}
         return ToolCall(tool_name=self.get(item, "name"), parameters=parameters, **given)
 

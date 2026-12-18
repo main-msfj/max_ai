@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ...errors.a2a import A2AAgentError, A2AConfigError, A2AError
+from ...types.connection import ConnectionProblem
 from ...types.run_context import RunContext
 from ._model import A2AAgentConfig, A2AAnswer, A2AState, A2ATask
 from .tool import A2ATool
@@ -35,6 +36,7 @@ class Remote:
     http: httpx.AsyncClient | None = None  # ours: closed with the manager
     client: Client | None = None  # None: not reached yet
     card: AgentCard | None = None  # what the agent says it is
+    problem: ConnectionProblem | None = None  # why it could not be used the last time
     opening: asyncio.Lock = field(default_factory=asyncio.Lock)  # one connection, however many calls
 
 
@@ -47,6 +49,15 @@ class A2AClientManager:
 
     def __init__(self) -> None:
         self._remotes: dict[str, Remote] = {}
+        self._secrets: t.Mapping[str, str] = {}  # the keys of the run: only in memory, read at each call
+
+    def use_secrets(self, secrets: t.Mapping[str, str]) -> None:
+        """The keys to call with from now; what was told of one that changed is forgotten."""
+        before, self._secrets = self._secrets, secrets
+        for remote in self._remotes.values():
+            secret = remote.config.secret
+            if secret is not None and secret.found(before) != secret.found(secrets):
+                remote.problem = None
 
     def add_agent(self, config: A2AAgentConfig) -> None:
         if config.agent_id in self._remotes:
@@ -59,6 +70,12 @@ class A2AClientManager:
         remote = self._remotes.get(agent_id)
         if remote is None:
             raise A2AConfigError(f"Agent {agent_id!r} is not registered.")
+        # Anyone may read its card, so a key that is missing is said now and
+        # not at the first message.
+        try:
+            remote.config.headers(self._secrets)
+        except A2AConfigError as error:
+            raise self.failed(agent_id, error) from error
         async with remote.opening:
             if remote.client is None:
                 await self._open(remote)
@@ -99,7 +116,9 @@ class A2AClientManager:
             )).create(card)
         except (SDKError, httpx.HTTPError, ValueError) as error:
             await http.aclose()
-            raise self.failed(config.agent_id, error) from error
+            failed = self.failed(config.agent_id, error)
+            remote.problem = remote.problem or ConnectionProblem.NOT_REACHED
+            raise failed from error
         except BaseException:
             await http.aclose()
             raise
@@ -115,11 +134,20 @@ class A2AClientManager:
             if http is not None:
                 await http.aclose()
 
+    @property
+    def problems(self) -> dict[str, ConnectionProblem]:
+        """The agents that could not be used, each with why."""
+        return {key: remote.problem for key, remote in self._remotes.items() if remote.problem is not None}
+
     async def get_tools(self) -> list[A2ATool]:
         """One tool for each agent that can be reached now; the others are
         left out and tried again the next time."""
         # 1. Every agent is reached at once: one that is down does not hold the others.
         remotes = list(self._remotes.values())
+        for remote in remotes:
+            # A refused key stays told until a call works: reaching the agent does not try the key.
+            if remote.problem is not ConnectionProblem.KEY_REFUSED:
+                remote.problem = None
         reached = await asyncio.gather(
             *(self.connect(remote.config.agent_id) for remote in remotes), return_exceptions=True,
         )
@@ -151,6 +179,7 @@ class A2AClientManager:
         ))
         try:
             async for said in self._client(remote).send_message(request, context=self._context(remote)):
+                remote.problem = None
                 return self.answer(said)
         except (SDKError, httpx.HTTPError, ValueError) as error:
             raise self.failed(agent_id, error) from error
@@ -231,6 +260,7 @@ class A2AClientManager:
             pass
         except (SDKError, httpx.HTTPError, ValueError) as error:
             raise self.failed(task.agent_id, error) from error
+        remote.problem = None
         # 2. The agent heard it: it was the user who stopped it.
         kept["stopped"] = True
 
@@ -247,9 +277,11 @@ class A2AClientManager:
         try:
             found = await self._client(remote).get_task(GetTaskRequest(id=task_id), context=self._context(remote))
         except TaskNotFoundError:
+            remote.problem = None  # it answered: the key works
             return None
         except (SDKError, httpx.HTTPError, ValueError) as error:
             raise self.failed(agent_id, error) from error
+        remote.problem = None
         return self.task_answer(found)
 
     # -------- WHAT THE SDK GIVES, AS OURS ---------------------------------------------
@@ -273,15 +305,15 @@ class A2AClientManager:
     def _client(remote: Remote) -> Client:
         return t.cast("Client", remote.client)
 
-    @staticmethod
-    def _context(remote: Remote) -> ClientCallContext:
+    def _context(self, remote: Remote) -> ClientCallContext:
         """What goes with one call: the header with the secret, read now."""
         from a2a.client import ClientCallContext
 
-        return ClientCallContext(service_parameters=remote.config.headers or None)
+        return ClientCallContext(service_parameters=remote.config.headers(self._secrets) or None)
 
-    @staticmethod
-    def failed(agent_id: str, error: Exception) -> A2AAgentError:
+    def failed(self, agent_id: str, error: Exception) -> A2AAgentError:
+        """``error`` as ours; when it is about the connection, it is kept for who shows it."""
+        self._remotes[agent_id].problem = ConnectionProblem.of(error)
         return A2AAgentError(f"Agent {agent_id!r} could not be used: {error}")
 
     @classmethod

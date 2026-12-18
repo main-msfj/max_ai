@@ -9,7 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from max_ai.agents.agent import Agent
-from max_ai.base import Secret
+from max_ai.base import MCPSecret
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
 from max_ai.capabilities.mcp import HTTPServerConfig, StdioMCPServerConfig
 from max_ai.capabilities.sandbox.e2b import E2BSandbox
@@ -44,14 +44,11 @@ async def main() -> None:
         ),
         toolset=[BashTool()],  # with it come task_output and stop_task
         mcp=[
-            # Web search. The key stays in the environment: the config keeps only its name.
+            # Web search. The config keeps only the name of its key.
             HTTPServerConfig(
                 server_id="exa",
                 url="https://mcp.exa.ai/mcp",
-                secret=Secret(
-                    type="api_key", header="x-api-key",
-                    keys={"EXA_API_KEY": os.getenv("EXA_API_KEY")},
-                ),
+                secret=MCPSecret(type="api_key", header="x-api-key", keys=["EXA_API_KEY"]),
                 approval_mode=ToolApprovalMode.AUTO_APPROVED,
             ),
             # A toy server of this folder: its one tool runs as a task on the server.
@@ -71,7 +68,10 @@ async def main() -> None:
     try:
         # Every turn is saved in one database file; /resume continues one.
         store = SQLiteSessionStore(HERE / "sessions" / "sessions.db")
-        await run_cli(agent, user_id="demo", store=store)
+        await run_cli(
+            agent, user_id="demo", store=store,
+            secrets={"EXA_API_KEY": os.getenv("EXA_API_KEY")},  # this program gives the keys
+        )
     finally:
         await agent.close()  # stops the tasks still running
 

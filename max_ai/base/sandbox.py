@@ -6,6 +6,7 @@ in, and commands run there.
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import json
@@ -88,7 +89,9 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
     })
     isolated: t.ClassVar[bool] = False  # True when a command cannot reach the host's own files
     TASK_LIST_SECONDS: t.ClassVar[float] = 20  # a look is short: it must not keep a sandbox on
-    snapshot: t.ClassVar[bool] = False  # True when a pause keeps the processes: a task sleeps and goes on
+    WORKSPACE_FILES_MAX: t.ClassVar[int] = 500  # paths kept of a session's files; the rest are left out
+    freeze: bool = False  # True: a task past its time sleeps with the sandbox and goes on when it wakes
+    DOWNLOAD_BYTES: t.ClassVar[int] = 20 * 1024 * 1024  # largest file download_file brings
     WAIT_MARGIN: t.ClassVar[float] = 15  # seconds a waited command's call outlives its wait
     WAITED_OUTPUT_CHARS: t.ClassVar[int] = 10_000_000  # output kept of a waited command
 
@@ -153,6 +156,15 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
             "tmp": str(self.layout.tmp / session_id),
         }
 
+    async def workspace_files(self, session_id: str) -> list[str]:
+        """The files of the session's folder, as paths inside it, sorted and
+        at most ``WORKSPACE_FILES_MAX``. Listed as the user, like any command."""
+        answer = await self._run(
+            "files", timeout=self.TASK_LIST_SECONDS,
+            folder=self.session_paths(session_id)["workspace"], max=self.WORKSPACE_FILES_MAX,
+        )
+        return answer["files"]
+
     async def upload_file(
         self, session_id: str, path: str, content: bytes, *, temporary: bool = False
     ) -> str:
@@ -168,6 +180,18 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         )
         return answer["path"]
 
+    async def download_file(self, session_id: str, path: str) -> bytes:
+        """The content of a file of the session: ``path`` is inside its
+        workspace, or the whole path of one in its workspace or its tmp."""
+        paths = self.session_paths(session_id)
+        # What a tool returned is in tmp; anything else must be in the workspace.
+        temporary = path.startswith(paths["tmp"] + "/")
+        answer = await self._run(
+            "download", folder=paths["tmp" if temporary else "workspace"],
+            path=path, max=self.DOWNLOAD_BYTES,
+        )
+        return base64.b64decode(answer["data"])
+
     async def start_task(self, session_id: str, command: str, cwd: str) -> str:
         """Start ``command`` as a background task of the session and return
         its id. It runs inside the sandbox for at most ``harness_task_seconds``,
@@ -177,7 +201,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         answer = await self._run(
             "task_start", folder=str(self.layout.tasks / session_id),
             command=command, cwd=cwd, home=self.session_paths(session_id)["workspace"],
-            seconds=0 if self.snapshot else setting.harness_task_seconds,
+            seconds=0 if self.freeze else setting.harness_task_seconds,
             max=setting.harness_task_max, limit=setting.harness_task_output_chars,
         )
         self._started_tasks = True
@@ -222,7 +246,7 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
                 folder=str(self.layout.tasks / session_id), command=command, cwd=cwd,
                 home=self.session_paths(session_id)["workspace"],
                 # The cap of a task never comes before the wait is over.
-                seconds=0 if self.snapshot else max(setting.harness_task_seconds, wait + self.WAIT_MARGIN),
+                seconds=0 if self.freeze else max(setting.harness_task_seconds, wait + self.WAIT_MARGIN),
                 max=setting.harness_task_max, limit=self.WAITED_OUTPUT_CHARS,
                 wait=wait, token=token, chars=chars, log=log, after=after,
             )
@@ -247,7 +271,11 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         remove what it left."""
         validate_id("session_id", session_id)
         validate_id("token", token)
-        await self._run("task_drop", folder=str(self.layout.tasks / session_id), token=token)
+        # It waits for the watcher to leave: a short limit for the tools must not cut it.
+        await self._run(
+            "task_drop", timeout=max(setting.tool_timeout_seconds, self.WAIT_MARGIN),
+            folder=str(self.layout.tasks / session_id), token=token,
+        )
 
     async def stop_tasks(self) -> None:
         """Stop every background task this sandbox started and that still

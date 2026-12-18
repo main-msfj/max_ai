@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, JsonValue
 from ..capabilities.tools.plan import AgentPlan
 from ..core.compaction import CompactionState
 from ..core.ids import short_id
-from ..core.messages import Message
+from ..core.messages import Message, MessageContent
 from ..core.tool.state import ToolState
 from .context import Context
 from .summary import Summary
@@ -49,11 +49,14 @@ class RunContext(BaseModel):
     summary: Summary | None = None  # what is kept of the messages compaction removed
     position: str | None = None  # folder and todos as they were when messages last left
     memory_index: str | None = None  # the memory index the model saw; renewed after compaction
-    inbox: list[str] = Field(
-        default_factory=list,
+    skills: dict[str, dict[str, str]] | None = None  # installed skills: name -> key, description; None: not looked at
+    workspace_files: list[str] | None = None  # the session's files as last seen, for the host; None: not looked at
+    inbox: list[MessageContent] = Field(
+        default_factory=list[MessageContent],
         description=(
             "Messages the user sent while a turn runs. The loop adds them to "
             "the conversation before its next model call; any left when the "
-            "turn ends are the caller's to send as the next task."
+            "turn ends are the caller's to send as the next task. Text may be "
+            "appended as it is; an image goes in with ``agent.say``."
         ),
     )

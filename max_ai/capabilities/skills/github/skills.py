@@ -8,8 +8,9 @@ import tarfile
 import typing as t
 
 import httpx
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, SecretStr
 
+from ....base.secret import SkillSecret
 from ....base.session_store import validate_id
 from ....base.skills import SkillsCore
 from ....errors.skills import SkillError
@@ -23,7 +24,7 @@ class GitHubSkillsConfig(BaseModel):
     url: str
     skills: list[str]
     token_env: str = TOKEN_ENV
-    skill_env: dict[str, str] = Field(default_factory=dict)
+    secret: SkillSecret | None = None
 
 
 class GitHubSkills(SkillsCore):
@@ -48,9 +49,9 @@ class GitHubSkills(SkillsCore):
         url: str,
         skills: list[str],
         token: str | SecretStr | None = None,
-        skill_env: dict[str, str] | None = None,
+        secret: SkillSecret | None = None,
     ) -> None:
-        super().__init__(skills, skill_env)
+        super().__init__(skills, secret)
         self.url = url
         token = token or os.getenv(TOKEN_ENV)
         self.token = SecretStr(token) if isinstance(token, str) else token
@@ -59,7 +60,7 @@ class GitHubSkills(SkillsCore):
 
     def _to_config(self) -> GitHubSkillsConfig:
         return GitHubSkillsConfig(
-            url=self.url, skills=self.skills, token_env=TOKEN_ENV, skill_env=self.skill_env
+            url=self.url, skills=self.skills, token_env=TOKEN_ENV, secret=self.secret
         )
 
     @classmethod
@@ -68,7 +69,7 @@ class GitHubSkills(SkillsCore):
             url=config.url,
             skills=config.skills,
             token=os.getenv(config.token_env),
-            skill_env=config.skill_env,
+            secret=config.secret,
         )
 
     async def keys(self) -> dict[str, str]:

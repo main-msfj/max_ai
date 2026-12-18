@@ -5,6 +5,7 @@ import os
 
 import pytest
 
+from max_ai.base.layout import script
 from max_ai.base.sandbox import SandboxCore
 from max_ai.capabilities.sandbox.local import LocalSandbox
 
@@ -107,3 +108,59 @@ async def test_a_cancel_that_finds_the_command_already_ended_stays_a_cancel(tmp_
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
+
+
+async def test_the_session_s_files_are_listed_sorted_cut_and_without_git(tmp_path, monkeypatch):
+    sandbox = LocalSandbox(root=str(tmp_path)).bind("user-1")
+    await sandbox.prepare()
+    # 1. A session that wrote nothing yet has no files.
+    assert await sandbox.workspace_files("s1") == []
+    # 2. Only its own files, as paths inside it; git, node_modules and other sessions are left out.
+    for session, path in (
+        ("s1", "b.txt"), ("s1", "d/a.txt"), ("s1", ".git/HEAD"), ("s1", "web/node_modules/x/i.js"),
+        ("s2", "c.txt"),
+    ):
+        file = tmp_path / ".agent" / "workspace" / session / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("x")
+    assert await sandbox.workspace_files("s1") == ["b.txt", "d/a.txt"]
+    # 3. Cut at the limit, with no notice.
+    monkeypatch.setattr(SandboxCore, "WORKSPACE_FILES_MAX", 1)
+    assert await sandbox.workspace_files("s1") == ["b.txt"]
+
+
+async def test_a_session_folder_that_is_a_link_is_not_listed(tmp_path):
+    sandbox = LocalSandbox(root=str(tmp_path)).bind("user-1")
+    await sandbox.prepare()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("x")
+    workspace = tmp_path / ".agent" / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "s1").symlink_to(outside)
+    with pytest.raises(Exception, match="is a link"):
+        await sandbox.workspace_files("s1")
+
+
+def test_a_session_folder_that_cannot_be_looked_at_fails_the_listing(tmp_path, monkeypatch):
+    def denied(path: str):
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(os, "lstat", denied)
+    with pytest.raises(PermissionError):
+        script.files({"folder": str(tmp_path / "s1"), "max": 10})
+
+
+def test_a_folder_that_cannot_be_read_fails_the_listing(tmp_path, monkeypatch):
+    (tmp_path / "inner").mkdir()
+    (tmp_path / "a.txt").write_text("x")
+    scan = os.scandir
+
+    def denied(path: str):
+        if str(path).endswith("inner"):
+            raise PermissionError(13, "Permission denied", path)
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", denied)
+    with pytest.raises(PermissionError):
+        script.files({"folder": str(tmp_path), "max": 10})

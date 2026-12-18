@@ -47,6 +47,7 @@ from .theme import (
     WARNING,
     blend,
     gradient,
+    shimmer,
 )
 
 # Neutral text and surfaces; PRIMARY only for accents (glyphs, spinner,
@@ -398,10 +399,18 @@ class CompactionBlock(FoldBlock):
     """
 
     def __init__(self, strategy: str) -> None:
-        super().__init__()
+        super().__init__(classes="-collapsed")  # one line while it runs: it has no body yet
         self.strategy = strategy
         self.done = False
         self.event: t.Any = None
+        self._frame = 0
+        self._started = time.monotonic()
+
+    def tick(self) -> None:
+        """One step of the animation, while the compaction runs."""
+        if not self.done:
+            self._frame += 1
+            self.refresh_block()
 
     @property
     def foldable(self) -> bool:  # type: ignore[override]
@@ -412,10 +421,12 @@ class CompactionBlock(FoldBlock):
         self.collapse()
 
     def _header(self) -> Text:
-        header = Text("○ ", style=f"bold {PRIMARY}")
         if not self.done:
-            header.append("Compacting context…", style=f"italic {MUTED}")
+            header = Text(SPINNER[self._frame % len(SPINNER)] + " ", style=f"bold {PRIMARY}")
+            header.append_text(shimmer("Compacting context…", self._frame))
+            header.append(f" {time.monotonic() - self._started:.0f}s", style=MUTED)
             return header
+        header = Text("○ ", style=f"bold {PRIMARY}")
         event = self.event
         kept = _plural(event.kept_message_count, "message")
         if event.summary:

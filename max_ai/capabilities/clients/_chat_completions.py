@@ -12,9 +12,10 @@ from pydantic import BaseModel
 
 from ...base.component import ConfigT
 from ...core.ids import short_id
+from ...core.inputs.image import ImagePart
 from ...core.messages import (
+    HARNESS_TAG,
     AssistantMessage,
-    ImagePart,
     Message,
     SystemMessage,
     TextPart,
@@ -35,18 +36,41 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
     format. A subclass is one service: its address, its key, its config and
     what it does differently (``body``, ``thinking``, ``check``)."""
 
+    TOOL_IMAGE: t.ClassVar[str] = HARNESS_TAG + " Image returned by the tool {tool}:"
     JOINED: t.ClassVar[frozenset[str]] = frozenset({"text", "summary"})  # fields that arrive in parts
 
     # -------- MESSAGES ---------------------------------------------------------------
     def build_api_messages(self, messages: list[Message]) -> list[dict[str, t.Any]]:
-        return [self.message(message) for message in messages]
+        """The conversation in OpenAI's format, where a tool answers only with
+        text: the images of a round of tools go after it, in a user message."""
+        built: list[dict[str, t.Any]] = []
+        images: list[dict[str, t.Any]] = []
+        for message in messages:
+            # 1. The round ended: the model sees its images.
+            if images and not isinstance(message, ToolMessage):
+                built.append({"role": "user", "content": images})
+                images = []
+            built.append(self.message(message))
+            # 2. A tool's images wait until every call of the round has its answer.
+            if isinstance(message, ToolMessage) and self.config.supports_vision:
+                images += self.tool_images(message)
+        return [*built, {"role": "user", "content": images}] if images else built
+
+    def tool_images(self, message: ToolMessage) -> list[dict[str, t.Any]]:
+        """Each image a tool returned, after a line that says whose it is."""
+        said = {"type": "text", "text": self.TOOL_IMAGE.format(tool=message.tool_name)}
+        images = [self.image(part) for part in message.parts() if isinstance(part, ImagePart)]
+        return [part for image in images for part in (said, image)]
+
+    def image(self, part: ImagePart) -> dict[str, t.Any]:
+        return {"type": "image_url", "image_url": {"url": self.image_url(part)}}
 
     def message(self, message: Message) -> dict[str, t.Any]:
         """One message in OpenAI's format."""
         if isinstance(message, SystemMessage):
             return {"role": "system", "content": message.text()}
         if isinstance(message, UserMessage):
-            return {"role": "user", "content": self.user_content(message)}
+            return {"role": "user", "content": self.content(message)}
         if isinstance(message, ToolMessage):
             return {"role": "tool", "tool_call_id": message.tool_call_id, "content": message.text()}
         if isinstance(message, AssistantMessage):
@@ -64,7 +88,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             return said
         raise ClientError.unsupported_feature(f"message type {type(message).__name__}", self.model)
 
-    def user_content(self, message: UserMessage) -> str | list[dict[str, t.Any]]:
+    def content(self, message: UserMessage) -> str | list[dict[str, t.Any]]:
         """Plain text as it is; text and images as a list of parts."""
         if isinstance(message.content, str):
             return message.content
@@ -73,7 +97,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             if isinstance(part, TextPart):
                 parts.append({"type": "text", "text": part.text})
             elif isinstance(part, ImagePart) and self.config.supports_vision:
-                parts.append({"type": "image_url", "image_url": {"url": self.image_url(part)}})
+                parts.append(self.image(part))
             else:
                 kind = "vision" if isinstance(part, ImagePart) else type(part).__name__
                 raise ClientError.unsupported_feature(kind, self.model)
@@ -174,7 +198,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
                 text.append(piece)
                 yield LLMChunk(content=piece, is_complete=False)
 
-            # 3. Tool calls are put together until the end.
+            # 3. Tool calls are put together until the end; each piece is told as it is written.
             raw_calls: list[t.Any] = self.get(delta, "tool_calls") or []
             for raw in raw_calls:
                 index = int(self.get(raw, "index") or 0)
@@ -182,7 +206,9 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
                 call["id"] = self.get(raw, "id") or call["id"]
                 function = self.get(raw, "function")
                 call["name"] = self.get(function, "name") or call["name"]
-                call["arguments"] += self.get(function, "arguments") or ""
+                if written := self.get(function, "arguments"):
+                    call["arguments"] += written
+                    yield LLMChunk(content="", writing=written, is_complete=False)
 
         # 4. Each whole tool call, then the closing piece with the usage.
         whole: list[dict[str, t.Any]] = [
@@ -289,7 +315,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             try:
                 parameters = json.loads(arguments) if arguments else {}
             except json.JSONDecodeError:
-                parameters = {"raw_error_content": arguments, "parsing_error": True}
+                parameters = ToolCall.unreadable(arguments)
             given: dict[str, str] = {"id": identifier} if (identifier := self.get(raw, "id")) else {}
             calls.append(ToolCall(tool_name=name, parameters=parameters, **given))
         return calls

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from max_ai.config import Settings
 
 
@@ -35,9 +38,16 @@ def test_compaction_settings_can_be_overridden_from_env(monkeypatch):
     assert settings.compaction_min_output_tokens == 1200
 
 
+def test_a_task_runs_at_least_one_second(monkeypatch):
+    monkeypatch.setenv("HARNESS_TASK_SECONDS", "0.5")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
 def test_background_task_settings(monkeypatch):
     settings = Settings(_env_file=None)
-    assert (settings.harness_task_max, settings.harness_task_seconds) == (3, 600)
+    assert (settings.harness_task_max, settings.harness_task_seconds) == (3, 240)
+    assert settings.harness_task_watch_max_seconds == 30
     assert settings.harness_task_output_chars == 100_000
 
     monkeypatch.setenv("HARNESS_TASK_MAX", "5")

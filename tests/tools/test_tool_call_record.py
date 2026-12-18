@@ -123,10 +123,10 @@ def test_auto_approve_only_from_pending():
 
 
 # -------- reject() -----------------------------------------------------------
-def test_reject_default_reason():
+def test_reject_without_a_reason_keeps_none():
     r = make_record().reject()
     assert r.status == ToolCallStatus.REJECTED
-    assert r.approval_reason == "Rejected from UI."
+    assert r.approval_reason is None
 
 
 def test_reject_custom_reason():

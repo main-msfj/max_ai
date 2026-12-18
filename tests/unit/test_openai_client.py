@@ -100,6 +100,9 @@ async def test_the_answer_is_read_with_its_tool_calls_and_usage():
     first, second = result.message.tool_calls
     assert (first.id, first.tool_name, first.parameters) == ("c1", "weather", {"city": "Lima"})
     assert second.parameters == {"raw_error_content": "{not json", "parsing_error": True}
+    # Arguments cut at the model's limit are long: only how they began is kept.
+    long = ToolCall.unreadable('{"content": "' + "x" * 50_000)
+    assert long["parsing_error"] is True and len(long["raw_error_content"]) == 300
     assert (result.usage.tokens_input, result.usage.tokens_output, result.usage.tokens_cached) == (100, 20, 80)
     assert result.usage.llm_calls == 1 and result.usage.tool_calls == 2 and result.model == "gpt-real"
 
@@ -122,7 +125,7 @@ async def test_an_image_needs_a_model_that_sees():
     assert parts[0] == {"type": "text", "text": "what is it?"}
     assert parts[1]["image_url"]["url"] == "data:image/png;base64,cG5n"
     with pytest.raises(ClientError):
-        await client(answer()).run(picture)
+        await client(answer(), config=ModelConfig(supports_vision=False)).run(picture)
 
 
 async def test_a_stream_gives_the_text_then_whole_tool_calls_then_the_usage():
@@ -136,7 +139,9 @@ async def test_a_stream_gives_the_text_then_whole_tool_calls_then_the_usage():
     made = client(pieces)
     chunks = [chunk async for chunk in made.stream(HOLA, tools=[WEATHER])]
     assert [c.content for c in chunks[:2]] == ["Let ", "me check."]
-    assert chunks[2].tool_call_chunk == {"id": "c1", "function": {"name": "weather", "arguments": '{"city": "Lima"}'}}
+    # What the model writes in a tool call is told piece by piece, then the whole call.
+    assert [c.writing for c in chunks[2:4]] == ['{"ci', 'ty": "Lima"}']
+    assert chunks[4].tool_call_chunk == {"id": "c1", "function": {"name": "weather", "arguments": '{"city": "Lima"}'}}
     last = chunks[-1]
     assert last.is_complete and last.finish_reason == "tool_calls"
     assert (last.usage.tokens_input, last.usage.tokens_output, last.usage.tool_calls) == (9, 4, 1)

@@ -1,5 +1,10 @@
 """Layout only knows the shape of ``.agent/``; it never touches the disk."""
 
+import shutil
+import time
+
+import pytest
+
 from max_ai.base.layout import SCRIPT, Layout
 
 
@@ -31,6 +36,28 @@ def test_the_script_uses_only_the_standard_library():
     compile(SCRIPT, "script.py", "exec")
     imports = {line.split()[1] for line in SCRIPT.splitlines() if line.startswith("import ")}
     assert imports <= {
-        "__future__", "contextlib", "fcntl", "hashlib", "json", "os", "select", "shutil", "signal",
+        "__future__", "base64", "contextlib", "fcntl", "hashlib", "json", "os", "select", "shutil", "signal",
         "subprocess", "sys", "tarfile", "tempfile", "time", "typing",
     }
+
+
+def test_a_command_whose_folder_is_gone_before_its_pid_is_written_is_killed(tmp_path, monkeypatch):
+    from max_ai.base.layout import script
+
+    folder, marker = tmp_path / "task", tmp_path / "late"
+    folder.mkdir()
+    put = script.put
+
+    def late(where, name, value, once=False):
+        if name == "pid":
+            shutil.rmtree(folder)  # dropped while the watcher was slow
+        put(where, name, value, once)
+
+    monkeypatch.setattr(script, "put", late)
+    monkeypatch.chdir(tmp_path)
+    start = time.monotonic()
+    with pytest.raises(FileNotFoundError):  # how it ended has nowhere to go either
+        script.watch(str(folder), f"sleep 1; touch {marker}", str(tmp_path), 30, 1000)
+    assert time.monotonic() - start < 0.9
+    time.sleep(1.2)
+    assert not marker.exists()
