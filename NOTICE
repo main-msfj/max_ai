@@ -2,3 +2,9 @@ Max AI
 Copyright 2026 Marvin Garcia
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The web interface in max_ai/interface/webui is adapted from Freehand
+(https://github.com/microsoft/FreeHand), Copyright (c) Microsoft Corporation,
+under the MIT License (see max_ai/interface/webui/LICENSE-freehand). The
+Freehand name and logos are not included. Its third-party parts keep their
+own licenses (see max_ai/interface/webui/THIRD_PARTY_NOTICES.md).

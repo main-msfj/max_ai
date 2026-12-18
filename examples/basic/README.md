@@ -16,6 +16,7 @@
 | `12_skills.py` | a skill installed from GitHub | `GITHUB_TOKEN` if GitHub answers 403 |
 | `13_mcp_tools.py` | tools from an MCP server, with its secret | `EXA_API_KEY` |
 | `14_full_agent.py` | most pieces together | |
+| `15_web_ui.py` | the agent in the browser: approvals, questions, plans, files | `OPENROUTER_API_KEY` instead |
 
 Each one was run against a real model (DeepSeek through OpenRouter), except
 `12_skills.py`: GitHub's rate limit stops it without a token.
