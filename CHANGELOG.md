@@ -22,6 +22,9 @@ describes the code as it is now.
   keys (`MCPSecret`, `A2ASecret`, `SkillSecret`) and the values come with the
   run; `deps` are the developer's own objects, handed to the tools. Neither is
   ever stored. A missing key turns off only its part.
+- `run(..., cancellation=CancellationToken())`: `cancel()`, from any thread,
+  stops the turn: the model, a compaction and every tool. It ends without an
+  error (`finish_reason == "cancelled"`) and the text already shown stays.
 - Text and images in a message, and images returned by tools.
 - Harness (`max_ai/core/harness`): token limits on description, instructions,
   tools, prompt layers and the system prompt; the tools it adds (`ask_user`,
