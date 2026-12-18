@@ -55,6 +55,8 @@ describes the code as it is now.
   `DockerSandbox` (one container per user, uid 1000, all capabilities dropped,
   read-only root, network only to an allowlist through a proxy) and
   `E2BSandbox` (`maxai[e2b]`).
+- Sandbox in Azure Container Apps: `AcaSandbox` (`maxai[azure]`), one sandbox
+  per user that is thrown away; its workspace is the user's own Blob container.
 - Background tasks: `bash(background=true)`, `task_output` and `stop_task`; a
   running command can be sent to the background, and the model is told when a
   task ends.

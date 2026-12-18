@@ -24,6 +24,7 @@ pip install "maxai[cli,embeddings,tracing,mongodb,e2b,azure]"
 | `tracing` | OpenTelemetry SDK + OTLP exporter | sending traces to Langfuse or any OTLP backend |
 | `mongodb` | pymongo | `MongoDBSessionStore` and the MongoDB quota store |
 | `e2b` | e2b | `E2BSandbox` |
+| `azure` | azure-storage-blob, azure-identity, azure-containerapps-sandbox (beta) | `AzureBlobMemory` and `AcaSandbox` |
 | `a2a` | a2a-sdk | calling other agents (`A2AAgentConfig`) and being called (`A2AServer`) |
 
 For development: `uv sync --group dev`.
@@ -238,7 +239,7 @@ Agent(
 | `client` | `CoreLLMClient` | `OpenAIChatCompletionClient`, `OpenAIResponsesClient`, `OpenRouterChatCompletionClient` or `AnthropicClient` |
 | `toolset` | list of `CoreTool` | your tools, `FunctionAsTool` / `@tool`, `BashTool()` |
 | `mcp` | `StdioMCPServerConfig` / `HTTPServerConfig` | tools from MCP servers |
-| `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox` |
+| `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox`, `AcaSandbox` |
 | `skills` | `SkillsCore` | `LocalSkills`, `GitHubSkills`; needs a sandbox and `BashTool()` |
 | `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; `AzureBlobMemory(account, container)`: blobs in Azure. Neither needs a sandbox |
 | `middlewares` | list of `CoreMiddleware` | `LoggingMiddleware`, `BudgetMiddleware`, `TracingMiddleware` |
@@ -588,6 +589,32 @@ Security:
   was running. A background task is stopped at `HARNESS_TASK_SECONDS` as in
   any sandbox; with `E2BSandbox(freeze=True)` it has no limit of its own: it
   sleeps with the machine and goes on when the user comes back.
+- **`AcaSandbox`** runs a sandbox of an Azure Container Apps sandbox group per
+  user (`pip install 'maxai[azure]'`; its SDK is a beta):
+
+  ```python
+  from max_ai.capabilities.sandbox.aca import AcaSandbox
+
+  AcaSandbox(subscription_id, resource_group, sandbox_group, region,
+             storage_account, networks=["pypi.org"], delete_seconds=300)
+  ```
+
+  - It enters with the Azure identity (`DefaultAzureCredential`), which needs
+    the role "Container Apps SandboxGroup Data Owner" on the group. No key.
+  - The sandbox is thrown away: it sleeps after `HARNESS_SANDBOX_IDLE_SECONDS`
+    (keeping its files and what was running), Azure deletes it about
+    `delete_seconds` later, and the next command creates another in ~2 s.
+  - What outlives it is `.agent/workspace`: the user's own Blob container,
+    named as the user id, in `storage_account`. The container must exist and
+    the group's managed identity must be able to write it; in the storage
+    nothing is created. In the group, a volume is registered that names it.
+  - A mounted Blob keeps no owners or permissions and is slow with many small
+    files (200 files: 30 s). So `setting.json`, the skills, tmp and the tasks
+    stay on the sandbox's own disk: skills are installed again in a new
+    sandbox, and what `pip` installed is gone with the old one.
+  - Commands of the model run as user 1000 with no capability (Azure's own
+    `exec` is root). `networks` are the hosts it may reach, subdomains
+    included; empty means none. `disk`, `cpu` and `memory` choose the machine.
 - Only variables named in `extra_env` (and the keys of the skills' `SkillSecret`) reach the
   commands.
 
@@ -617,7 +644,7 @@ depends on the agent's process staying alive. Its record is the folder
   watcher; the turn that finds its tasks ended puts it back to
   `HARNESS_SANDBOX_IDLE_SECONDS`, unless another conversation of the user
   still has one. A conversation that never had a task tells it nothing
-  (`sandbox.keep(seconds)`; today only `E2BSandbox` follows it).
+  (`sandbox.keep(seconds)`; today `E2BSandbox` and `AcaSandbox` follow it).
 - **A task past its time:** it is stopped (`cap`) and its report stays. A
   sandbox with `freeze = True` (`E2BSandbox(freeze=True)`) gives it no limit:
   when the time passes the machine sleeps, the task with it, and it goes on

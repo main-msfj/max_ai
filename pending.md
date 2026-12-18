@@ -15,9 +15,15 @@ Last updated: 2026-12-18.
     taken out with the old design; it comes back on the new parent.
   - [ ] A rare code the embedding model does not understand is no longer
     saved by its word alone. Not seen in the measure; watch for it.
-- [ ] **Sandbox in Azure Container Apps (ACA)**, next to Docker and E2B.
-  Measure before building on a guess: on E2B a command never shortens the
-  machine's clock, only `keep` does, and a pause keeps files and processes.
+- [>] **Sandbox in Azure Container Apps (ACA)**: `AcaSandbox` is built and
+  seen live (2026-12-18). Left:
+  - [ ] Its SDK is a beta (`azure-containerapps-sandbox` 0.1.0b4): pin and
+    read its changes at each update.
+  - [ ] Azure's own delete time is not exact: 120 s asked gave ~300 s.
+  - [ ] Two programs that create a user's sandbox at once keep one and delete
+    the other; in the instant between, a command may run in the one deleted.
+  - [ ] The dev container gets the Azure variables from a file
+    (`--env-file`) and its network (`--network=llm-vnet`), not from `.env`.
 - [ ] **Agent spawn and multi-agent.** An agent starts other agents and
   gathers their work, on the stateless `Agent`. Decided (2026-12-06): a
   sub-agent is a task on the host while the program is open, never a process

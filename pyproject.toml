@@ -101,10 +101,12 @@ mongodb = [
 e2b = [
     "e2b>=2.64.0",
 ]
-# Azure: the memory in Blob Storage (max_ai.capabilities.memory.AzureBlobMemory).
+# Azure: the memory in Blob Storage (max_ai.capabilities.memory.AzureBlobMemory) and the
+# sandbox in Container Apps (max_ai.capabilities.sandbox.aca.AcaSandbox).
 azure = [
     "azure-storage-blob[aio]>=12.20",
     "azure-identity>=1.17",
+    "azure-containerapps-sandbox>=0.1.0b4",
 ]
 # A2A: calling remote agents (max_ai.capabilities.a2a) and being called (max_ai.interface.a2a).
 a2a = [
