@@ -35,7 +35,7 @@ class CoreKnowledge(CoreAgentCapabilities[BaseModel], ABC):
     # What the model reads at the end of a block that was cut.
     CUT: t.ClassVar[str] = (
         "[This text was cut because it is too long: only its start is shown. "
-        "Search again with a more specific query to find the rest.]"
+        "The rest cannot be read here: say so when the answer may be in it.]"
     )
     BM25_WARNING: t.ClassVar[str] = (
         'search_type="bm25" compares whole words: it finds little in a language written '

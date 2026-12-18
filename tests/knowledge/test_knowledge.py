@@ -94,6 +94,14 @@ async def test_the_same_text_twice_is_one_block_and_a_block_can_be_taken_out(tmp
         await kb.add("   ")
 
 
+async def test_a_closed_source_opens_again_at_the_next_call(tmp_path):
+    kb = knowledge(tmp_path)
+    await kb.add("The vacation is asked in the portal.", {"file": "vacation.md"})
+    await kb.disconnect()
+    assert [block.metadata["file"] for block in await kb.search("vacation")] == ["vacation.md"]
+    await kb.disconnect()
+
+
 async def test_two_sources_in_one_file_do_not_mix(tmp_path):
     hr, it = knowledge(tmp_path), knowledge(tmp_path, name="it")
     await hr.add("Vacation is asked in the portal.")

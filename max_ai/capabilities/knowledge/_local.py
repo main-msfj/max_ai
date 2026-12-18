@@ -75,6 +75,7 @@ class LocalKnowledge(CoreKnowledge):
 
     async def disconnect(self) -> None:
         db, self._db = self._db, None
+        self._connected = False  # the next call opens the file again
         if db is not None:
             await asyncio.to_thread(db.close)
 
