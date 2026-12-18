@@ -736,11 +736,15 @@ text.
 | `search_type` | `"hybrid"` | `"hybrid"`: words and meaning together. `"bm25"`: words only, with no embedding; it finds little in Chinese and never across languages |
 | `top_k` | 5 | blocks one search gives |
 | `max_tokens` | 2000 | the most one block gives; a longer one is cut and says so, and stays whole in the store |
-| `min_score` | 0.35 | for `"hybrid"`: a block is given only when its meaning is this close to the question; a shared word alone is not enough. Each embedding model has its own scale |
+| `min_score` | 0.35 | for `"hybrid"`: a block is given only when its meaning is this close to the question; a shared word alone is not enough. 0.35 was measured to fit the local model and OpenAI's `text-embedding-3-small` and `-large`; measure it for another model |
 | `embedding` | the local model | needs `pip install 'maxai[embeddings]'`, or pass `OpenAIEmbedding(...)` |
 
-- `await kb.add(text, metadata=None, id=None)` does not split a long text.
+- `await kb.add(text, metadata=None, id=None)` saves the text as one block.
   Without `id` the same text added twice stays one block.
+- **Splitting is yours.** The harness does not cut a document into chunks:
+  add one rule or one section per `add`, each shorter than `max_tokens`, with
+  the metadata that says where it comes from. Of a longer block the model
+  sees only the start, and it cannot read the rest.
 - `await kb.delete(id)` takes one block out.
 - Each vector is stored with the model that made it. A search with another
   model fails and names both; `await kb.reembed()` embeds them again, on
