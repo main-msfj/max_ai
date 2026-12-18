@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from ..background.task import BackgroundTask, BackgroundType
 from ..base.clients import CoreLLMClient
 from ..base.component import ComponentBase
-from ..base.knowledge import CoreKnowledgeRegistry
+from ..base.knowledge import CoreKnowledge
 from ..base.layer import CoreLayer
 from ..base.loop import LoopState, Stop
 from ..base.memory import CoreMemory
@@ -98,7 +98,7 @@ class Agent(ComponentBase[AgentSpec]):
         ("toolset", CoreTool),
         ("mcp", MCPServerConfig),
         ("a2a", A2AAgentConfig),
-        ("knowledge", CoreKnowledgeRegistry),
+        ("knowledge", CoreKnowledge),
         ("prompt_layers", CoreLayer),
         ("middlewares", CoreMiddleware),
     )
@@ -114,7 +114,7 @@ class Agent(ComponentBase[AgentSpec]):
         mcp: Sequence[ServerConfig] | None = None,
         a2a: Sequence[A2AAgentConfig] | None = None,
         memory: CoreMemory | None = None,
-        knowledge: Sequence[CoreKnowledgeRegistry] | None = None,
+        knowledge: Sequence[CoreKnowledge] | None = None,
         skills: SkillsCore | None = None,
         middlewares: Sequence[CoreMiddleware] | None = None,
         output_format: type[BaseModel] | None = None,
@@ -200,7 +200,7 @@ class Agent(ComponentBase[AgentSpec]):
         self.middlewares = Harness.middleware_rules(self.middlewares, self.name)
         self._chain = MiddlewareChain(self.middlewares)
         self.tools = Harness.tool_combination(
-            self.toolset, self.sandbox, self.skills, self.memory
+            self.toolset, self.sandbox, self.skills, self.memory, self.knowledge
         )
 
         # 2. The MCP servers, connected when a run first needs them.

@@ -8,10 +8,17 @@ Last updated: 2026-12-18.
 
 ## 1. Next
 
-- [ ] **Knowledge base.** `Agent(knowledge=...)` is accepted and saved, but
-  the `search_knowledge` tool never reaches the registry and the prompt layer
-  that names it renders empty: the model cannot query knowledge today. The
-  stores exist (`capabilities/knowledge`: local, sqlite, mongodb).
+- [>] **Knowledge base.** Built: `CoreKnowledge`, `LocalKnowledge` (SQLite)
+  and the `search_knowledge` tool. Left:
+  - [ ] A store for production, with a search of its own (`_find`):
+    `LocalKnowledge` reads every row at each search. The MongoDB one was
+    taken out with the old design; it comes back on the new parent.
+  - [ ] A block that shares any word with the question is always kept, also a
+    very common one ("the"): in a large source a search would never come
+    back empty. Measure, then leave common words out or ask for a rare one.
+  - [ ] `min_score` 0.35 was measured in the other project with the local
+    model and few texts; another model has another scale.
+  - [ ] Not seen with a real model deciding when to search.
 - [ ] **Memory in Azure Blob Storage**, next to `LocalMemory`. A store writes
   only `_get`, `_put`, `_remove` and `_list`; one fact, one blob, in the
   user's folder.

@@ -25,6 +25,10 @@ describes the code as it is now.
 - `run(..., cancellation=CancellationToken())`: `cancel()`, from any thread,
   stops the turn: the model, a compaction and every tool. It ends without an
   error (`finish_reason == "cancelled"`) and the text already shown stays.
+- Knowledge: `Agent(knowledge=[LocalKnowledge(...)])` gives the model one
+  tool, `search_knowledge(knowledge, query)`, over every source. A search
+  compares words and meaning together (`"hybrid"`) or words only (`"bm25"`);
+  a long text is cut and says so. `LocalKnowledge` keeps it in one SQLite file.
 - Text and images in a message, and images returned by tools.
 - Harness (`max_ai/core/harness`): token limits on description, instructions,
   tools, prompt layers and the system prompt; the tools it adds (`ask_user`,
@@ -89,8 +93,6 @@ describes the code as it is now.
 - `AnthropicClient` (Messages API: streaming, thinking blocks, provider cache)
   was run against the real API. After a compaction Claude's thinking blocks
   are no longer sent back: the API refuses them once the conversation changed.
-- `knowledge=` is accepted and serialized but no tool queries it; it is kept
-  to be connected.
 - Completion gates are kept in the package to be connected; the loop does
   not use them yet.
 - The examples were run against a real model, except `12_skills.py`

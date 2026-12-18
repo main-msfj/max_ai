@@ -39,7 +39,7 @@ def test_an_agent_takes_its_pieces_and_the_loop_is_the_harness_one(tmp_path):
         ("sandbox", "/tmp", "sandbox must be a SandboxCore"),
         ("prompt_layers", ["Be nice"], "prompt_layers must be a CoreLayer"),
         ("middlewares", [print], "middlewares must be a CoreMiddleware"),
-        ("knowledge", ["docs"], "knowledge must be a CoreKnowledgeRegistry"),
+        ("knowledge", ["docs"], "knowledge must be a CoreKnowledge"),
         ("output_format", Answer(city="x"), "output_format must be a pydantic BaseModel class"),
     ],
 )

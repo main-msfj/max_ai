@@ -10,7 +10,7 @@ from .completion_gate import (
     CompletionDecision,
 )
 from .component import Component, ComponentBase, CoreLifecycleComponent, allow_providers
-from .knowledge import CoreKnowledgeRegistry
+from .knowledge import CoreKnowledge
 from .layer import CoreLayer
 from .middleware import CoreMiddleware, ModelCall
 from .quota_store import CoreQuotaStore
@@ -33,7 +33,7 @@ __all__ = [
     "MCPSecret",
     "SkillSecret",
     "CoreTool",
-    "CoreKnowledgeRegistry",
+    "CoreKnowledge",
     "ToolContext",
     "CompletionBase",
     "CompletionDecision",

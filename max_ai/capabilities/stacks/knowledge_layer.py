@@ -1,6 +1,4 @@
-"""
-Layer to Config Agent Retrieval-Augmented Behaviour
-"""
+"""The prompt layer of the knowledge."""
 import typing as t
 from pathlib import Path
 
@@ -10,39 +8,12 @@ from ...core.model.stacks import StackConfig
 
 
 class KnowledgeLayer(Component[StackConfig], CoreLayer):
-    """
-    Prompt layer for retrieval-augmented generation (RAG).
+    """Tells the model when to search its knowledge and how to use what it
+    finds. What each source holds is in the tool's own description; what a
+    search returns goes in the conversation, never here.
 
-    Lists the names of the retrieval tools the agent can call. The
-    actual descriptions of each tool — when to use it, what it covers —
-    live on the tool itself (each ``CoreKnowledgeRegistry`` injects its
-    own description into the tool the LLM sees). The layer just tells
-    the model these tools exist and gives it general guidance on how to
-    integrate retrieved content into responses.
-
-    Retrieved data itself is NOT rendered here. Search results are
-    per-turn artefacts and belong in the message stream, not in the
-    static system prompt.
-
-    If no retrieval tools are configured, the entire layer renders to
-    an empty string — the agent has no retrieval surface, so the
-    instructions would be noise.
-
-    Template Variables:
-        retrieval_tools (optional): List of tool names the agent uses to
-            perform retrieval searches. When absent or empty, the whole
-            layer is rendered as an empty string.
-
-    Example:
-        layer = KnowledgeLayer()
-
-        # Multiple knowledge sources
-        prompt = layer.render({
-            "retrieval_tools": ["search_docs", "search_tickets"],
-        })
-
-        # No retrieval — layer disappears
-        prompt = layer.render({"retrieval_tools": []})
+    ``retrieval_tools``: the names of the tools that search. Without them the
+    layer renders empty.
     """
 
     component_schema = StackConfig
