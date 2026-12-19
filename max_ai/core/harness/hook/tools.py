@@ -5,6 +5,7 @@ import typing as t
 
 from ....base.tools import CoreTool, ToolContext
 from ....config import setting
+from ....errors.sandbox import SandboxError
 from ....types.permission import PermissionMode
 from ....types.run_context import RunContext
 from ....types.tool_call import ToolCallRecord
@@ -79,16 +80,39 @@ class HarnessToolHook(ToolHook):
             return True
         if self.mode is PermissionMode.ASK or self.judge is None:
             return None
-        # 5. auto. A file given to an interpreter is code the judge cannot see: it is asked.
-        if self.permissions.unseen(record.tool_name, Permissions.target(record.parameters)):
+        # 5. auto. The judge also reads the files the command names: a script is code too.
+        files = await self.named_files(record, tool_ctx)
+        if files is None:
+            record.approval_reason = Judge.UNREAD
             return None
         # 6. The judge reads the call whole and may take the question away, never add one.
         safe = await self.judge.safe(
-            self.last_request(tool_ctx.run_context), record.tool_name, tool.description, record.parameters
+            self.last_request(tool_ctx.run_context), record.tool_name, tool.description, record.parameters, files
         )
         record.approval_reason = self.judge.note(safe, record.parameters)
         logger.info("%s: %s", record.approval_reason, record.id)
         return True if self.judge.passes(safe) else None
+
+    async def named_files(self, record: ToolCallRecord, tool_ctx: ToolContext) -> dict[str, str] | None:
+        """The text files a bash command names, for the judge. None: a script it runs
+        was not found, or with the command they are more than the judge is given."""
+        target = Permissions.target(record.parameters)
+        words = self.permissions.words(record.tool_name, target)
+        scripts = self.permissions.scripts(record.tool_name, target)
+        # 1. Nothing to look for, or nowhere to look.
+        box = tool_ctx.sandbox
+        if box is None or not words:
+            return None if scripts else {}
+        # 2. The sandbox says which words are text files, seen from where bash is.
+        cwd = tool_ctx.run_context.cwd or box.session_paths(tool_ctx.session_id)["workspace"]
+        try:
+            files = await box.text_files(words, cwd, max(0, Judge.MAX_CALL_CHARS - len(target)))
+        except SandboxError:
+            return None
+        # 3. Too much, or a script that was not found: the user is asked.
+        if files is None or any(script not in files for script in scripts):
+            return None
+        return files
 
     @staticmethod
     def last_request(ctx: RunContext) -> str:

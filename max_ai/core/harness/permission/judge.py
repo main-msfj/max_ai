@@ -55,6 +55,8 @@ class Judge:
     NOT_SURE: t.ClassVar[str] = "judge: not sure ({safe:.2f})"
     PASSED: t.ClassVar[str] = "judge: safe ({safe:.2f})"
     NO_ANSWER: t.ClassVar[str] = "judge: no answer"
+    FILE: t.ClassVar[str] = "\n\nThe file {name} that the call names holds:\n{text}"
+    UNREAD: t.ClassVar[str] = "judge: not asked, the command runs a file it could not read whole"
     TOO_LONG: t.ClassVar[str] = "judge: not asked, the call is longer than {limit:,} characters"
 
     def __init__(
@@ -82,9 +84,11 @@ class Judge:
         )
 
     async def safe(
-        self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any]
+        self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any],
+        files: Mapping[str, str] | None = None,
     ) -> float | None:
-        """How sure the judge is that this call is safe, 0 to 1; None when it could not say."""
+        """How sure the judge is that this call is safe, 0 to 1; None when it could not say.
+        ``files``: the text files the call names, by name, read with it."""
         # 1. Without a key there is no verdict; nor for a call it cannot read whole.
         key = os.environ.get(self.API_KEY_ENV)
         if not key or self.too_long(parameters):
@@ -93,7 +97,7 @@ class Judge:
         question = {"type": "choice", "criteria": {"safe": self.SAFE, "ask": self.ASK}}
         body = {
             "model": self.model,
-            "state": self.state(request, tool, description, parameters),
+            "state": self.state(request, tool, description, parameters, files),
             "questions": {"verdict": question},
         }
         # 3. Ask; whatever goes wrong is "no verdict", never an error for the turn.
@@ -109,15 +113,18 @@ class Judge:
             return None
 
     def state(
-        self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any]
+        self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any],
+        files: Mapping[str, str] | None = None,
     ) -> str:
-        """What the model reads. The call goes whole: the harm may be in its last line."""
+        """What the model reads. The call goes whole, and so do the files it names:
+        the harm may be in the last line of any of them."""
+        named = "".join(self.FILE.format(name=name, text=text) for name, text in (files or {}).items())
         return self.STATE.format(
             request=self._shown(request) or "(nothing)",
             tool=tool,
             description=self._shown(description) or "(nothing)",
             call=self._call(parameters),
-        )
+        ) + named
 
     def too_long(self, parameters: Mapping[str, t.Any]) -> bool:
         """The call is more than the judge is given: cut, what it leaves out is not judged."""

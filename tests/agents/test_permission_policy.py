@@ -19,7 +19,7 @@ def written(folder: Path, **added: object) -> Path:
 def test_the_default_policy_loads_with_its_lists_and_sets_no_mode():
     policy = PermissionPolicy.load()
     assert set(PermissionPolicy.model_fields) == {
-        "mode", "denied_tools", "deny", "trusted",
+        "mode", "denied_tools", "deny", "trusted", "allow",
         "readers", "wrappers", "never_kept", "harmless", "listers",
     }
     assert policy.mode is None and policy.denied_tools == []

@@ -85,6 +85,38 @@ deny:
 trusted:
   - '^python3?\s+{skill}/(?!\S*\.\.)[\w./-]+\.py(\s|$)'
 
+# ============ WHAT RUNS WITHOUT ASKING ============
+# The first words of a bash command. One that starts so runs in every mode,
+# with no question and no judge: nobody looks at it. Not when it writes to a
+# file (``>``) or part of it is built while it runs (``$( )``); joined
+# commands (``|``, ``&&``) need every one of them here. Deny comes first.
+allow:
+  # They only read.
+  - ls
+  - pwd
+  - cat
+  - head
+  - tail
+  - grep
+  - wc
+  - git status
+  - git diff
+  - git log
+  - git show
+  # Tests and checks of the code.
+  - pytest
+  - python -m pytest
+  - python3 -m pytest
+  - ruff
+  - pyright
+  - mypy
+  # Git that stays in the folder and loses nothing.
+  - git add
+  - git commit
+  # New folders and empty files.
+  - mkdir
+  - touch
+
 # ============ HOW A BASH COMMAND IS READ ============
 # Names of commands. Add one here: no code changes.
 

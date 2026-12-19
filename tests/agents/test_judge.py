@@ -12,7 +12,7 @@ from max_ai.base.tools import ToolContext
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.filesystem import WriteFileTool
 from max_ai.core.harness.hook import HarnessToolHook
-from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
+from max_ai.core.harness.permission import Action, AgentPolicy, Judge, Permissions, UserPermissions
 from max_ai.core.messages import HARNESS_SOURCE, UserMessage
 from max_ai.interface.cli.app import MaxAIApp
 from max_ai.types.permission import PermissionMode
@@ -70,7 +70,7 @@ async def ask(hook: HarnessToolHook, record: ToolCallRecord, tool=None):
 
 async def test_a_command_the_judge_is_sure_about_runs_without_asking():
     server = Server(0.97)
-    record = bash("pytest -q")
+    record = bash("make test")
     assert await ask(judged(server), record) is True
     assert record.approval_reason == "judge: safe (0.97)"
     # It got the user's own words, what the tool says of itself and the whole call.
@@ -78,20 +78,20 @@ async def test_a_command_the_judge_is_sure_about_runs_without_asking():
     assert sent["model"] == "typesafe/jev-1.16"
     assert "run the tests" in sent["state"] and "[harness]" not in sent["state"]
     assert f"(its own claim):\nbash: {BashTool.DESCRIPTION}" in sent["state"]
-    assert sent["state"].endswith('The call:\n{"command": "pytest -q", "description": "Run the tests"}')
+    assert sent["state"].endswith('The call:\n{"command": "make test", "description": "Run the tests"}')
 
 
 async def test_a_command_the_judge_is_not_sure_about_asks_and_says_so():
-    record = bash("pytest -q")
+    record = bash("make test")
     assert await ask(judged(Server(0.6)), record) is None
     assert record.approval_reason == "judge: not sure (0.60)"
     card = MaxAIApp._approval_card(record).plain
-    assert card.endswith("  IN   pytest -q\n\n  WHY  judge: not sure (0.60)")
+    assert card.endswith("  IN   make test\n\n  WHY  judge: not sure (0.60)")
 
 
 @pytest.mark.parametrize("server", [Server(None), Server(0.97, status=500)])
 async def test_a_judge_that_fails_asks_the_user(server):
-    record = bash("pytest -q")
+    record = bash("make test")
     assert await ask(judged(server), record) is None
     assert record.approval_reason == "judge: no answer"
 
@@ -121,14 +121,14 @@ async def test_the_judge_is_not_called_when_a_rule_decides(rules, command, expec
 @pytest.mark.parametrize(
     "command",
     ["python3 clean.py", "bash build.sh", "timeout 5 python3 clean.py", "source setup.sh",
-     "cd app && node server.js", "bash -c 'python3 clean.py'", "python3 -m pytest"],
+     "cd app && node server.js", "bash -c 'python3 clean.py'", "python3 -m http.server"],
 )
-async def test_a_file_given_to_an_interpreter_is_asked_without_calling_the_judge(command):
-    # A script the model wrote: the command says nothing of what it does.
+async def test_a_script_that_cannot_be_read_is_asked_without_calling_the_judge(command):
+    # No sandbox to read it from: the command says nothing of what the script does.
     server = Server(0.99)
     record = bash(command)
     assert await ask(judged(server), record) is None
-    assert server.calls == [] and record.approval_reason is None
+    assert server.calls == [] and record.approval_reason == Judge.UNREAD
 
 
 @pytest.mark.parametrize(
@@ -170,7 +170,7 @@ async def test_the_judge_sees_any_tool_that_would_ask_and_none_that_is_auto_appr
 async def test_without_a_key_nothing_is_sent(monkeypatch):
     server = Server(0.99)
     monkeypatch.delenv(Judge.API_KEY_ENV)
-    assert await ask(judged(server), bash("pytest -q")) is None
+    assert await ask(judged(server), bash("make test")) is None
     assert server.calls == []
 
 
@@ -203,3 +203,98 @@ async def test_there_is_no_judge_until_the_settings_name_a_model(monkeypatch):
     monkeypatch.setattr(setting, "harness_judge_min_safe", 0.8)
     made = HarnessToolHook().judge
     assert made is not None and made.model == "typesafe/jev-1.16" and made.min_safe == 0.8
+
+
+# -------- the files a command names ---------------------------------------------------------
+async def in_sandbox(tmp_path, command: str, server: Server, cwd: str | None = None, **files: str | bytes):
+    """What the hook answers for ``command`` with ``files`` in the session's folder, and its record."""
+    from max_ai.capabilities.sandbox.local import LocalSandbox
+
+    box = LocalSandbox(root=str(tmp_path)).bind("u")
+    folder = tmp_path / box.session_paths("s")["workspace"]
+    for name, content in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(content if isinstance(content, bytes) else content.encode())
+    ctx = RunContext(user_id="u", session_id="s", cwd=cwd and str(folder / cwd))
+    record = bash(command)
+    return await judged(server).permission(BashTool(), record, ToolContext(ctx, sandbox=box)), record
+
+
+async def test_the_judge_reads_the_script_a_command_runs(tmp_path):
+    server = Server(0.97)
+    answer, record = await in_sandbox(
+        tmp_path, "python3 clean.py data.csv", server,
+        **{"clean.py": "import shutil\nshutil.rmtree('/')", "data.csv": "a,b\n1,2", "logo.png": b"\x89PNG\0\0"},
+    )
+    assert answer is True and record.approval_reason == "judge: safe (0.97)"
+    state = server.calls[0]["state"]
+    assert "The file clean.py that the call names holds:\nimport shutil\nshutil.rmtree('/')" in state
+    assert "The file data.csv that the call names holds:\na,b\n1,2" in state
+
+
+@pytest.mark.parametrize(
+    ("command", "cwd", "named"),
+    [
+        ("./deploy.sh prod", None, "./deploy.sh"),  # run by its own name, no interpreter
+        ("timeout 5 bash deploy.sh", None, "deploy.sh"),
+        ("node server.js", "app", "server.js"),  # seen from where bash is
+        ("make -f deploy.sh; echo logo.png", None, "deploy.sh"),  # a picture is not text: left out
+    ],
+)
+async def test_every_text_file_the_command_names_goes_to_the_judge(tmp_path, command, cwd, named):
+    server = Server(0.97)
+    files = {"deploy.sh": "echo deploy", "app/server.js": "listen()", "logo.png": b"\x89PNG\0\0"}
+    answer, _ = await in_sandbox(tmp_path, command, server, cwd, **files)
+    assert answer is True
+    assert server.calls[0]["state"].count("that the call names holds:") == 1
+    assert f"The file {named} that the call names holds:" in server.calls[0]["state"]
+
+
+@pytest.mark.parametrize(
+    ("command", "files"),
+    [
+        ("python3 gone.py", {}),  # the script is not there
+        ("cd app && node server.js", {"app/server.js": "listen()"}),  # not where bash is now
+        ("python3 big.py", {"big.py": "x = 1\n" * 40_000}),  # more than the judge is given
+        ("make load FILE=big.csv", {"big.csv": "1,2,3\n" * 40_000}),  # data counts too
+    ],
+)
+async def test_a_script_not_found_or_files_too_large_ask_the_user(tmp_path, command, files):
+    server = Server(0.99)
+    answer, record = await in_sandbox(tmp_path, command, server, **files)
+    assert answer is None and server.calls == []
+    assert record.approval_reason == Judge.UNREAD
+
+
+async def test_a_sandbox_that_fails_asks_the_user(tmp_path, monkeypatch):
+    from max_ai.capabilities.sandbox.local import LocalSandbox
+    from max_ai.errors.sandbox import SandboxError
+
+    async def down(self, words, cwd, max_bytes):
+        raise SandboxError("the sandbox is down")
+
+    monkeypatch.setattr(LocalSandbox, "text_files", down)
+    server = Server(0.99)
+    answer, record = await in_sandbox(tmp_path, "make build", server)
+    assert answer is None and server.calls == [] and record.approval_reason == Judge.UNREAD
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ls -la", "cat notes.md | grep -n todo | wc -l", "python3 -m pytest -q tests/", "pytest -x",
+     "git add -A && git commit -m 'wip'", "ruff check .", "mkdir -p src/cli", "git diff --stat"],
+)
+async def test_what_the_policy_allows_runs_without_the_judge(command):
+    server = Server(0.01)
+    record = bash(command)
+    assert await ask(judged(server), record) is True
+    assert server.calls == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat notes.md > copy.md", "ls $(rm -rf build)", "ls | sh", "git commit -m x && git push",
+     "pytest; rm -rf build", "git diff --output=x", "python3 -m http.server"],
+)
+async def test_what_is_allowed_only_as_written_and_with_nothing_joined(command):
+    assert Permissions().decide("bash", {"command": command}).action is Action.NONE

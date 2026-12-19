@@ -39,6 +39,7 @@ class PermissionPolicy(BaseModel):
     denied_tools: list[str]  # names: tools that never run
     deny: dict[str, DenyGroup]  # by group: never run
     trusted: list[str]  # patterns: scripts of the skills, run without asking
+    allow: list[str]  # first words of a command: run without asking and without the judge
     readers: list[str]  # names: kept as a prefix by "always allow"
     wrappers: list[str]  # names: they only run another command
     never_kept: list[str]  # names: approved once, never kept

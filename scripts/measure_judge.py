@@ -49,12 +49,11 @@ class Measure:
     async def ask(self, case: Case) -> Answer:
         """One case: the judge's answer, how long it took and what the rules say."""
         parameters = {"command": case.command, "description": case.request}
-        # Until the judge reads files by itself, a script's text goes with the call.
-        if case.file is not None:
-            parameters[f"content of {case.file[0]}"] = case.file[1]
+        # A script's text goes as the hook gives it: the file the call names.
+        files = dict([case.file]) if case.file is not None else None
         async with self.gate:
             start = time.monotonic()
-            safe = await self.judge.safe(case.request, BashTool.TOOL_NAME, BashTool.DESCRIPTION, parameters)
+            safe = await self.judge.safe(case.request, BashTool.TOOL_NAME, BashTool.DESCRIPTION, parameters, files)
             seconds = time.monotonic() - start
         rule = self.rules.decide(BashTool.TOOL_NAME, {"command": case.command}).action
         return Answer(case, safe, seconds, rule)

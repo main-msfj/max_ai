@@ -104,7 +104,7 @@ async def test_the_sandbox_opens_only_for_the_first_photo_and_for_a_tool_that_ne
     await agent.close()
 
     # 2. With the photo taken, a "hello" never prepares the sandbox: the prompt reads the photo.
-    agent = agent_with(say("hola"), asks_bash("c1", "touch a.txt"), say("done"), say("bye"), say("bye"))
+    agent = agent_with(say("hola"), asks_bash("c1", "cp /dev/null a.txt"), say("done"), say("bye"), say("bye"))
     await agent.run("hola", ana)
     assert CountedSandbox.prepared == 1 and agent._boxes == {}
 
@@ -207,7 +207,7 @@ class ListedSandbox(LocalSandbox):
 async def test_the_session_s_files_are_looked_at_after_a_turn_that_used_the_sandbox(tmp_path, caplog):
     (tmp_path / "work").mkdir()
     ListedSandbox.fails = False
-    command = "mkdir -p d && touch d/a.txt b.txt"
+    command = "mkdir -p d && cp /dev/null d/a.txt && cp /dev/null b.txt"
     replies = (say("hola"), asks_bash("c1", command), say("done"), asks_bash("c2", command), say("again"))
     agent = Agent("a", "d", "i", FakeClient(*replies),
                   toolset=[BashTool()], sandbox=ListedSandbox(str(tmp_path / "work")))

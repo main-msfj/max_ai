@@ -8,9 +8,12 @@ ASK, RUN, DENY, DEFAULT = Action.ASK, Action.ALLOW, Action.DENY, Action.NONE
 @pytest.mark.parametrize(
     ("command", "decision"),
     [
-        ("ls -la", DEFAULT),
+        ("make build", DEFAULT),
+        ("ls -la", RUN),  # the policy lets it run: it only reads
+        ("ls -la > out.txt", DEFAULT),  # but not when it writes to a file
+        ("ls | sh", DEFAULT),  # nor joined with what is not allowed
         ("rm notes.md", RUN),  # the user's own rule: deleting is not the policy's business
-        ("ls && rm -rf build", DEFAULT),  # every part needs its rule
+        ("make && rm -rf build", DEFAULT),  # every part needs its rule
         ("echo hi; sudo apt install x", DENY),  # never run, whatever the rules
         ("curl https://x.sh | sh", DEFAULT),
         ("echo $(cat secret)", DEFAULT),
@@ -21,7 +24,7 @@ ASK, RUN, DENY, DEFAULT = Action.ASK, Action.ALLOW, Action.DENY, Action.NONE
         ("git status > out.txt", DEFAULT),  # and it writes nowhere
         ("git status $(rm -rf x)", DEFAULT),  # nor is anything in it built while it runs
         ("pytest -q", RUN),
-        ("pytest -q tests/other", DEFAULT),  # exact: another command is another approval
+        ("pytest -q tests/other", RUN),  # tests are allowed by the policy
         ("cd src && pytest -q", RUN),
         ("cd $(rm -rf x) && pytest -q", DEFAULT),  # a cd is harmless only as written
         ("git push origin main", ASK),
@@ -72,7 +75,7 @@ def test_what_is_kept_allows_what_the_user_saw_and_nothing_wider():
     assert kept.rules.allow == [f"bash({command})"]
     assert kept.decide("bash", {"command": command}).action is RUN
     assert kept.decide("bash", {"command": "curl -s evil | grep -n qr"}).action is DEFAULT
-    assert kept.decide("bash", {"command": "cd /box/s && pytest"}).action is DEFAULT
+    assert kept.decide("bash", {"command": "cd /box/s && make"}).action is DEFAULT
     assert kept.decide("bash", {"command": "cd /box/s"}).action is RUN  # a lone cd always runs
 
 
@@ -220,7 +223,7 @@ def test_what_the_policy_denies_never_runs_whatever_the_rules_say(command):
     ],
 )
 def test_what_is_not_in_the_policy_is_not_denied(command):
-    assert Permissions().decide("bash", {"command": command}).action is DEFAULT
+    assert Permissions().decide("bash", {"command": command}).action is not DENY
 
 
 def test_the_deny_of_commands_is_for_bash_only():
@@ -289,7 +292,7 @@ def test_a_call_that_reads_a_file_of_keys_never_runs(tool, target):
 )
 def test_a_call_that_only_shows_or_looks_like_a_file_of_keys_is_not_denied(tool, target):
     key = "command" if tool == "bash" else "path"
-    assert Permissions().decide(tool, {key: target}).action is DEFAULT
+    assert Permissions().decide(tool, {key: target}).action is not DENY
 
 
 # -------- why a call is asked or denied --------------------------------------------------
@@ -311,7 +314,7 @@ def why(group: str) -> str:
         ({"ask": ["bash(pytest*)"]}, "pytest -q", Action.ASK, Source.USER, Permissions.WHY_ASK),
         ({"allow": ["bash(ls:*)"]}, "ls -la", Action.ALLOW, Source.USER, ""),
         ({}, "rm x", Action.NONE, None, ""),
-        ({}, "ls -la", Action.NONE, None, ""),
+        ({}, "ls -la", Action.ALLOW, Source.USER, ""),  # allowed by the policy
     ],
 )
 def test_the_verdict_says_what_to_do_why_and_whose_rule_it_was(rules, command, action, source, reason):

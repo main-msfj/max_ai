@@ -81,6 +81,6 @@ def test_a_tool_the_policy_denies_never_runs_whatever_the_user_allows():
 def test_a_rule_kept_in_the_middle_of_a_turn_counts_at_once():
     ana = UserPermissions()
     rules = Permissions(rules=ana)
-    assert rules.decide("bash", {"command": "pytest -q"}).action is Action.NONE
-    ana.add("allow", "bash(pytest -q)")
-    assert rules.decide("bash", {"command": "pytest -q"}).action is Action.ALLOW
+    assert rules.decide("bash", {"command": "make test"}).action is Action.NONE
+    ana.add("allow", "bash(make test)")
+    assert rules.decide("bash", {"command": "make test"}).action is Action.ALLOW

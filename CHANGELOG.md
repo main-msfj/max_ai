@@ -45,7 +45,9 @@ describes the code as it is now.
   company's own file only adds to it. Nothing else is "always asked": the mode
   decides.
 - Optional judge (`HARNESS_JUDGE_MODEL`, mode `auto`): an OpenRouter decisions
-  model may let a call that would ask run without asking.
+  model may let a call that would ask run without asking. It reads the call
+  whole and the text files a bash command names. The policy's `allow` list
+  (`ls`, `pytest`, `git commit`…) runs without it.
 - Clients: `OpenAIChatCompletionClient`, `OpenAIResponsesClient`,
   `OpenRouterChatCompletionClient` and `AnthropicClient`. Configs store the
   env var name of the API key, never the key.

@@ -384,8 +384,19 @@ A company's own file only adds to it: `AgentPolicy(policy="deny:\n  publishing:
 \n    why: it publishes\n    commands: ['^npm\\s+publish']")`, or
 `PermissionPolicy.load(path)`. It may bring groups of its own (not one of the
 names above), `denied_tools`, `mode`, and more entries for the lists a bash
-command is read with (`readers`, `wrappers`, `never_kept`, `harmless`,
+command is read with (`allow`, `readers`, `wrappers`, `never_kept`, `harmless`,
 `listers`, `trusted`); it takes nothing away. Your own `deny` adds to it too.
+
+The policy also has a short `allow` list: the first words of bash commands that
+run in every mode with no question and no judge. Ours has what only reads
+(`ls`, `cat`, `grep`, `git status`, `git diff`…), tests and checks (`pytest`,
+`python3 -m pytest`, `ruff`, `pyright`, `mypy`), `git add`, `git commit`,
+`mkdir` and `touch`. It counts only for a command as written: one that writes
+to a file (`>`) or has a part built while it runs (`$(…)`) is not in it, and
+joined commands (`|`, `&&`) need every one of them there. Nobody looks at what
+is in this list: `pytest` runs the tests the model wrote, and adding an
+interpreter (`python3`) would turn the judge off for almost everything. Deny
+comes first, and your own `ask` too.
 Without a matching rule, the tool's own `approval_mode` decides (`BashTool`
 asks, the file tools run).
 
@@ -422,10 +433,18 @@ It only removes questions; it never overrides the policy, your deny or your ask,
 any failure falls back to asking. It reads the call whole: code written in the
 command (`python3 -c`, a heredoc, `bash -c`, a loop, `$(…)`) is judged like any
 other. A call of more than 200,000 characters is not sent: the user is asked.
-A file given to an interpreter (`python3 app.py`, `bash build.sh`) is still
-asked: what runs is not written in the call. **Data flow:** each judged call
-sends the tool's name and description, its parameters whole and the user's last
-message to OpenRouter (the description and the message cut at 4,000 characters).
+It also reads the files a bash command names: the sandbox says which words of
+the command are text files, seen from the folder bash is in and read as the
+model's own user, and their content goes with the call (`python3 app.py`,
+`./deploy.sh`, `bash build.sh`). When a script given to an interpreter is not
+found, or the command and its files are more than 200,000 characters together,
+the user is asked. What it does not see: a file the command does not name
+(`make`, `npm run build`, what a script imports), and a file changed between
+the verdict and the run. **Data flow:** each judged call sends the tool's name
+and description, its parameters whole, the text files a bash command names and
+the user's last message to OpenRouter (the description and the message cut at
+4,000 characters). A file of keys never goes: the policy denies a call that
+names one before the judge is asked.
 
 **Memory at compaction** (`hook/loop.py`): when messages leave the window, a model
 extracts up to 5 facts the user stated about themselves or their work and saves

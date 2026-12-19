@@ -19,12 +19,11 @@ Last updated: 2026-12-19.
 - [>] **Permissions: the policy denies, the judge reads the whole code.**
   Design and measure: `resumen.md`, section 9. Done: the policy as groups of
   `deny` with their reason, nothing "always asked", a company's file only
-  adds. Left:
-  - [ ] The judge reads everything: a sentence about keys in its criteria, no
-    cut at 4,000 characters (over 200 KB the user is asked), interpreters,
-    loops and commands built while they run reach it, `typesafe/jev-1.16`.
-  - [ ] The judge reads the files a command runs: the sandbox says which
-    words of the command are text files.
+  adds; the judge reads the call whole (over 200 KB the user is asked) and
+  the text files a command names, which the sandbox finds; an `allow` list in
+  the policy runs without the judge (`ls`, `pytest`, `git commit`…). Left:
+  - [ ] A file the command does not name is not seen: `make`, `npm run`,
+    what a script imports. A large data file named in a command asks the user.
   - [ ] A user's wide `allow` (`bash(python3:*)`, `bash(timeout:*)`) runs
     without the judge: decide whether `auto` drops such rules.
   - [ ] A deny pattern sees only what is written: `print(os.environ)` in a

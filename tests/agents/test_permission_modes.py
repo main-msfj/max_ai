@@ -62,8 +62,9 @@ async def decided(mode: PermissionMode, command: str, *, server: Sure | None = N
         ("wget http://x", DENIED, DENIED, DENIED),  # denied by the user
         ("pytest -q", ASKED, ASKED, RUN),  # the user's own ask
         ("git status --short", RUN, RUN, RUN),  # allowed
-        ("ls -la", ASKED, RUN, RUN),  # no rule, and bash asks: the judge in auto
-        ("ls .env", ASKED, RUN, RUN),  # it only shows the name
+        ("ls -la", RUN, RUN, RUN),  # allowed by the policy: it only reads
+        ("ls .env", RUN, RUN, RUN),  # it only shows the name
+        ("make build", ASKED, RUN, RUN),  # no rule, and bash asks: the judge in auto
         ("rm notes.md", ASKED, RUN, RUN),  # deleting has no rule of its own: the mode decides
         ("git push --force", ASKED, RUN, RUN),
         ("python3 app.py", ASKED, ASKED, RUN),  # a file the judge cannot see is asked in auto
@@ -80,16 +81,16 @@ async def test_each_mode_does_this_with_what_the_rules_say(command, ask, auto, a
 async def test_the_judge_is_asked_only_in_auto():
     server = Sure()
     for mode in (ASK, ALWAYS):
-        await decided(mode, "ls -la", server=server)
+        await decided(mode, "make build", server=server)
     assert server.calls == 0
-    await decided(AUTO, "ls -la", server=server)
+    await decided(AUTO, "make build", server=server)
     assert server.calls == 1
 
 
 async def test_auto_without_a_judge_asks_as_the_mode_ask_does():
     hook = HarnessToolHook(policy=chose(AUTO))
     assert hook.judge is None
-    record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": "ls -la"})
+    record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": "make build"})
     context = ToolContext(RunContext(user_id="u", session_id="s"))
     assert await hook.permission(BashTool(), record, context) is ASKED
 

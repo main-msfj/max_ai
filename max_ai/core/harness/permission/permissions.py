@@ -55,6 +55,8 @@ class Permissions:
     SHELLS: t.ClassVar[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash"})
     INLINE: t.ClassVar[frozenset[str]] = frozenset({"-c", "-e"})  # the code comes after it, in the command
     PREFIX: t.ClassVar[str] = ":*"  # how a rule that allows a prefix ends
+    WORD: t.ClassVar[str] = r"[\s;|&()<>'\"=]+"  # what separates the words of a command
+    WORDS_MAX: t.ClassVar[int] = 40  # words of a command the sandbox is asked about
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
     WHY_USELESS: t.ClassVar[str] = "this rule would never apply: {reason}"
@@ -96,12 +98,13 @@ class Permissions:
         # 2. The user's own ask list.
         if any(self.matches(self.rules.ask, tool_name, part, wide=True) for part in whole):
             return Verdict(action=Action.ASK, reason=self.WHY_ASK, source=Source.USER)
-        # 3. The command as the user approved it, or every part of it allowed; a lone cd and a
-        #    script of the skills always are. A prefix rule speaks for one command only:
+        # 3. The command as the user approved it, or every part of it allowed; a lone cd, a
+        #    script of the skills and what the policy allows always are. A prefix rule speaks for one command only:
         #    ``git status:*`` does not allow what is joined after it.
         if self.matches(self.rules.allow, tool_name, target, prefix=len(parts) < 2) or all(
             self.harmless(tool_name, part)
             or self.trusted(tool_name, part)
+            or self.allowed(tool_name, part)
             or self.matches(self.rules.allow, tool_name, part)
             for part in parts or [target]
         ):
@@ -150,6 +153,12 @@ class Permissions:
         plain = not self.redirects(part) and not self.hidden(part)
         return tool_name == self.BASH and plain and self.policy.trusts(part, self.skills)
 
+    def allowed(self, tool_name: str, part: str) -> bool:
+        """A command the policy lets run without asking: it starts as one of its
+        ``allow`` list, writes to no file and nothing in it is built while it runs."""
+        rules = [f"{self.BASH}({start}{self.PREFIX})" for start in self.policy.allow]
+        return self.matches(rules, tool_name, part)
+
     def forbidden(self, tool_name: str, target: str) -> str | None:
         """Why this call never runs, in any mode: the policy's deny, which no
         user's rule and no approval lifts. None when it is not in it."""
@@ -178,19 +187,26 @@ class Permissions:
         """Part of the command is built while it runs: ``echo $(...)``."""
         return any(mark in target for mark in cls.UNREADABLE)
 
-    def unseen(self, tool_name: str, target: str) -> bool:
-        """The command gives a file to an interpreter (``python3 app.py``): what
-        runs is not written in the call. Code written in it (``-c``, a
-        heredoc) is seen."""
+    def scripts(self, tool_name: str, target: str) -> list[str]:
+        """The file each interpreter of the command is given (``python3 app.py``):
+        code that runs and is not written in the call."""
         if tool_name != self.BASH:
-            return False
+            return []
+        found: list[str] = []
         for part in self.parts(target):
             for command in self.bare(part):
                 name, *rest = command.split()
-                inline = any(word in self.INLINE for word in rest)
-                if name in self.policy.never_kept and not inline and any(not word.startswith("-") for word in rest):
-                    return True
-        return False
+                if name not in self.policy.never_kept or any(word in self.INLINE for word in rest):
+                    continue
+                found += [word for word in rest if not word.startswith("-")][:1]
+        return found
+
+    def words(self, tool_name: str, target: str) -> list[str]:
+        """The words of a bash command that may name a file, each once."""
+        if tool_name != self.BASH:
+            return []
+        words = self.scripts(tool_name, target) + re.split(self.WORD, target)
+        return list(dict.fromkeys(word for word in words if word and not word.startswith("-")))[: self.WORDS_MAX]
 
     def bare(self, part: str) -> list[str]:
         """The commands one part of a command really runs, without what
