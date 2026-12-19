@@ -249,6 +249,24 @@ rule that names no program of its own (`bash` whole, `bash(python3:*)`,
 any host, and `refuses()` says why when the CLI loads it.
 `bash(python3 -m build:*)` and an exact command still count.
 
+The review of that change found two more ways to write a wide rule: a tool
+name with a wildcard (`*`, `ba*`) and a duration as the only other word
+(`bash(timeout 5s:*)`). Both are wide now.
+
+Two false denies were looked at and left as they are, on purpose:
+
+- `jq '.key' f.json` is denied because `.key` looks like a file of keys. A
+  pattern that asked for a name before the dot was tried; the reviewer showed
+  it let `cat /work/.key` run, and `cat` is in the allow list. Taken back.
+- `git commit -m 'document $(printenv)'` is denied though single quotes make
+  it plain text. Telling a real single quote from one inside double quotes, a
+  heredoc or a comment needs a parser of bash: a short rule let
+  `"$(echo '"')$(printenv)'"` through. Not done.
+
+Both times the "small fix" for a harmless deny opened a real hole. A deny
+that is too wide costs the model one retry; a deny that is too narrow costs
+a key. When in doubt, leave the wide one.
+
 The file reading was also tried live in an E2B sandbox with a fake judge:
 ten commands, all as expected, no key sent. It showed that `~` is the same
 folder for the command and for the file lookup, so nothing had to change.

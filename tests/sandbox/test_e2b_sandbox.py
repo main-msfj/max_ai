@@ -66,7 +66,7 @@ async def test_it_needs_the_key_and_says_which_variable(monkeypatch):
 async def test_without_the_e2b_package_it_says_how_to_install_it(monkeypatch):
     monkeypatch.setenv("E2B_API_KEY", "e2b_secret")
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
-    with pytest.raises(SandboxError, match=r"max_ai\[e2b\]"):
+    with pytest.raises(SandboxError, match=r"maxai\[e2b\]"):
         await E2BSandbox().bind("user-1").execute_command("true")
 
 

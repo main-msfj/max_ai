@@ -119,7 +119,7 @@ async def test_it_needs_a_user():
 
 async def test_without_the_azure_packages_it_says_how_to_install_them(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
-    with pytest.raises(SandboxError, match=r"max_ai\[azure\]"):
+    with pytest.raises(SandboxError, match=r"maxai\[azure\]"):
         await sandbox().bind("user-1").execute_command("true")
 
 

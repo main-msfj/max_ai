@@ -271,7 +271,7 @@ class E2BSandbox(SandboxCore):
         the user, the key or the ``e2b`` package."""
         _, _ = self.name, self._key()
         if importlib.util.find_spec("e2b") is None:
-            raise SandboxError("E2BSandbox needs the e2b package: install max_ai[e2b]")
+            raise SandboxError("E2BSandbox needs the e2b package: install maxai[e2b]")
 
     def _key(self) -> dict[str, t.Any]:
         """The E2B key, read from this machine's environment when it is used."""

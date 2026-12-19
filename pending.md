@@ -22,8 +22,9 @@ Last updated: 2026-12-19.
   adds; the judge reads the call whole (over 200 KB the user is asked) and
   the text files a command names, which the sandbox finds; an `allow` list in
   the policy runs without the judge (`ls`, `pytest`, `git commit`…). Left:
-  - [ ] Denied though harmless: `item.key` or `.data.key` in inline code or
-    in `jq` looks like a file of keys (`jq '.key'` alone is fine). A command
+  - [ ] Denied though harmless: `.key` in `jq '.key' f.json` or `item.key`
+    in inline code looks like a file of keys. Asking for a name before the
+    dot was tried and taken back: `cat /work/.key` then ran. A command
     built while it runs is also looked for inside single quotes, where it is
     only text: `git commit -m 'document $(printenv)'`. Telling a real single
     quote from one inside double quotes, a heredoc or a comment needs a

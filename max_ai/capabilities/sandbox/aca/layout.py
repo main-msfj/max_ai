@@ -396,7 +396,7 @@ class AcaSandbox(SandboxCore):
         the user or the ``azure`` packages."""
         _ = self.name
         if importlib.util.find_spec("azure") is None or importlib.util.find_spec("azure.containerapps") is None:
-            raise SandboxError("AcaSandbox needs the Azure packages: install max_ai[azure]")
+            raise SandboxError("AcaSandbox needs the Azure packages: install maxai[azure]")
 
     def _failed(self, what: str, error: Exception) -> SandboxError:
         """What the harness says; Azure's own words stay in the log."""
