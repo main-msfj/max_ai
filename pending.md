@@ -4,7 +4,7 @@ What is still missing in `max_ai`. Only what is left: what is done is in
 `CHANGELOG.md`. `[ ]` not started, `[>]` in progress. Each feature is talked
 through before it is built. Check the code before trusting a line here.
 
-Last updated: 2026-12-18.
+Last updated: 2026-12-19.
 
 ## 1. Next
 
@@ -12,7 +12,9 @@ Last updated: 2026-12-18.
   starts other agents and gathers their work, on the stateless `Agent`.
   Decided (2026-12-06): a sub-agent is a task on the host while the program
   is open, never a process in the sandbox (the model's key never enters it);
-  its question reaches only its parent. Design notes: `report/05` and
+  its question reaches only its parent. A declared, separate agent is A2A
+  only; a spawned one is a helper for the parent's task (2026-12-18). Where
+  the talk stopped: `resumen.md`, section 5. Design notes: `report/05` and
   `report/06` (written before the rewrite: check them against the code).
 - [>] **Sandbox in Azure Container Apps (ACA)**: `AcaSandbox` is built and
   seen live (2026-12-18). Left:
