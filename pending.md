@@ -8,28 +8,26 @@ Last updated: 2026-12-18.
 
 ## 1. Next
 
-- [>] **Knowledge base.** Built: `CoreKnowledge`, `LocalKnowledge` (SQLite)
-  and the `search_knowledge` tool. Left:
-  - [ ] A store for production, with a search of its own (`_find`):
-    `LocalKnowledge` reads every row at each search. The MongoDB one was
-    taken out with the old design; it comes back on the new parent.
-  - [ ] `min_score` 0.35 was measured with the local model on 40 texts;
-    another model (OpenAI) has another scale, not measured.
-  - [ ] A long text is not split: past `max_tokens` the model sees only its
-    start. Split texts into blocks at `add`, or let the model read the rest.
-  - [ ] A rare code the embedding model does not understand is no longer
-    saved by its word alone. Not seen in the measure; watch for it.
-- [ ] **Memory in Azure Blob Storage**, next to `LocalMemory`. A store writes
-  only `_get`, `_put`, `_remove` and `_list`; one fact, one blob, in the
-  user's folder.
-- [ ] **Sandbox in Azure Container Apps (ACA)**, next to Docker and E2B.
-  Measure before building on a guess: on E2B a command never shortens the
-  machine's clock, only `keep` does, and a pause keeps files and processes.
-- [ ] **Agent spawn and multi-agent.** An agent starts other agents and
-  gathers their work, on the stateless `Agent`. Decided (2026-12-06): a
-  sub-agent is a task on the host while the program is open, never a process
-  in the sandbox (the model's key never enters it); its question reaches only
-  its parent. Design notes: `report/05` and `report/06`.
+- [>] **Agent spawn and multi-agent.** Next, talked through first. An agent
+  starts other agents and gathers their work, on the stateless `Agent`.
+  Decided (2026-12-06): a sub-agent is a task on the host while the program
+  is open, never a process in the sandbox (the model's key never enters it);
+  its question reaches only its parent. Design notes: `report/05` and
+  `report/06` (written before the rewrite: check them against the code).
+- [>] **Sandbox in Azure Container Apps (ACA)**: `AcaSandbox` is built and
+  seen live (2026-12-18). Left:
+  - [ ] Its SDK is a beta, pinned at `azure-containerapps-sandbox` 0.1.0b4.
+    1.0.0b3 came out on 2026-12-18 (Python 3.13 or later only) and was never
+    tried: read its changes and run the live tests before moving to it.
+  - [ ] With `freeze=True`, a task that wakes after more than `delete_seconds`
+    was never seen live; such a sandbox is not deleted by Azure.
+  - [ ] Azure's own delete time is not exact: 120 s asked gave ~300 s.
+  - [ ] Two programs that create a user's sandbox at once keep one and delete
+    the other; in the instant between, a command may run in the one deleted.
+  - [ ] The dev container gets the Azure variables from a file
+    (`--env-file`) and its network (`--network=llm-vnet`), not from `.env`.
+  - [ ] Its live tests need the Azure variables and `TEST_USER_ID`, whose
+    container must exist: they do not run in CI.
 
 ## 2. Gaps
 
@@ -61,6 +59,9 @@ Pieces that exist in the code but do not work end to end.
 - [ ] A2A was not tried against an agent of another framework. Its tasks live
   in memory: after a restart a cancelled question is not known as such. Keep
   them in the database, with the API.
+- [ ] **A tool that returns a text gets it JSON-encoded in its message**
+  (`ToolDispatcher.tool_message`): the model reads it inside quotes, with
+  its line breaks escaped. Decide: text as it is, JSON only for the rest.
 - [ ] Small: the repeat rule does not see two calls that alternate;
   `default.yml` still names `memory` in three rules; `SkillsCore.blocks()` is
   used only by tests.
@@ -85,7 +86,11 @@ Pieces that exist in the code but do not work end to end.
     other's tasks: each agent keeps its own count.
 - [ ] **Always-on agent.** It stays up and wakes on a schedule or an event.
   Design notes: `report/04`.
-- [ ] **Memory in MongoDB**, next to `LocalMemory` (one document per fact).
+- [ ] **Memory in MongoDB**, next to `LocalMemory` and `AzureBlobMemory` (one
+  document per fact).
+- [ ] **A knowledge store for many texts.** `LocalKnowledge` reads every row
+  of its source at each search; a store with a search of its own writes
+  `_find`. Not MongoDB (decided 2026-12-18).
 - [ ] **Memory "dream".** Tidy and merge the facts between sessions. Design
   notes: `report/08` (written when the memory lived in the sandbox).
 - [ ] **The API.** One agent per user, about 15,000 users. It keeps the cache
@@ -120,8 +125,10 @@ Done last.
   until its first turn ends (or copy the photo of the user's last session).
 - [ ] **Show what could not be connected.** The agent gives a
   `ConnectionErrorEvent`; the CLI does not draw it.
-- [ ] **The web UI** (`feat/webui`, not committed) still uses the old
-  `Secret(...)`.
+- [ ] **The web UI** is merged (PR 99). Left: `web.py` accepts an `Origin`
+  equal to its own host, which the testing server refuses: review it.
+- [ ] Deleting a fact with its approval, seen in the CLI on
+  `AzureBlobMemory`.
 - [ ] **The sandbox leaves no span**: `/activity` cannot say how many times a
   turn went to the sandbox, when it was opened or why.
 - [ ] A long `/memory` cannot be scrolled with the keyboard (`InfoPanel`
@@ -142,8 +149,9 @@ Done last.
 - [ ] The examples are tied to OpenAI (`gpt-5.4-nano`): decide the default.
 - [ ] The website still documents old names (`maxai.*`).
 - [ ] `REVIEW.md`: how a change to this repository is reviewed.
-- [ ] The automatic review has not been seen with Fable, and its long call is
-  not streamed: it may be cut now and then.
+- [ ] The automatic review was seen with Fable once (PR 100): it was not
+  cut, and one of its three findings was half right. Its long call is not
+  streamed: it may be cut now and then.
 
 ## 6. Release
 
@@ -161,6 +169,9 @@ Done last.
   the middle loses that turn.
 - No freezing on Docker (`docker pause`, `docker checkpoint`).
 - Images between agents (A2A): text and data only.
+- No MongoDB store for knowledge.
+- The knowledge does not split a document into chunks: the application adds
+  one rule or one section per `add`.
 - A new sandbox whose first sync fails is not closed by the agent: another
   program of the same user may be using it.
 - A chat turn does not renew the sandbox's time.
@@ -169,6 +180,9 @@ Done last.
 
 Not planned work: one becomes work only when it is seen happening.
 
+- **Knowledge: a rare code the embedding model does not understand** is not
+  saved by its word alone, since only the meaning decides what is given. Not
+  seen in the measure of 2026-12-18.
 - **`keep` on E2B after the machine was deleted elsewhere** (measured
   2026-12-13): connecting creates a new, empty machine and the agent goes on
   working on it. If seen: make `keep` fail when the machine is not the one

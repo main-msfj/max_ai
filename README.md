@@ -14,7 +14,7 @@ the API may still change. See [Status and known gaps](#status-and-known-gaps).
 
 ```bash
 pip install maxai                       # the package is "maxai", the import is "max_ai"
-pip install "maxai[cli,embeddings,tracing,mongodb,e2b]"
+pip install "maxai[cli,embeddings,tracing,mongodb,e2b,azure]"
 ```
 
 | Extra | Adds | For |
@@ -24,6 +24,7 @@ pip install "maxai[cli,embeddings,tracing,mongodb,e2b]"
 | `tracing` | OpenTelemetry SDK + OTLP exporter | sending traces to Langfuse or any OTLP backend |
 | `mongodb` | pymongo | `MongoDBSessionStore` and the MongoDB quota store |
 | `e2b` | e2b | `E2BSandbox` |
+| `azure` | azure-storage-blob, azure-identity, azure-containerapps-sandbox (beta) | `AzureBlobMemory` and `AcaSandbox` |
 | `a2a` | a2a-sdk | calling other agents (`A2AAgentConfig`) and being called (`A2AServer`) |
 
 For development: `uv sync --group dev`.
@@ -238,9 +239,9 @@ Agent(
 | `client` | `CoreLLMClient` | `OpenAIChatCompletionClient`, `OpenAIResponsesClient`, `OpenRouterChatCompletionClient` or `AnthropicClient` |
 | `toolset` | list of `CoreTool` | your tools, `FunctionAsTool` / `@tool`, `BashTool()` |
 | `mcp` | `StdioMCPServerConfig` / `HTTPServerConfig` | tools from MCP servers |
-| `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox` |
+| `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox`, `AcaSandbox` |
 | `skills` | `SkillsCore` | `LocalSkills`, `GitHubSkills`; needs a sandbox and `BashTool()` |
-| `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; needs no sandbox |
+| `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; `AzureBlobMemory(account, container)`: blobs in Azure. Neither needs a sandbox |
 | `middlewares` | list of `CoreMiddleware` | `LoggingMiddleware`, `BudgetMiddleware`, `TracingMiddleware` |
 | `output_format` | pydantic `BaseModel` class | structured final answer in `state.message.structured_output` |
 | `prompt_layers` | list of `CoreLayer` | your own prompt text, e.g. `CustomLayer("...")` |
@@ -588,6 +589,32 @@ Security:
   was running. A background task is stopped at `HARNESS_TASK_SECONDS` as in
   any sandbox; with `E2BSandbox(freeze=True)` it has no limit of its own: it
   sleeps with the machine and goes on when the user comes back.
+- **`AcaSandbox`** runs a sandbox of an Azure Container Apps sandbox group per
+  user (`pip install 'maxai[azure]'`; its SDK is a beta):
+
+  ```python
+  from max_ai.capabilities.sandbox.aca import AcaSandbox
+
+  AcaSandbox(subscription_id, resource_group, sandbox_group, region,
+             storage_account, networks=["pypi.org"], delete_seconds=300)
+  ```
+
+  - It enters with the Azure identity (`DefaultAzureCredential`), which needs
+    the role "Container Apps SandboxGroup Data Owner" on the group. No key.
+  - The sandbox is thrown away: it sleeps after `HARNESS_SANDBOX_IDLE_SECONDS`
+    (keeping its files and what was running), Azure deletes it about
+    `delete_seconds` later, and the next command creates another in ~2 s.
+  - What outlives it is `.agent/workspace`: the user's own Blob container,
+    named as the user id, in `storage_account`. The container must exist and
+    the group's managed identity must be able to write it; in the storage
+    nothing is created. In the group, a volume is registered that names it.
+  - A mounted Blob keeps no owners or permissions and is slow with many small
+    files (200 files: 30 s). So `setting.json`, the skills, tmp and the tasks
+    stay on the sandbox's own disk: skills are installed again in a new
+    sandbox, and what `pip` installed is gone with the old one.
+  - Commands of the model run as user 1000 with no capability (Azure's own
+    `exec` is root). `networks` are the hosts it may reach, subdomains
+    included; empty means none. `disk`, `cpu` and `memory` choose the machine.
 - Only variables named in `extra_env` (and the keys of the skills' `SkillSecret`) reach the
   commands.
 
@@ -617,7 +644,7 @@ depends on the agent's process staying alive. Its record is the folder
   watcher; the turn that finds its tasks ended puts it back to
   `HARNESS_SANDBOX_IDLE_SECONDS`, unless another conversation of the user
   still has one. A conversation that never had a task tells it nothing
-  (`sandbox.keep(seconds)`; today only `E2BSandbox` follows it).
+  (`sandbox.keep(seconds)`; today `E2BSandbox` and `AcaSandbox` follow it).
 - **A task past its time:** it is stopped (`cap`) and its report stays. A
   sandbox with `freeze = True` (`E2BSandbox(freeze=True)`) gives it no limit:
   when the time passes the machine sleeps, the task with it, and it goes on
@@ -699,6 +726,26 @@ Markdown file per fact in `<path>/<user_id>/<name>.md`, which the user can read
 and edit by hand. An index of the facts (one line each, up to 200) is shown in
 the system prompt: it is read when a session opens and again after a compaction.
 
+`AzureBlobMemory(account, container)` keeps the same text in Azure Blob
+Storage, one blob per fact in `<container>/<user_id>/<name>.md`
+(`pip install 'maxai[azure]'`):
+
+```python
+from max_ai.capabilities.memory import AzureBlobMemory
+
+AzureBlobMemory("myaccount", "memories", account_key_env="AZURE_STORAGE_KEY")  # by the account key
+AzureBlobMemory("myaccount", "memories")                                       # by the Azure identity
+```
+
+- `account_key_env` is the name of the variable that holds the key; the key
+  itself is never stored. Without it, it enters with `DefaultAzureCredential`
+  (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`, a managed
+  identity or `az login`).
+- It creates nothing: the account and the container must exist.
+- The index comes from one listing: type and description are also kept as the
+  blob's metadata. A blob edited by hand keeps its old line in the index.
+- The agent does not close it: `await memory.close()` when your program ends.
+
 The model has three tools: `read_memory(name)`, `update_memory(name, type,
 description, content)`, which always takes the whole fact and replaces the one
 with that name, and `delete_memory(name)`, which asks the user first. A fact
@@ -736,11 +783,15 @@ text.
 | `search_type` | `"hybrid"` | `"hybrid"`: words and meaning together. `"bm25"`: words only, with no embedding; it finds little in Chinese and never across languages |
 | `top_k` | 5 | blocks one search gives |
 | `max_tokens` | 2000 | the most one block gives; a longer one is cut and says so, and stays whole in the store |
-| `min_score` | 0.35 | for `"hybrid"`: a block is given only when its meaning is this close to the question; a shared word alone is not enough. Each embedding model has its own scale |
+| `min_score` | 0.35 | for `"hybrid"`: a block is given only when its meaning is this close to the question; a shared word alone is not enough. 0.35 was measured to fit the local model and OpenAI's `text-embedding-3-small` and `-large`; measure it for another model |
 | `embedding` | the local model | needs `pip install 'maxai[embeddings]'`, or pass `OpenAIEmbedding(...)` |
 
-- `await kb.add(text, metadata=None, id=None)` does not split a long text.
+- `await kb.add(text, metadata=None, id=None)` saves the text as one block.
   Without `id` the same text added twice stays one block.
+- **Splitting is yours.** The harness does not cut a document into chunks:
+  add one rule or one section per `add`, each shorter than `max_tokens`, with
+  the metadata that says where it comes from. Of a longer block the model
+  sees only the start, and it cannot read the rest.
 - `await kb.delete(id)` takes one block out.
 - Each vector is stored with the model that made it. A search with another
   model fails and names both; `await kb.reembed()` embeds them again, on

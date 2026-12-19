@@ -55,6 +55,8 @@ describes the code as it is now.
   `DockerSandbox` (one container per user, uid 1000, all capabilities dropped,
   read-only root, network only to an allowlist through a proxy) and
   `E2BSandbox` (`maxai[e2b]`).
+- Sandbox in Azure Container Apps: `AcaSandbox` (`maxai[azure]`), one sandbox
+  per user that is thrown away; its workspace is the user's own Blob container.
 - Background tasks: `bash(background=true)`, `task_output` and `stop_task`; a
   running command can be sent to the background, and the model is told when a
   task ends.
@@ -62,6 +64,9 @@ describes the code as it is now.
   `GITHUB_TOKEN`), installed into the sandbox and updated when they change.
 - Memory on the host: `LocalMemory(path)`, one Markdown file per fact, an index
   in the prompt and the tools `read_memory`, `update_memory`, `delete_memory`.
+- Memory in Azure Blob Storage: `AzureBlobMemory(account, container)`, one blob
+  per fact; it enters by the account key (`account_key_env`) or by the Azure
+  identity. Extra `maxai[azure]`.
 - Tools: `@tool` / `FunctionAsTool` (`read_only`, `deferred`), `BashTool`, file
   tools, MCP servers over stdio and HTTP. A long result is cut and saved whole
   in the sandbox.
