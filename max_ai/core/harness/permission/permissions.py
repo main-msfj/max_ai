@@ -62,6 +62,10 @@ class Permissions:
     SHELL_TEXT: t.ClassVar[str] = r"-[a-zA-Z]*c[a-zA-Z]*"  # the flag a shell is given its text with: -c, -lc
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
+    WHY_WIDE: t.ClassVar[str] = (
+        "this rule would let any code run without the judge: allow the exact command, "
+        "or use the mode always-approve"
+    )
     WHY_USELESS: t.ClassVar[str] = "this rule would never apply: {reason}"
     # Loops and blocks: several commands in one that cannot be told apart.
     BLOCKS: t.ClassVar[frozenset[str]] = frozenset({
@@ -104,11 +108,13 @@ class Permissions:
         # 3. The command as the user approved it, or every part of it allowed; a lone cd, a
         #    script of the skills and what the policy allows always are. A prefix rule speaks for one command only:
         #    ``git status:*`` does not allow what is joined after it.
-        if self.matches(self.rules.allow, tool_name, target, prefix=len(parts) < 2) or all(
+        #    A wide rule is not followed: it would turn the judge off.
+        allow = [rule for rule in self.rules.allow if not self.wide(rule)]
+        if self.matches(allow, tool_name, target, prefix=len(parts) < 2) or all(
             self.harmless(tool_name, part)
             or self.trusted(tool_name, part)
             or self.allowed(tool_name, part)
-            or self.matches(self.rules.allow, tool_name, part)
+            or self.matches(allow, tool_name, part)
             for part in parts or [target]
         ):
             return Verdict(action=Action.ALLOW, source=Source.USER)
@@ -124,7 +130,32 @@ class Permissions:
         target = pattern.removesuffix(")").removesuffix(self.PREFIX)
         if kind == "allow" and (why := self.forbidden(name, target)):
             return self.WHY_USELESS.format(reason=why)
+        # 3. Nor one that would let any code run.
+        if kind == "allow" and self.wide(rule):
+            return self.WHY_WIDE
         return None
+
+    def wide(self, rule: str) -> bool:
+        """An allow rule that would let any code run: bash whole, or a prefix that
+        names no program of its own, only interpreters, commands that run another,
+        flags and numbers (``bash(python3:*)``, ``bash(timeout 5:*)``)."""
+        name, _, pattern = rule.partition("(")
+        if name.strip() != self.BASH:
+            return False
+        # 1. bash with no pattern: every command.
+        if not pattern:
+            return True
+        # 2. Only a prefix can be wide: an exact command is what the user saw.
+        start = pattern.removesuffix(")")
+        if not start.endswith(self.PREFIX):
+            return False
+        # 3. Nothing in it says what runs.
+        free = {*self.policy.never_kept, *self.policy.wrappers}
+        return all(
+            word.rpartition("/")[2] in free or word.startswith("-")
+            or word.isdigit() or re.fullmatch(r"\w+=.*", word)
+            for word in start.removesuffix(self.PREFIX).split()
+        )
 
     @staticmethod
     def target(parameters: Mapping[str, t.Any]) -> str:

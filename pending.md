@@ -30,8 +30,6 @@ Last updated: 2026-12-19.
     a `cd` (`cd tools && ./python3 -c '…'`) is not read for the judge.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,
     what a script imports. A large data file named in a command asks the user.
-  - [ ] A user's wide `allow` (`bash(python3:*)`, `bash(timeout:*)`) runs
-    without the judge: decide whether `auto` drops such rules.
   - [ ] The values of the keys are hidden in what tools return and in what a
     background task printed, but not a key the harness never had.
   - [ ] Measure again with more and harder cases
