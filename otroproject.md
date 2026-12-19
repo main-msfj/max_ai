@@ -226,6 +226,12 @@ could be written. Each has a test now.
 | The size limit | only the command was counted, not the whole call | the room for files is 200,000 minus the whole call |
 | `echo $key` denied | the pattern was case-insensitive | upper case only: `echo $API_KEY` |
 
+A second round found two more worth fixing: a key with a quote or a
+backslash was not hidden in a result that is not text (JSON writes it
+escaped), and `.venv/bin/python3 app.py` always asked because the interpreter
+itself was taken for a script. Three were left as they are: a key changed
+while a background task runs, and two cases that only ask or deny more.
+
 **The lesson for another project:** every exception is a door. The `ls .env`
 exception was fine alone and became two holes when two other features met
 it (a redirect, the file reading). When you add a feature, list the

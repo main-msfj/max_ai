@@ -1,6 +1,7 @@
 """The policy of the harness as data: ``default.yml`` read and checked,
 with what a company's own file adds to it."""
 
+import json
 import re
 import typing as t
 from collections.abc import Mapping
@@ -118,7 +119,9 @@ class PermissionPolicy(BaseModel):
         }
         # The longest first: one key may be the start of another.
         for name, value in sorted(secrets.items(), key=lambda item: -len(item[1])):
-            text = text.replace(value, self.REDACTED.format(name=name))
+            # Also as JSON writes it: a quote or a backslash in the key is escaped there.
+            for written in (value, json.dumps(value, ensure_ascii=False)[1:-1]):
+                text = text.replace(written, self.REDACTED.format(name=name))
         return text
 
     @staticmethod

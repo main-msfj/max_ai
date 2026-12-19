@@ -78,3 +78,12 @@ async def test_what_a_background_task_printed_reaches_the_model_without_keys(tmp
                       output=f"using key {KEY}\nbye")
     (note,) = HarnessLoopHook(sandbox=tool_ctx.sandbox).bash_notes(ctx, LoopState(), {"1": ended})
     assert KEY not in note and "using key <redacted:OPENAI_API_KEY>\nbye" in note
+
+
+async def test_a_key_with_a_quote_or_a_backslash_is_hidden_in_a_result_that_is_not_text(tmp_path):
+    odd = 'pa"ss\\word\nline2'
+    box_ctx = context(tmp_path, {"DB_PASSWORD": odd})
+    record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": "x"})
+    result = ToolResult(tool_call_id="c1", success=True, result={"password": odd, "text": f"it is {odd}"})
+    shown_ = await HarnessToolHook().after(BashTool(), record, box_ctx, result)
+    assert shown_.result == '{"password": "<redacted:DB_PASSWORD>", "text": "it is <redacted:DB_PASSWORD>"}'

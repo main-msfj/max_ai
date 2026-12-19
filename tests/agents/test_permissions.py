@@ -462,6 +462,9 @@ def test_the_fixes_of_the_review_deny_nothing_more(command):
         ("bash -lc 'python3 a.py'", ["a.py"]),
         ("./deploy.sh prod", ["./deploy.sh"]),
         ("A=1 tools/run.sh && /bin/ls", ["tools/run.sh"]),  # a program of the system is not one
+        (".venv/bin/python3 -c 'print(1)'", []),  # an interpreter by its path is not a script
+        (".venv/bin/python3 app.py", ["app.py"]),  # what it is given is
+        (".venv/bin/pytest -q", [".venv/bin/pytest"]),
     ],
 )
 def test_the_files_a_command_runs(command, scripts):

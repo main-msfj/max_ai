@@ -214,9 +214,11 @@ class Permissions:
             return []
         found: list[str] = []
         for part in self.parts(target):
-            # 1. A program of the work, run by its path; one of the system (/bin/ls) is not.
+            # 1. A program of the work, run by its path; one of the system (/bin/ls) is
+            #    not, nor an interpreter (.venv/bin/python3): what it is given is.
             program = self.program(part)
-            if "/" in program and not program.startswith("/"):
+            relative = "/" in program and not program.startswith("/")
+            if relative and program.rpartition("/")[2] not in self.policy.never_kept:
                 found.append(program)
             # 2. The first word an interpreter is given that is not a flag, unless
             #    its code comes written before it (-c, -e).

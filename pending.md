@@ -23,7 +23,9 @@ Last updated: 2026-12-19.
   the text files a command names, which the sandbox finds; an `allow` list in
   the policy runs without the judge (`ls`, `pytest`, `git commit`…). Left:
   - [ ] `\.(pem|key)` in `key_files` also denies `jq '.key' f.json` and
-    inline code with `item.key`: no small pattern fixes it.
+    inline code with `item.key`: no small pattern fixes it. A command built
+    while it runs is also looked for inside single quotes, where it is only
+    text: `git commit -m 'document $(printenv)'` is denied.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,
     what a script imports. A large data file named in a command asks the user.
   - [ ] A user's wide `allow` (`bash(python3:*)`, `bash(timeout:*)`) runs
