@@ -38,8 +38,12 @@ describes the code as it is now.
 - Permissions: `AgentPolicy` with the developer's rules and the user's own
   (`allow` / `ask` / `deny`) and three modes (`ask`, `auto`, `always-approve`).
   The host loads and saves the user's as YAML; "always allow" adds a rule
-  through `agent.approve(..., always=True)`. The harness's own deny list is
-  lifted by nothing.
+  through `agent.approve(..., always=True)`. The policy of the harness
+  (`default.yml`) is lifted by nothing: what takes over the machine, deletes
+  everything, changes the agent's own folders, reads a file of keys or prints
+  the environment never runs, in any mode, and the model is told why. A
+  company's own file only adds to it. Nothing else is "always asked": the mode
+  decides.
 - Optional judge (`HARNESS_JUDGE_MODEL`, mode `auto`): an OpenRouter decisions
   model may let a call that would ask run without asking.
 - Clients: `OpenAIChatCompletionClient`, `OpenAIResponsesClient`,

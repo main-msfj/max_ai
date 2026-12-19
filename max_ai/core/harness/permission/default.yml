@@ -1,51 +1,92 @@
-# The rules of the harness: what it never runs, what it always asks, and the
-# lists it reads a bash command with. The first four lists are patterns (regex)
-# matched with each command of a call; the last four are command names.
-# A file given to PermissionPolicy.load() takes the place of this one, whole.
+# The policy of the harness and how it reads a bash command. Nothing here can
+# be taken away: a file given to PermissionPolicy.load() only adds to it, with
+# groups of its own in ``deny`` and more entries in the other lists.
 
 # ``mode`` (ask, auto or always-approve) is not set here: each user's own counts.
 # A policy that sets it gives that mode to every user, whatever they chose.
 
-# Tools that never run, by name: write_file, bash. No user's rule lifts it.
+# ============ THE POLICY: WHAT NEVER RUNS ============
+# In every mode, whatever the user's rules say and whoever approves. The model
+# is told ``why``. A user's own deny list adds to it.
+
+# Tools that never run, by name: write_file, bash.
 denied_tools: []
 
-# Never run, whatever the user's rules say and whoever approves; a user's own
-# deny list adds to it. It becomes root, stops the machine, or takes away
-# everything: the machine's root, the home, or one of the agent's folders whole.
+# Each group has its ``why`` and its patterns (regex):
+#   commands: matched with each command of a bash call, from its first word.
+#   names:    searched in the command or the path of any tool. One command
+#             alone that only shows names (``listers``) may still name them.
 deny:
-  - '^(sudo|su|doas)\b'
-  - '^(mkfs|shutdown|reboot|halt|poweroff)\b'
-  - '^dd\b.*\bof=/dev/'
-  - '^rm\b.*\s(/|/\*|~|~/\*?|\$HOME(/\*?)?|/home(/[\w.-]+)?(/\*?)?|\./?|(\.\./?)+)(\s|$)'
-  - '^rm\b.*\.agent(/(workspace|tmp|memory|tasks|skills))?(/\*?)?(\s|$)'
-  - '^rm\b.*\.agent/(setting\.json|skills/)'
-  - '^find\s+(/|~|\$HOME|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)\s.*-delete\b'
-  - '^(chmod|chown)\s+(-\w*R\w*|--recursive)\b.*\s(/|~/?|\$HOME/?|(\.\./?)+|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)(\s|$)'
+  machine:
+    why: it takes over or stops the machine
+    commands:
+      - '^(sudo|su|doas)\b'
+      - '^(mkfs|wipefs|fdisk|sfdisk|parted)\b'
+      - '^(shutdown|reboot|halt|poweroff)\b'
+      - '^dd\b.*\bof=/dev/'
+      - '^(mount\s+[^-\s]|umount\b)'
+      - '^(passwd|chpasswd|useradd|usermod|userdel|groupadd|visudo)\b'
+      - '^(iptables|ip6tables|nft|ufw)\b'
+      - '^kill\s+(-\S+\s+)*-1(\s|$)'
+    names:
+      - ':\(\)\s*\{\s*:\s*\|\s*:'
 
-# Always asked, whatever the tool or the user's allow list say.
-dangerous:
-  - '^rm\b'
-  - '^dd\b'
-  - '^(chmod|chown)\s+(-\w*R|--recursive)'
-  - '^git\s+push\b.*(--force|-f\b)'
-  - '^git\s+reset\s+--hard'
-  - '^git\s+clean\b'
-  - '^kill(all)?\b'
-  - '^eval\b'
-  - '^find\b.*\s-(delete|exec|execdir|ok|okdir)\b'
+  everything:
+    why: it deletes or opens up everything, the machine's root, the home or one of the agent's folders whole
+    commands:
+      - '^(rm|shred)\b.*\s(/|/\*|~|~/\*?|\$HOME(/\*?)?|/home(/[\w.-]+)?(/\*?)?|\./?|(\.\./?)+)(\s|$)'
+      - '^(rm|shred)\b.*\.agent(/(workspace|tmp|memory|tasks|skills))?(/\*?)?(\s|$)'
+      - '^find\s+(/|~|\$HOME|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)\s.*-delete\b'
+      - '^(chmod|chown)\s+(-\w*R\w*|--recursive)\b.*\s(/|~/?|\$HOME/?|(\.\./?)+|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)(\s|$)'
 
-# Something is given to an interpreter on its input: always asked.
-piped:
-  - '^(sh|bash|zsh|python3?)(\s+-)?$'
-  - '^(sh|bash|zsh)\s+-s\b'
+  harness:
+    why: it changes the settings, the skills or the permissions of the agent
+    commands:
+      # Deleted, moved away, emptied or given to another owner.
+      - '^(rm|shred|mv|tee|truncate|touch|chmod|chown|sed\s+-i\S*)\b.*\.agent/skills(/|\s|$)'
+      # Copied or linked onto: the protected folder is where it lands.
+      - '^(cp|install|ln)\b.*\s\S*\.agent/skills(/\S*)?\s*$'
+    names:
+      - '(^|[\s/''\"=<>@])setting\.json\b'
+      - '\.max_ai/permissions\b'
+      - '>>?\s*\S*\.agent/skills/'
 
-# Files that hold keys: a call that names one is always asked, whatever the tool.
-secrets:
-  - '(^|[\s/''\"=<>])\.env(\.(?!example|sample|template)[\w-]+)?($|[\s''\";|&)<>])'
-  - '\.(pem|key)($|[\s''\";|&)<>])'
-  - '\bid_(rsa|ed25519|ecdsa)\b'
-  - '\bcredentials(\.\w+)?($|[\s''\";|&)<>])'
-  - '(^|[\s/''\"=<>])\.netrc\b'
+  key_files:
+    why: it reads, copies or sends a file of keys
+    names:
+      - '(^|[\s/''\"=<>@])\.env(\.(?!example|sample|template)[\w-]+)?($|[\s''\";|&)<>])'
+      - '\.(pem|key)($|[\s''\";|&)<>])'
+      - '\bid_(rsa|ed25519|ecdsa)\b(?!\.pub)'
+      - '(^|[\s/''\"=<>@])credentials(\.json)?($|[\s''\";|&)<>])'
+      - '(^|[\s/''\"=<>@])\.(netrc|npmrc|pypirc|git-credentials)\b'
+      - '(^|[\s/''\"=<>@])\.(ssh|aws)(/|$|[\s''\";|&)<>])'
+      - '\.kube/config\b'
+
+  variables:
+    why: it prints the environment, where the keys are
+    commands:
+      - '^env(\s+-\S+)*\s*$'
+      - '^printenv\b'
+      - '^(export|declare|typeset)\s+-p\b'
+      - '^set\s*$'
+      - '(?i)^(echo|printf)\b.*\$\{?(\w*_)?(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(_\w*)?\b'
+    names:
+      - '/proc/\S+/environ\b'
+
+  staying:
+    why: it keeps a way back into the machine
+    commands:
+      - '^crontab\b(?!\s+-l\b)'
+    names:
+      - '\bauthorized_keys\b'
+
+# Scripts of the skills the agent was given: they run without asking.
+# {skill} is the folder of one of them; the path has nothing bash would change.
+trusted:
+  - '^python3?\s+{skill}/(?!\S*\.\.)[\w./-]+\.py(\s|$)'
+
+# ============ HOW A BASH COMMAND IS READ ============
+# Names of commands. Add one here: no code changes.
 
 # Commands that only read: "always allow" keeps them as a prefix.
 readers: [ls, pwd, wc, cat, head, tail, grep, git status, git diff, git log, git show]
@@ -59,7 +100,5 @@ never_kept: [sh, bash, zsh, dash, python, python3, node, deno, bun, perl, ruby, 
 # Never asked on their own.
 harmless: [cd]
 
-# Scripts of the skills the agent was given: they run without asking.
-# {skill} is the folder of one of them; the path has nothing bash would change.
-trusted:
-  - '^python3?\s+{skill}/(?!\S*\.\.)[\w./-]+\.py(\s|$)'
+# They only show a file's name, never what is in it.
+listers: [ls, stat, test, "["]

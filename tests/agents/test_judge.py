@@ -107,8 +107,8 @@ async def test_an_answer_of_another_shape_is_no_verdict():
     [
         ({"deny": ["bash(pytest*)"]}, "pytest -q", False),
         ({"ask": ["bash(pytest*)"]}, "pytest -q", None),
-        ({}, "timeout 5 rm -rf workspace", None),  # dangerous: always asked
-        ({}, "cat .env", None),  # a file of keys: always asked, however safe it looks
+        ({}, "timeout 5 rm -rf workspace", None),  # behind a wrapper: asked, the judge cannot see it
+        ({}, "cat .env", False),  # a file of keys: never read, however safe it looks
         ({"allow": ["bash(pytest -q)"]}, "pytest -q", True),
     ],
 )

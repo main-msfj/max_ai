@@ -16,6 +16,21 @@ Last updated: 2026-12-19.
   only; a spawned one is a helper for the parent's task (2026-12-18). Where
   the talk stopped: `resumen.md`, section 5. Design notes: `report/05` and
   `report/06` (written before the rewrite: check them against the code).
+- [>] **Permissions: the policy denies, the judge reads the whole code.**
+  Design and measure: `resumen.md`, section 9. Done: the policy as groups of
+  `deny` with their reason, nothing "always asked", a company's file only
+  adds. Left:
+  - [ ] The judge reads everything: a sentence about keys in its criteria, no
+    cut at 4,000 characters (over 200 KB the user is asked), interpreters,
+    loops and commands built while they run reach it, `typesafe/jev-1.16`.
+  - [ ] The judge reads the files a command runs: the sandbox says which
+    words of the command are text files.
+  - [ ] A user's wide `allow` (`bash(python3:*)`, `bash(timeout:*)`) runs
+    without the judge: decide whether `auto` drops such rules.
+  - [ ] A deny pattern sees only what is written: `print(os.environ)` in a
+    script is not seen. Hide the values of the keys in what tools return.
+  - [ ] Measure again with more and harder cases
+    (`scripts/measure_judge.py`).
 - [>] **Sandbox in Azure Container Apps (ACA)**: `AcaSandbox` is built and
   seen live (2026-12-18). Left:
   - [ ] Its SDK is a beta, pinned at `azure-containerapps-sandbox` 0.1.0b4.
@@ -40,10 +55,10 @@ Pieces that exist in the code but do not work end to end.
   `ctx.todos`; after that `AgentPlan` and `ctx.plan` can be deleted.
 - [ ] **An MCP stdio server can still get a secret through `args`.** Keys go
   only through `secret=MCPSecret(...)`; `args` is not checked.
-- [ ] **With `LocalSandbox` the model's commands run on the host**, so one
-  could write the user's permissions YAML (`~/.max_ai/permissions/`) and give
-  itself `always-approve`. Keep the file out of its reach, or always ask for
-  a call that names it.
+- [ ] **With `LocalSandbox` the model's commands run on the host.** A call
+  that names the user's permissions YAML (`~/.max_ai/permissions/`) is denied
+  by the policy; a script that writes it without naming it is not. Keep the
+  file out of the model's reach.
 - [>] **Secrets of the skills.** The value is still in the environment of
   every bash command and nothing cleans what a command prints. In order: the
   judge reads the whole command, can refuse it and the model is told why;

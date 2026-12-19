@@ -206,7 +206,7 @@ middleware stops it, or it fails (`error`, `cancelled`).
  │  unknown tool, bad arguments, no sandbox   ──▶ error result    │
  │                                                                │
  │  permission                                                    │
- │    the harness's deny ▶ your deny ▶ dangerous ▶ ask ▶ allow    │
+ │    the policy's deny ▶ your deny ▶ your ask ▶ your allow       │
  │    no rule: the tool's approval_mode                           │
  │    a call would ask: the judge may let it run (optional)       │
  │       │                  │                     │               │
@@ -255,8 +255,8 @@ Methods:
   (model calls, chunks, tool calls and results, compaction, errors), for UIs and debugging.
 - `await agent.approve(ctx, call_id, always=False)` approves a call that waits
   for the user; then call `agent.run(None, ctx)` to continue. With `always=True`
-  the rule is kept in `agent.policy.permission` for the host to save (never for a
-  dangerous command).
+  the rule is kept in `agent.policy.permission` for the host to save (never for
+  code the model writes: `python3 x.py`, `bash -c …`).
 - `await agent.close()` refuses new runs, waits for running ones, then closes MCP
   connections, the users' sandboxes and the client. `Agent` has no `async with`.
 
@@ -332,14 +332,14 @@ user said. Marking a step as started or done never asks.
 `bash` itself is never added: pass `BashTool()` in `toolset`. A tool of yours
 with the same name wins. `TracingMiddleware` is always added first.
 
-**Permissions** (`core/harness/permission/`): `default.yml` holds what the
-harness knows beforehand, `PermissionPolicy` reads and checks it, and
+**Permissions** (`core/harness/permission/`): `default.yml` holds the policy
+of the harness, `PermissionPolicy` reads and checks it, and
 `Permissions.decide()` answers with a `Verdict`: the action (`allow`, `deny`,
 `ask` or `none`), the reason in words for the user, and whose rule it was.
 Every tool call goes through it, whatever the tool. An agent is given both
 parts as `Agent(policy=AgentPolicy(policy=..., permission=...))`, each an object
-or its YAML text: `policy` is the harness's own or a company's (`None`: the
-default), `permission` is what one user chose, their `mode` and their `allow`,
+or its YAML text: `policy` is what a company adds to the harness's own (`None`:
+nothing), `permission` is what one user chose, their `mode` and their `allow`,
 `ask` and `deny` lists (`None`: a user who chose nothing). The agent reads no
 store and starts no sandbox for them: the host loads each YAML and, after a
 change, saves `agent.policy.permission.to_yaml()`. A policy may also name
@@ -354,18 +354,40 @@ a skill this agent was given runs without asking in every mode (the `trusted` li
 and only in a sandbox that isolates (Docker, E2B): there the model cannot write
 that folder. In `LocalSandbox` it follows the mode and the rules, like any
 command, and so does the script of a skill left in the folder from before, or
-one with a wrapper before it, `..` or a quote in the path, or output sent to a file. Before any rule, the harness has its own deny list, which
-no rule and no approval lifts: becoming root (`sudo`, `su`, `doas`), stopping
-or emptying the machine (`shutdown`, `mkfs`, `dd of=/dev/…`), and deleting or
-opening up everything (`rm` or `chmod -R` on `/`, the home, or one of the
-agent's folders whole). Your own `deny` adds to it. These lists live in
-`max_ai/core/harness/permission/default.yml`. Some calls are always asked
-whatever the rules say: `rm`, `git push --force`, `git reset --hard`, `find -delete`, command
-substitution, anything that names `setting.json`, and any call that names a file of keys (`.env`, `*.pem`, `*.key`,
-`id_rsa`, `credentials`, `.netrc`). That last one goes by the name written in
-the call: `grep -r KEY .` reads `.env` without naming it, so the real
-protection is a sandbox where that file does not exist. Without a matching rule, the tool's own `approval_mode` decides
-(`BashTool` asks, the file tools run).
+one with a wrapper before it, `..` or a quote in the path, output sent to a
+file, or a part built while it runs (`$(…)`).
+
+**The policy** (`default.yml`) comes before any rule, and no rule, no mode and
+no approval lifts it. A call it denies never runs, and the model is told why
+and to do the task another way or tell the user. Its `deny` is made of groups,
+each with its `why`:
+
+| Group | What never runs |
+|---|---|
+| `machine` | becoming root (`sudo`, `su`, `doas`), disks and power (`mkfs`, `wipefs`, `dd of=/dev/…`, `shutdown`, `reboot`), `mount`, users (`passwd`, `useradd`), the firewall, `kill -9 -1`, a fork bomb |
+| `everything` | `rm`, `shred`, `find -delete`, `chmod -R` or `chown -R` on `/`, the home, `.`, `..` or one of the agent's folders whole |
+| `harness` | anything that names `setting.json` or the user's permissions (`~/.max_ai/permissions`), and any write into the skills folder |
+| `key_files` | anything that names a file of keys: `.env` (not `.env.example`), `*.pem`, `*.key`, `id_rsa`, `credentials`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.ssh/`, `.aws/`, `.kube/config` |
+| `variables` | printing the environment: `env`, `printenv`, `export -p`, `set`, `/proc/…/environ`, `echo $…KEY`, `$…TOKEN`, `$…SECRET`, `$…PASSWORD` |
+| `staying` | editing the `crontab`, `authorized_keys` |
+
+A command is read part by part, behind what hides it (`timeout`, `env X=1`,
+`sh -c '…'`, `$(…)`). The groups that go by a name (`harness`, `key_files`) are
+for every tool, `read_file(".env")` too; one command alone that only shows names
+(`ls .env`, `stat`, `test -f`) may still name them. A name is only what is
+written in the call: `grep -r KEY .` reads `.env` without naming it, and so does
+a script that opens it, so the real protection is a sandbox where that file does
+not exist. Deleting a file or a folder of the work (`rm -rf build`), `git push
+--force` and the like are not in the policy: the mode decides.
+
+A company's own file only adds to it: `AgentPolicy(policy="deny:\n  publishing:
+\n    why: it publishes\n    commands: ['^npm\\s+publish']")`, or
+`PermissionPolicy.load(path)`. It may bring groups of its own (not one of the
+names above), `denied_tools`, `mode`, and more entries for the lists a bash
+command is read with (`readers`, `wrappers`, `never_kept`, `harmless`,
+`listers`, `trusted`); it takes nothing away. Your own `deny` adds to it too.
+Without a matching rule, the tool's own `approval_mode` decides (`BashTool`
+asks, the file tools run).
 
 **Modes** (`hook/tools.py`): the rules say what a call is; the mode says what
 happens with it. A user who chose nothing starts in `ask`; a host changes it
@@ -377,14 +399,14 @@ cannot write. A change
 counts from the next tool call, also in a turn that is running; a background
 task already started goes on.
 
-| Mode | Denied | Dangerous | Your `ask` | Your `allow` | No rule, the tool would ask |
-|---|---|---|---|---|---|
-| `ask` | never runs | asked | asked | runs | asked |
-| `auto` | never runs | asked | asked | runs | the judge; asked when it is not sure |
-| `always-approve` | never runs | runs only in a sandbox that isolates (Docker, E2B); asked in `LocalSandbox` | runs | runs | runs |
+| Mode | Denied (the policy, your `deny`) | Your `ask` | Your `allow` | No rule, the tool would ask |
+|---|---|---|---|---|
+| `ask` | never runs | asked | runs | asked |
+| `auto` | never runs | asked | runs | the judge; asked when it is not sure |
+| `always-approve` | never runs | runs | runs | runs |
 
-A call whose `command` or `path` names `setting.json` or a file of keys is asked
-in every mode. An MCP
+`always-approve` is the same in every sandbox: with `LocalSandbox` the commands
+run on your own machine, and only what is denied is stopped. An MCP
 tool runs on its server, not in the sandbox, and the harness cannot know what it
 does inside: in `always-approve` it runs without asking. Use `deny` for the ones
 you never want.
@@ -396,7 +418,7 @@ decisions endpoint. Without a model, `auto` asks as `ask` does. If
 it is at least `HARNESS_JUDGE_MIN_SAFE` (0.9) sure the call is safe, it runs
 without asking. An auto-approved tool never reaches it: there is no question to
 take away.
-It only removes questions; it never overrides deny, ask or dangerous rules, and
+It only removes questions; it never overrides the policy, your deny or your ask, and
 any failure falls back to asking. **Data flow:** each judged call sends the
 tool's name and description, its parameters and the user's last message to
 OpenRouter, each cut at 4,000 characters with a note of its full size.

@@ -9,54 +9,71 @@ from max_ai.core.harness.permission import PermissionPolicy
 from max_ai.errors.harness import PermissionPolicyError
 
 
-def written(folder: Path, **changes: object) -> Path:
-    """The default policy with ``changes``, written to a file of its own."""
-    rules = yaml.safe_load(PermissionPolicy.DEFAULT.read_text()) | changes
+def written(folder: Path, **added: object) -> Path:
+    """A company's file: only what it adds to the policy of the harness."""
     file = folder / "policy.yml"
-    file.write_text(yaml.safe_dump(rules))
+    file.write_text(yaml.safe_dump(added))
     return file
 
 
-def test_the_default_policy_loads_with_its_ten_lists_and_sets_no_mode():
+def test_the_default_policy_loads_with_its_lists_and_sets_no_mode():
     policy = PermissionPolicy.load()
     assert set(PermissionPolicy.model_fields) == {
-        "mode", "denied_tools",
-        "deny", "dangerous", "piped", "secrets", "readers", "wrappers", "never_kept", "harmless", "trusted",
+        "mode", "denied_tools", "deny", "trusted",
+        "readers", "wrappers", "never_kept", "harmless", "listers",
     }
     assert policy.mode is None and policy.denied_tools == []
-    assert "^rm\\b" in policy.dangerous and "timeout" in policy.wrappers and "cd" in policy.harmless
+    assert set(policy.deny) == {"machine", "everything", "harness", "key_files", "variables", "staying"}
+    assert all(group.why for group in policy.deny.values())
+    assert "timeout" in policy.wrappers and "cd" in policy.harmless and "ls" in policy.listers
 
 
-def test_a_given_file_takes_the_place_of_the_default_whole(tmp_path: Path):
-    policy = PermissionPolicy.load(written(tmp_path, dangerous=["^rm\\b"], readers=[]))
-    assert policy.dangerous == ["^rm\\b"] and policy.readers == []
+def test_a_given_file_only_adds_to_the_policy_of_the_harness(tmp_path: Path):
+    ours = PermissionPolicy.load()
+    group = {"why": "it publishes to the outside", "commands": ["^npm\\s+publish\\b"]}
+    policy = PermissionPolicy.load(written(
+        tmp_path, mode="always-approve", denied_tools=["write_file"], deny={"publishing": group},
+        wrappers=["firejail", "timeout"], harmless=["pushd"],
+    ))
+    # 1. Its own group, tools and names are added.
+    assert policy.forbids("npm publish", ["npm publish"], False) == "it publishes to the outside"
+    assert policy.mode == "always-approve" and policy.denied_tools == ["write_file"]
+    assert policy.wrappers == [*ours.wrappers, "firejail"] and policy.harmless == ["cd", "pushd"]
+    # 2. Nothing of ours is gone.
+    assert set(ours.deny) < set(policy.deny) and policy.forbids("sudo ls", ["sudo ls"], False)
+    assert policy.readers == ours.readers and policy.trusted == ours.trusted
+
+
+def test_a_file_cannot_take_a_group_of_the_harness_away(tmp_path: Path):
+    empty = {"why": "nothing", "commands": []}
+    with pytest.raises(PermissionPolicyError, match="the harness's own"):
+        PermissionPolicy.load(written(tmp_path, deny={"machine": empty}))
+    # An empty file, or an empty list, takes nothing away either.
+    assert PermissionPolicy.from_yaml("") == PermissionPolicy.load()
+    assert PermissionPolicy.from_yaml("readers: []\ndeny: {}\n") == PermissionPolicy.load()
 
 
 @pytest.mark.parametrize(
-    "changes",
+    "added",
     [
         {"extra": ["x"]},  # a list the harness does not know
-        {"dangerous": ["(never closed"]},  # not a pattern
+        {"dangerous": ["^rm"]},  # a list it no longer has
+        {"deny": {"mine": {"why": "x", "commands": ["(never closed"]}}},  # not a pattern
+        {"deny": {"mine": {"commands": ["^x"]}}},  # a group that does not say why
+        {"deny": ["^x"]},  # not groups
         {"readers": "ls"},  # not a list
     ],
 )
-def test_a_wrong_policy_is_refused(tmp_path: Path, changes: dict[str, object]):
+def test_a_wrong_policy_is_refused(tmp_path: Path, added: dict[str, object]):
     with pytest.raises(PermissionPolicyError):
-        PermissionPolicy.load(written(tmp_path, **changes))
-
-
-def test_a_policy_without_one_of_its_lists_is_refused(tmp_path: Path):
-    file = tmp_path / "policy.yml"
-    file.write_text("dangerous: []\n")
-    with pytest.raises(PermissionPolicyError):
-        PermissionPolicy.load(file)
+        PermissionPolicy.load(written(tmp_path, **added))
 
 
 def test_a_missing_or_unreadable_file_is_refused(tmp_path: Path):
     with pytest.raises(PermissionPolicyError):
         PermissionPolicy.load(tmp_path / "nowhere.yml")
     broken = tmp_path / "broken.yml"
-    broken.write_text("dangerous: [\n")
+    broken.write_text("readers: [\n")
     with pytest.raises(PermissionPolicyError):
         PermissionPolicy.load(broken)
 
@@ -68,14 +85,20 @@ def test_a_file_that_is_not_names_with_their_lists_is_refused(tmp_path: Path):
         PermissionPolicy.load(file)
 
 
-def test_the_error_names_the_list_and_the_pattern_that_is_wrong(tmp_path: Path):
-    with pytest.raises(PermissionPolicyError, match="dangerous: '\\(never closed'"):
-        PermissionPolicy.load(written(tmp_path, dangerous=["(never closed"]))
+def test_the_error_names_the_group_and_the_pattern_that_is_wrong(tmp_path: Path):
+    group = {"why": "x", "names": ["(never closed"]}
+    with pytest.raises(PermissionPolicyError, match="mine: '\\(never closed'"):
+        PermissionPolicy.load(written(tmp_path, deny={"mine": group}))
 
 
-def test_a_list_of_patterns_is_asked_by_its_name():
+def test_a_call_is_forbidden_by_its_commands_or_by_what_it_names():
     policy = PermissionPolicy.load()
-    assert policy.matches("dangerous", "rm -rf build") and not policy.matches("dangerous", "ls")
+    # 1. A command: only one the call really runs counts.
+    assert policy.forbids("sudo ls", ["sudo ls"], False) == policy.deny["machine"].why
+    assert policy.forbids("echo sudo", ["echo sudo"], False) is None
+    # 2. A name, in any tool; a call that only shows names is let be.
+    assert policy.forbids("cat .env", ["cat .env"], False) == policy.deny["key_files"].why
+    assert policy.forbids("ls .env", ["ls .env"], True) is None
 
 
 def test_the_policy_cannot_be_changed_once_read():

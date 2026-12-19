@@ -52,9 +52,10 @@ def test_each_part_of_the_policy_is_an_object_its_yaml_or_nothing():
     assert plain.policy == PermissionPolicy.load() and plain.permission == UserPermissions()
     assert AgentPolicy(policy=None, permission=None) == plain
     # 2. The YAML of each, as a host downloads it.
-    company = PermissionPolicy.DEFAULT.read_text(encoding="utf-8") + "\nmode: always-approve\n"
+    company = "mode: always-approve\ndenied_tools: [write_file]\n"  # only what it adds to ours
     given = AgentPolicy(policy=company, permission="mode: ask\nallow:\n- read_file\n")
     assert given.policy.mode is ALWAYS and given.permission.allow == ["read_file"]
+    assert given.policy.denied_tools == ["write_file"] and given.policy.deny == plain.policy.deny
     # 3. The policy's mode wins over what the user chose.
     assert given.mode is ALWAYS
     # 4. An object given is the one kept: what the host holds is what the agent changes.
@@ -62,9 +63,9 @@ def test_each_part_of_the_policy_is_an_object_its_yaml_or_nothing():
     assert AgentPolicy(permission=ana).permission is ana
 
 
-def test_a_policy_that_is_not_whole_is_refused_also_from_a_text():
+def test_a_policy_that_is_wrong_is_refused_also_from_a_text():
     with pytest.raises(PermissionPolicyError, match="the policy given"):
-        PermissionPolicy.from_yaml("mode: always-approve\n")
+        PermissionPolicy.from_yaml("mode: sometimes\n")
 
 
 def test_a_tool_the_policy_denies_never_runs_whatever_the_user_allows():

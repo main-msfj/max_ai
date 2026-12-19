@@ -43,8 +43,8 @@ async def test_the_mode_can_be_picked_by_name_and_a_wrong_name_changes_nothing(t
             await pilot.pause(0.2)
             await say(app, pilot, "/mode always-approve")
             assert agent.policy.mode is ALWAYS
-            # On the user's own machine, what is dangerous is still asked: it is said.
-            assert "still asked" in notes(app)[-1] and "keys is always asked" in notes(app)[-1]
+            # Nothing is asked, and here the commands run on the user's own machine: it is said.
+            assert "what is denied never runs" in notes(app)[-1] and "your own machine" in notes(app)[-1]
             await say(app, pilot, "/mode yolo")
             assert agent.policy.mode is ALWAYS
             assert "Unknown mode yolo" in notes(app)[-1]

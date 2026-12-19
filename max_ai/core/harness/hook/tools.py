@@ -10,7 +10,7 @@ from ....types.run_context import RunContext
 from ....types.tool_call import ToolCallRecord
 from ...messages import HARNESS_SOURCE, UserMessage
 from ...tool.hook import ToolHook
-from ..permission import Action, AgentPolicy, Judge, Permissions, Source
+from ..permission import Action, AgentPolicy, Judge, Permissions
 
 logger = logging.getLogger(__name__)
 
@@ -19,14 +19,14 @@ CHARS_PER_TOKEN = 3  # measured: 2.2 (terminal, JSON) to 4.2 (prose, code)
 
 
 class HarnessToolHook(ToolHook):
-    """Around each tool: the rules decide the permission; a call without a rule
-    that would ask goes to the judge when there is one."""
+    """Around each tool: the policy and the user's rules decide the permission;
+    a call without a rule that would ask goes to the judge when there is one."""
 
-    # What the model reads of a call the rules deny.
+    # What the model reads of a call the policy or the user's rules deny.
     DENIED: t.ClassVar[str] = (
-        "This call was denied and nothing ran. Reason: {reason}. Do not repeat it or "
-        "write it another way to get around this. Go on without it, or tell the user "
-        "what you could not do."
+        "This call was denied and nothing ran. Reason: {reason}. Do not repeat it and do "
+        "not write the same thing another way to get around this. Do the task in a way "
+        "that does not need it, or tell the user what you could not do."
     )
 
     def __init__(
@@ -36,7 +36,6 @@ class HarnessToolHook(ToolHook):
         policy: AgentPolicy | None = None,  # the agent's; without one, the harness's own and no user rules
         skills: list[str] | None = None,  # the folders of the skills whose scripts are trusted
         judge: Judge | None = None,  # as given; without one, what the settings ask for
-        isolated: bool = False,  # the sandbox keeps a command away from the host's own files
         context_window: int = 128_000,  # of the model, in tokens
     ) -> None:
         self.max_result_chars = max(
@@ -48,7 +47,6 @@ class HarnessToolHook(ToolHook):
         self.permissions = Permissions(self.policy.policy, self.policy.permission, skills)
         self.judge = judge or Judge.configured()
         self.agent = agent
-        self.isolated = isolated
 
     @property
     def mode(self) -> PermissionMode:
@@ -59,17 +57,14 @@ class HarnessToolHook(ToolHook):
         self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext
     ) -> bool | None:
         always = self.mode is PermissionMode.ALWAYS_APPROVE
-        # 1. What the rules deny never runs, in any mode.
+        # 1. What the policy or the user's rules deny never runs, in any mode.
         verdict = self.permissions.decide(record.tool_name, record.parameters)
         if verdict.action is Action.DENY:
             record.approval_reason = self.DENIED.format(reason=verdict.reason)  # said to the model
             return False
-        # 2. What the rules ask. In always-approve the user's own ask is not asked, and
-        #    what the harness calls dangerous runs only where the sandbox isolates; a
-        #    call that names the settings or a file of keys is asked in every mode.
+        # 2. What the user's own rules ask: asked, but not in always-approve.
         if verdict.action is Action.ASK:
-            guarded = self.permissions.guarded(Permissions.target(record.parameters))
-            if always and not guarded and (verdict.source is Source.USER or self.isolated):
+            if always:
                 return True
             record.approval_reason = verdict.reason  # said to the user with the question
             return None
@@ -84,8 +79,8 @@ class HarnessToolHook(ToolHook):
             return True
         if self.mode is PermissionMode.ASK or self.judge is None:
             return None
-        # 5. auto. What "always" may not keep (an interpreter, a wrapper, a loop)
-        #    runs code the judge cannot see: it is asked.
+        # 5. auto. What "always" may not keep (an interpreter, a wrapper, a loop, a
+        #    command built while it runs) is code the judge cannot see: it is asked.
         if not self.permissions.can_be_kept(record.tool_name, record.parameters):
             return None
         # 6. The judge may take the question away, never add one.

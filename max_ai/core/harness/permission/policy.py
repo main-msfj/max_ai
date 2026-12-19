@@ -1,76 +1,123 @@
-"""The rules of the harness as data: ``default.yml`` read and checked."""
+"""The policy of the harness as data: ``default.yml`` read and checked,
+with what a company's own file adds to it."""
 
 import re
 import typing as t
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from ....errors.harness import PermissionPolicyError
 from ....types.permission import PermissionMode
 
 
+class DenyGroup(BaseModel):
+    """Calls that never run, and why, in words for the model and the user."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    why: str
+    commands: list[str] = Field(default_factory=list[str])  # patterns: each command of a bash call
+    names: list[str] = Field(default_factory=list[str])  # patterns: the command or path of any tool
+
+
 class PermissionPolicy(BaseModel):
-    """The lists a tool call is checked against before the user's own rules.
-    They come from a file; ``load()`` without one reads the file of this
-    package. Every list must be there: a file takes the place of the default
-    whole. Nothing here is a user's rule."""
+    """What a tool call is checked against before the user's own rules, and
+    the lists a bash command is read with. ``load()`` reads the file of this
+    package; a file given to it only adds: groups of its own to ``deny`` and
+    more entries to the other lists. Nothing here is a user's rule."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     DEFAULT: t.ClassVar[Path] = Path(__file__).with_name("default.yml")
-    PATTERNS: t.ClassVar[tuple[str, ...]] = ("deny", "dangerous", "piped", "secrets", "trusted")
+    DENY: t.ClassVar[str] = "deny"
     SKILL: t.ClassVar[str] = "{skill}"  # stands for the folder of a skill in a trusted pattern
+    WHY_OURS: t.ClassVar[str] = "the group {name} of deny is the harness's own: give yours another name"
 
     mode: PermissionMode | None = None  # set: every user gets it, whatever they chose
     denied_tools: list[str]  # names: tools that never run
-    deny: list[str]  # patterns: never run
-    dangerous: list[str]  # patterns: always asked
-    piped: list[str]  # patterns: code given to an interpreter on its input
-    secrets: list[str]  # patterns: files that hold keys
+    deny: dict[str, DenyGroup]  # by group: never run
+    trusted: list[str]  # patterns: scripts of the skills, run without asking
     readers: list[str]  # names: kept as a prefix by "always allow"
     wrappers: list[str]  # names: they only run another command
     never_kept: list[str]  # names: approved once, never kept
     harmless: list[str]  # names: never asked on their own
-    trusted: list[str]  # patterns: scripts of the skills, run without asking
-    _compiled: dict[str, list[re.Pattern[str]]] = PrivateAttr(default_factory=dict[str, list[re.Pattern[str]]])
+    listers: list[str]  # names: they only show a file's name
+    _commands: dict[str, list[re.Pattern[str]]] = PrivateAttr(default_factory=dict[str, list[re.Pattern[str]]])
+    _names: dict[str, list[re.Pattern[str]]] = PrivateAttr(default_factory=dict[str, list[re.Pattern[str]]])
 
     def model_post_init(self, context: t.Any) -> None:
         # Every pattern is compiled once, here: a wrong one fails before the agent starts.
-        for name in self.PATTERNS:
-            self._compiled[name] = [self._compile(name, pattern) for pattern in getattr(self, name)]
+        for name, group in self.deny.items():
+            self._commands[name] = [self._compile(name, pattern) for pattern in group.commands]
+            self._names[name] = [self._compile(name, pattern) for pattern in group.names]
+        for pattern in self.trusted:
+            self._compile("trusted", pattern.replace(self.SKILL, "skill"))
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> t.Self:
-        """The policy of ``path``; of this package's own file when none is given."""
-        source = Path(path).expanduser() if path is not None else cls.DEFAULT
-        try:
-            text = source.read_text(encoding="utf-8")
-        except OSError as error:
-            raise PermissionPolicyError(source, f"it cannot be read: {error.strerror}") from error
-        return cls.from_yaml(text, source)
+        """The policy of the harness, with what the file ``path`` adds to it."""
+        if path is None:
+            return cls.from_yaml("")
+        source = Path(path).expanduser()
+        return cls.from_yaml(cls._text(source), source)
 
     @classmethod
     def from_yaml(cls, text: str, source: str | Path = "the policy given") -> t.Self:
-        """The policy a YAML text holds. One that cannot be read as a policy
-        raises: an agent never starts without its rules."""
-        # 1. The text, read as YAML.
+        """The policy of the harness, with what a YAML text adds to it. One
+        that cannot be read as a policy raises: an agent never starts
+        without its rules."""
+        # 1. Ours, then the text given: both read as YAML.
+        ours = cls._read(cls._text(cls.DEFAULT), cls.DEFAULT)
+        given = cls._read(text, source)
+        # 2. What is given only adds: a group of its own, more entries in a list.
+        for name, value in given.items():
+            if name == cls.DENY and isinstance(value, dict):
+                taken = sorted(set(t.cast("dict[str, t.Any]", value)) & set(ours[cls.DENY]))
+                if taken:
+                    raise PermissionPolicyError(source, cls.WHY_OURS.format(name=taken[0]))
+                ours[cls.DENY] = {**ours[cls.DENY], **value}
+            elif isinstance(value, list) and isinstance(ours.get(name), list):
+                ours[name] = [*ours[name], *(entry for entry in t.cast("list[t.Any]", value) if entry not in ours[name])]
+            else:
+                ours[name] = value
+        # 3. Its lists: no other than ours, every pattern one that compiles.
         try:
-            given = yaml.safe_load(text)
-        except yaml.YAMLError as error:
-            raise PermissionPolicyError(source, f"it is not valid YAML: {error}") from error
-        if not isinstance(given, dict):
-            raise PermissionPolicyError(source, "it must be a list of names with their values")
-        # 2. Its lists: all of them, no other, every pattern one that compiles.
-        try:
-            return cls.model_validate(given)
+            return cls.model_validate(ours)
         except (ValidationError, re.error) as error:
             raise PermissionPolicyError(source, str(error)) from error
 
-    def matches(self, name: str, text: str) -> bool:
-        """Whether one of the patterns of the list ``name`` is found in ``text``."""
-        return any(pattern.search(text) for pattern in self._compiled[name])
+    def forbids(self, target: str, commands: list[str], listed: bool) -> str | None:
+        """Why a call never runs; None when no group of deny names it.
+        ``commands`` are the ones a bash call really runs; ``listed``: the
+        call only shows names, so the ``names`` patterns let it be."""
+        for name, group in self.deny.items():
+            named = not listed and any(pattern.search(target) for pattern in self._names[name])
+            if named or any(pattern.search(command) for pattern in self._commands[name] for command in commands):
+                return group.why
+        return None
+
+    @staticmethod
+    def _text(source: Path) -> str:
+        """What the file ``source`` holds."""
+        try:
+            return source.read_text(encoding="utf-8")
+        except OSError as error:
+            raise PermissionPolicyError(source, f"it cannot be read: {error.strerror}") from error
+
+    @staticmethod
+    def _read(text: str, source: str | Path) -> dict[str, t.Any]:
+        """``text`` as YAML: names with their values; an empty text is nothing."""
+        try:
+            given: t.Any = yaml.safe_load(text)
+        except yaml.YAMLError as error:
+            raise PermissionPolicyError(source, f"it is not valid YAML: {error}") from error
+        if given is None:
+            return {}
+        if not isinstance(given, dict):
+            raise PermissionPolicyError(source, "it must be a list of names with their values")
+        return t.cast("dict[str, t.Any]", given)
 
     def trusts(self, command: str, skills: list[str]) -> bool:
         """Whether ``command`` runs a script of one of the folders ``skills`` as a trusted pattern says."""

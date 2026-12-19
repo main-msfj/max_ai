@@ -461,12 +461,12 @@ class Agent(ComponentBase[AgentSpec]):
     async def approve(self, ctx: RunContext, call_id: str, *, always: bool = False) -> bool:
         """Approve a call that waits for the user; call ``run(None, ctx)``
         after. ``always`` keeps a rule in what the user chose so it is not
-        asked again; a dangerous call is approved this once only. Whether a
-        rule was kept."""
+        asked again; code the model writes is approved this once only. Whether
+        a rule was kept."""
         # 1. Approve this call.
         record = ctx.tool_state.records[call_id]
         record.approve()
-        # 2. Keep the rule, unless the harness always asks for this call.
+        # 2. Keep the rule, unless this call may only be approved once.
         rules = Permissions(self.policy.policy)
         if not always or not rules.can_be_kept(record.tool_name, record.parameters):
             return False
@@ -829,7 +829,7 @@ class Agent(ComponentBase[AgentSpec]):
         isolated = sandbox is not None and sandbox.isolated
         skills = [str(sandbox.layout.skills / name) for name in loaded] if sandbox is not None and isolated else []
         hook = HarnessToolHook(
-            agent=self.name, policy=self.policy, skills=skills, isolated=isolated,
+            agent=self.name, policy=self.policy, skills=skills,
             context_window=self.client.config.max_context_window,
         )
         return ToolDispatcher(

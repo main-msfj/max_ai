@@ -1,5 +1,5 @@
-"""Who decides if a tool call runs: the rules the user chose and
-the commands the harness never lets run without asking."""
+"""Who decides if a tool call runs: what the policy never lets run and the
+rules the user chose."""
 
 import enum
 import fnmatch
@@ -10,7 +10,6 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel
 
-from ....base.layout import Layout
 from .agent_policy import UserPermissions
 from .policy import PermissionPolicy
 
@@ -48,17 +47,9 @@ class Permissions:
 
     KINDS: t.ClassVar[tuple[str, ...]] = ("allow", "ask", "deny")
     BASH: t.ClassVar[str] = "bash"
-    SETTINGS: t.ClassVar[str] = Layout.SETTINGS
-    # Why a call is asked or denied, said to the user.
-    WHY_FORBIDDEN: t.ClassVar[str] = (
-        "{command} takes over or empties the machine, or deletes what must never be deleted: never run"
-    )
-    WHY_TOOL: t.ClassVar[str] = "the policy of this agent does not allow {tool}: never run"
-    WHY_SETTINGS: t.ClassVar[str] = "it names the settings: always asked"
-    WHY_SECRETS: t.ClassVar[str] = "it names a file of keys: always asked"
-    WHY_UNREADABLE: t.ClassVar[str] = "the command cannot be read safely: always asked"
-    WHY_DANGEROUS: t.ClassVar[str] = "{command} deletes or takes control: always asked"
-    WHY_PIPED: t.ClassVar[str] = "{command} runs code given on its input: always asked"
+    # Why a call is asked or denied, said to the user and the model.
+    WHY_POLICY: t.ClassVar[str] = "the policy does not allow it: {why}"
+    WHY_TOOL: t.ClassVar[str] = "the policy of this agent does not allow {tool}"
     WHY_ASK: t.ClassVar[str] = "one of your rules asks for it"
     WHY_DENY: t.ClassVar[str] = "a rule of the user denies it"
     SHELLS: t.ClassVar[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash"})
@@ -70,8 +61,10 @@ class Permissions:
     BLOCKS: t.ClassVar[frozenset[str]] = frozenset({
         "for", "while", "until", "if", "case", "select", "function", "do", "done", "then", "fi",
     })
-    # What cannot be read safely: a command built while it runs.
+    # A command built while it runs: what it will be cannot be read beforehand.
     UNREADABLE: t.ClassVar[tuple[str, ...]] = ("$(", "`", "<(")
+    # Where such a command starts and ends: what is inside is a command too.
+    INNER: t.ClassVar[str] = r"\$\(|<\(|`|\)"
     # Separators split commands only outside quotes: ``python3 -c "a\nb"`` is one.
     PIECES: t.ClassVar[str] = r"""(?P<text>'[^']*'|"(?:\\.|[^"\\])*"|\\.)|(?P<sep>&&|\|\||;|\||\n|(?<![>&])&(?![>&]))"""
     # The text a heredoc feeds a command is data, not commands.
@@ -94,14 +87,12 @@ class Permissions:
         target = self.target(parameters)
         parts = self.parts(target) if tool_name == self.BASH else [target]
         whole = [target, *parts]
-        # 1. What the harness never runs, then the user's own deny list.
+        # 1. What the policy never runs, then the user's own deny list.
         if forbidden := self.forbidden(tool_name, target):
             return Verdict(action=Action.DENY, reason=forbidden, source=Source.POLICY)
         if any(self.matches(self.rules.deny, tool_name, part, wide=True) for part in whole):
             return Verdict(action=Action.DENY, reason=self.WHY_DENY, source=Source.USER)
-        # 2. What the harness always asks, then the user's own ask list.
-        if danger := self.danger(tool_name, target):
-            return Verdict(action=Action.ASK, reason=danger, source=Source.POLICY)
+        # 2. The user's own ask list.
         if any(self.matches(self.rules.ask, tool_name, part, wide=True) for part in whole):
             return Verdict(action=Action.ASK, reason=self.WHY_ASK, source=Source.USER)
         # 3. The command as the user approved it, or every part of it allowed; a lone cd and a
@@ -121,10 +112,10 @@ class Permissions:
         # 1. Its form: a list that exists, and tool or tool(pattern).
         if kind not in self.KINDS or not re.fullmatch(self.RULE, rule):
             return self.WHY_FORM
-        # 2. An allow rule for what the harness never runs or always asks does nothing.
+        # 2. An allow rule for what the policy never runs does nothing.
         name, _, pattern = rule.partition("(")
         target = pattern.removesuffix(")").removesuffix(self.PREFIX)
-        if kind == "allow" and (why := self.forbidden(name, target) or self.danger(name, target)):
+        if kind == "allow" and (why := self.forbidden(name, target)):
             return self.WHY_USELESS.format(reason=why)
         return None
 
@@ -149,54 +140,42 @@ class Permissions:
     def harmless(self, tool_name: str, part: str) -> bool:
         """A command that is fine on its own, like changing folder."""
         words = part.split()
-        return tool_name == self.BASH and bool(words) and words[0] in self.policy.harmless
+        fine = bool(words) and words[0] in self.policy.harmless
+        return tool_name == self.BASH and fine and not self.hidden(part)
 
     def trusted(self, tool_name: str, part: str) -> bool:
-        """A script of one of the agent's skills, run as written and sending nothing to a file."""
-        return tool_name == self.BASH and not self.redirects(part) and self.policy.trusts(part, self.skills)
+        """A script of one of the agent's skills, run as written: it sends nothing
+        to a file and nothing in it is built while it runs."""
+        plain = not self.redirects(part) and not self.hidden(part)
+        return tool_name == self.BASH and plain and self.policy.trusts(part, self.skills)
 
     def forbidden(self, tool_name: str, target: str) -> str | None:
-        """Why this call never runs, in any mode: the policy's own deny list, which no user's
-        rule and no approval lifts. None when it is not in it."""
+        """Why this call never runs, in any mode: the policy's deny, which no
+        user's rule and no approval lifts. None when it is not in it."""
         if tool_name in self.policy.denied_tools:
             return self.WHY_TOOL.format(tool=tool_name)
-        if tool_name != self.BASH:
-            return None
-        for part in self.parts(target):
-            for command in self.bare(part):
-                if self.policy.matches("deny", command):
-                    return self.WHY_FORBIDDEN.format(command=command.split()[0])
-        return None
+        # 1. What a bash call really runs, also inside a command built while it runs.
+        commands: list[str] = []
+        if tool_name == self.BASH:
+            for part in self.parts(re.sub(self.INNER, ";", target)):
+                commands += self.bare(part)
+        # 2. One command alone that only shows names may name a protected file.
+        why = self.policy.forbids(target, commands, self.lists(tool_name, target))
+        return self.WHY_POLICY.format(why=why) if why else None
 
-    def guarded(self, target: str) -> str | None:
-        """Why a call is asked in every mode, whatever the tool: it names the
-        settings or a file of keys. None when it names neither."""
-        if self.SETTINGS in target:
-            return self.WHY_SETTINGS
-        if self.policy.matches("secrets", target):
-            return self.WHY_SECRETS
-        return None
+    def lists(self, tool_name: str, target: str) -> bool:
+        """The call is one command alone that only shows names: ``ls .env``."""
+        if tool_name != self.BASH or self.hidden(target):
+            return False
+        parts = self.parts(target)
+        if len(parts) != 1 or not (commands := self.bare(parts[0])):
+            return False
+        return commands[0].split()[0] in self.policy.listers
 
-    def danger(self, tool_name: str, target: str) -> str | None:
-        """Why a call must be seen by the user, in words for them; None when
-        the harness does not ask for it: it touches the settings or a file
-        of keys, or it is a command that deletes, takes control or cannot be
-        read safely."""
-        if guarded := self.guarded(target):
-            return guarded
-        if tool_name != self.BASH:
-            return None
-        if any(mark in target for mark in self.UNREADABLE):
-            return self.WHY_UNREADABLE
-        # Each part of the command is looked at alone: ``ls && rm x`` has an rm.
-        for part in self.parts(target):
-            for command in self.bare(part):
-                name = command.split()[0]
-                if self.policy.matches("piped", command):
-                    return self.WHY_PIPED.format(command=name)
-                if self.policy.matches("dangerous", command):
-                    return self.WHY_DANGEROUS.format(command=name)
-        return None
+    @classmethod
+    def hidden(cls, target: str) -> bool:
+        """Part of the command is built while it runs: ``echo $(...)``."""
+        return any(mark in target for mark in cls.UNREADABLE)
 
     def bare(self, part: str) -> list[str]:
         """The commands one part of a command really runs, without what
@@ -253,7 +232,8 @@ class Permissions:
             if pattern.endswith(Permissions.PREFIX):
                 start = pattern[: -len(Permissions.PREFIX)]
                 starts = target == start or target.startswith(start + " ")
-                if prefix and starts and not Permissions.redirects(target):
+                # A prefix speaks for what is read in it: no file written, nothing built while it runs.
+                if prefix and starts and not Permissions.redirects(target) and not Permissions.hidden(target):
                     return True
             elif target == pattern.strip():
                 return True
@@ -292,16 +272,16 @@ class Permissions:
         return [f"{tool_name}({command})"]
 
     def can_be_kept(self, tool_name: str, parameters: Mapping[str, t.Any]) -> bool:
-        """Whether "always allow" may be offered: never for a dangerous call,
-        for what runs code the model writes, for loops and blocks, nor when
-        there is no rule to keep."""
+        """Whether "always allow" may be offered: never for what the policy
+        denies, for what runs code the model writes, for a command built
+        while it runs, for loops and blocks, nor when there is no rule to keep."""
         target = self.target(parameters)
-        if not self.rules_for(tool_name, parameters) or self.danger(tool_name, target):
-            return False
-        if self.forbidden(tool_name, target):
+        if not self.rules_for(tool_name, parameters) or self.forbidden(tool_name, target):
             return False
         if tool_name != self.BASH:
             return True
+        if self.hidden(target):
+            return False
         for part in self.parts(target):
             # 1. A loop or a block: its commands cannot be told apart.
             if part.startswith(("(", "{")) or part.split()[0] in self.BLOCKS:
