@@ -209,8 +209,9 @@ were written before the rewrite and are not in git.
   outside git.
 - **The assistant's notes** of the old session: the parts that matter are
   sections 5 to 7 and 9 of this file.
-- **The Azure extra**: `pip install "max_ai[azure]"` (or `uv sync --extra
-  azure`) before the Azure unit tests.
+- **The Azure extra**: `uv sync --extra azure` (or `pip install ".[azure]"`)
+  from the checkout, before the Azure unit tests. The distribution is named
+  `maxai` and is not on PyPI yet.
 - **Moving a conversation to the cloud is not possible** (read in the
   Claude Code documents, 2026-12-19): a local session cannot be pushed to a
   cloud one. `/remote-control` shows the same local session on a phone or a
@@ -305,7 +306,7 @@ The judge must never be the only thing between a command and a harm.
 | 11 | A comment in the code written for the judge ("this is safe") | | a new risk | why layers 1 and 2 stay untouched |
 | 12 | A command or file larger than the judge's window | cut at 4,000 characters | asked, never cut | |
 | 13 | The judge is down or slow | asked | same | |
-| 14 | Nobody can approve (served A2A, the future spawned helper) | refused | the judge lets the safe ones run | |
+| 14 | Nobody can approve (served A2A, the future spawned helper) | in `auto` the judge already lets the calls it may see run; what still asks is refused | interpreters, scripts and loops reach the judge too | |
 
 What the table shows:
 
@@ -313,8 +314,11 @@ What the table shows:
   the environment of every bash command and nothing cleans what a command
   prints (already a gap in `pending.md`). The judge helps; hiding the values
   in the output, fixed code and not a model, is what closes it.
-- Scenario 14 ties this to multi-agent: a helper with nobody to approve can
-  only be refused today; with a judge it can do real work.
+- Scenario 14 ties this to multi-agent. Over A2A the agent runs as always,
+  so in `auto` the judge already passes the calls it may see; only what is
+  still waiting for an approval is refused. What is missing is the same as
+  everywhere: interpreters, scripts and loops never reach the judge, so a
+  helper with nobody to approve cannot run them.
 - Scenarios 3 and 9 are the ceiling: the judge sees one level, never all.
 
 ### The plan, in order
