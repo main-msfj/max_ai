@@ -22,14 +22,17 @@ Last updated: 2026-12-19.
   adds; the judge reads the call whole (over 200 KB the user is asked) and
   the text files a command names, which the sandbox finds; an `allow` list in
   the policy runs without the judge (`ls`, `pytest`, `git commit`…). Left:
-  - [ ] `\.(pem|key)` in `key_files` also denies `jq '.key' f.json` and
-    inline code with `item.key`: no small pattern fixes it. A command built
-    while it runs is also looked for inside single quotes, where it is only
-    text: `git commit -m 'document $(printenv)'` is denied.
+  - [ ] Denied though harmless: `.key` in `jq '.key' f.json` or `item.key`
+    in inline code looks like a file of keys. Asking for a name before the
+    dot was tried and taken back: `cat /work/.key` then ran. A command
+    built while it runs is also looked for inside single quotes, where it is
+    only text: `git commit -m 'document $(printenv)'`. Telling a real single
+    quote from one inside double quotes, a heredoc or a comment needs a
+    parser of bash: a short rule here lets `"$(echo '"')$(printenv)'"` through.
+  - [ ] Known, not fixed: a text file named like an interpreter and run after
+    a `cd` (`cd tools && ./python3 -c '…'`) is not read for the judge.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,
     what a script imports. A large data file named in a command asks the user.
-  - [ ] A user's wide `allow` (`bash(python3:*)`, `bash(timeout:*)`) runs
-    without the judge: decide whether `auto` drops such rules.
   - [ ] The values of the keys are hidden in what tools return and in what a
     background task printed, but not a key the harness never had.
   - [ ] Measure again with more and harder cases

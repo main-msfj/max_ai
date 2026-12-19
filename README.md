@@ -397,6 +397,12 @@ joined commands (`|`, `&&`) need every one of them there. Nobody looks at what
 is in this list: `pytest` runs the tests the model wrote, and adding an
 interpreter (`python3`) would turn the judge off for almost everything. Deny
 comes first, and your own `ask` too.
+One kind of `allow` rule of your own is not followed, and the CLI says why
+when you write it: `bash` whole, or a prefix that names no program, only an
+interpreter or a command that runs another (`bash(python3:*)`,
+`bash(bash -lc:*)`, `bash(timeout 5:*)`). It would let any code run without
+the judge. `bash(python3 -m build:*)` and an exact command are fine; to let
+everything run there is the mode `always-approve`.
 Without a matching rule, the tool's own `approval_mode` decides (`BashTool`
 asks, the file tools run).
 

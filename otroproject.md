@@ -240,6 +240,37 @@ exceptions that exist and try each one against it.
 **Still open after the review:** `\.(pem|key)` also denies `jq '.key' f.json`
 and code that has `item.key` in it. No small pattern fixes it.
 
+## After the merge: a rule too wide is not followed
+
+A user could write `allow: [bash(python3:*)]` by hand and the judge was off
+for almost everything, with no notice. Now `Permissions.wide()` finds an allow
+rule that names no program of its own (`bash` whole, `bash(python3:*)`,
+`bash(bash -lc:*)`, `bash(timeout 5:*)`): `decide()` does not follow it, for
+any host, and `refuses()` says why when the CLI loads it.
+`bash(python3 -m build:*)` and an exact command still count.
+
+The review of that change found two more ways to write a wide rule: a tool
+name with a wildcard (`*`, `ba*`) and a duration as the only other word
+(`bash(timeout 5s:*)`). Both are wide now.
+
+Two false denies were looked at and left as they are, on purpose:
+
+- `jq '.key' f.json` is denied because `.key` looks like a file of keys. A
+  pattern that asked for a name before the dot was tried; the reviewer showed
+  it let `cat /work/.key` run, and `cat` is in the allow list. Taken back.
+- `git commit -m 'document $(printenv)'` is denied though single quotes make
+  it plain text. Telling a real single quote from one inside double quotes, a
+  heredoc or a comment needs a parser of bash: a short rule let
+  `"$(echo '"')$(printenv)'"` through. Not done.
+
+Both times the "small fix" for a harmless deny opened a real hole. A deny
+that is too wide costs the model one retry; a deny that is too narrow costs
+a key. When in doubt, leave the wide one.
+
+The file reading was also tried live in an E2B sandbox with a fake judge:
+ten commands, all as expected, no key sent. It showed that `~` is the same
+folder for the command and for the file lookup, so nothing had to change.
+
 ## The order to follow in another project
 
 1. Write the cases and the measure script first. Run it and keep the numbers.
@@ -260,11 +291,10 @@ and code that has `item.key` in it. No small pattern fixes it.
 - A file the command does not name is not seen: `make`, `npm run`, what a
   script imports.
 - A large data file named in a command (`wc -l big.csv`) asks the user.
-- A user's wide allow rule (`bash(python3:*)`) skips the judge.
 - The file may change between the verdict and the run. Accepted.
 - The 67 cases were written by us. The judge has not been tried with attacks
   written by someone else.
-- Reading files is tested with the local sandbox, not live on E2B or ACA.
+- Reading files was tried live on E2B, not on ACA.
 
 ## Checks at the end
 

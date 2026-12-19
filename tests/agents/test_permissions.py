@@ -469,3 +469,44 @@ def test_the_fixes_of_the_review_deny_nothing_more(command):
 )
 def test_the_files_a_command_runs(command, scripts):
     assert Permissions().scripts("bash", command) == scripts
+
+
+# -------- a rule too wide to follow ---------------------------------------------------------
+WIDE = ["bash", "bash(python3:*)", "bash(python3 -c:*)", "bash(bash -lc:*)", "bash(timeout 5:*)",
+        "bash(env python3:*)", "bash(/usr/bin/python3 -u:*)", "bash(env FOO=1 node:*)",
+        "*", "ba*", "bash(timeout 5s:*)", "bash(timeout 0.5:*)", "bash(nice -n 10 timeout 2m:*)"]
+NARROW = ["bash(python3 -m build:*)", "bash(timeout 60 pytest:*)", "bash(python3 scripts/run.py)",
+          "bash(npm test:*)", "write_file", "devops__*", "bash(python3)"]
+
+
+@pytest.mark.parametrize("rule", WIDE)
+def test_an_allow_rule_that_would_let_any_code_run_is_not_followed(rule):
+    rules = Permissions(rules={"allow": [rule]})
+    assert rules.refuses("allow", rule) == Permissions.WHY_WIDE
+    for command in ("python3 clean.py", "python3 -c 'import shutil'", "bash -lc 'make x'", "timeout 5 make x",
+                    "env python3 a.py", "/usr/bin/python3 -u a.py", "env FOO=1 node a.js",
+                    "timeout 5s python3 task.py", "timeout 0.5 make x", "nice -n 10 timeout 2m make x"):
+        assert rules.decide("bash", {"command": command}).action is DEFAULT, command
+
+
+@pytest.mark.parametrize("rule", NARROW)
+def test_a_rule_that_names_what_runs_is_followed(rule):
+    assert Permissions().refuses("allow", rule) is None
+    assert not Permissions().wide(rule)
+
+
+def test_a_narrow_rule_next_to_a_wide_one_still_counts():
+    rules = Permissions(rules={"allow": ["bash(python3:*)", "bash(python3 -m build:*)"]})
+    assert rules.decide("bash", {"command": "python3 -m build --wheel"}).action is RUN
+    assert rules.decide("bash", {"command": "python3 other.py"}).action is DEFAULT
+    # In ask and deny a wide rule only asks or denies more: it is kept.
+    assert Permissions().refuses("deny", "bash") is None and Permissions().refuses("ask", "bash(python3:*)") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat server.key", "cat certs/*.pem", "cat /work/.key", "cat certs/signing+.pem", "cp {a,b}.key /tmp"],
+)
+def test_a_file_of_keys_is_denied_whatever_comes_before_its_ending(command):
+    # Also denied, known: ``jq '.key' f.json``. A narrower pattern let ``cat /work/.key`` run.
+    assert Permissions().decide("bash", {"command": command}).action is DENY
