@@ -79,15 +79,14 @@ class HarnessToolHook(ToolHook):
             return True
         if self.mode is PermissionMode.ASK or self.judge is None:
             return None
-        # 5. auto. What "always" may not keep (an interpreter, a wrapper, a loop, a
-        #    command built while it runs) is code the judge cannot see: it is asked.
-        if not self.permissions.can_be_kept(record.tool_name, record.parameters):
+        # 5. auto. A file given to an interpreter is code the judge cannot see: it is asked.
+        if self.permissions.unseen(record.tool_name, Permissions.target(record.parameters)):
             return None
-        # 6. The judge may take the question away, never add one.
+        # 6. The judge reads the call whole and may take the question away, never add one.
         safe = await self.judge.safe(
             self.last_request(tool_ctx.run_context), record.tool_name, tool.description, record.parameters
         )
-        record.approval_reason = self.judge.note(safe)
+        record.approval_reason = self.judge.note(safe, record.parameters)
         logger.info("%s: %s", record.approval_reason, record.id)
         return True if self.judge.passes(safe) else None
 

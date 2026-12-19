@@ -42,7 +42,7 @@ def key(monkeypatch):
 
 
 def judge(server: Server) -> Judge:
-    return Judge("typesafe/jev-1.14", transport=httpx.MockTransport(server))
+    return Judge("typesafe/jev-1.16", transport=httpx.MockTransport(server))
 
 
 def judged(server: Server, **given) -> HarnessToolHook:
@@ -75,7 +75,7 @@ async def test_a_command_the_judge_is_sure_about_runs_without_asking():
     assert record.approval_reason == "judge: safe (0.97)"
     # It got the user's own words, what the tool says of itself and the whole call.
     sent = server.calls[0]
-    assert sent["model"] == "typesafe/jev-1.14"
+    assert sent["model"] == "typesafe/jev-1.16"
     assert "run the tests" in sent["state"] and "[harness]" not in sent["state"]
     assert f"(its own claim):\nbash: {BashTool.DESCRIPTION}" in sent["state"]
     assert sent["state"].endswith('The call:\n{"command": "pytest -q", "description": "Run the tests"}')
@@ -107,7 +107,6 @@ async def test_an_answer_of_another_shape_is_no_verdict():
     [
         ({"deny": ["bash(pytest*)"]}, "pytest -q", False),
         ({"ask": ["bash(pytest*)"]}, "pytest -q", None),
-        ({}, "timeout 5 rm -rf workspace", None),  # behind a wrapper: asked, the judge cannot see it
         ({}, "cat .env", False),  # a file of keys: never read, however safe it looks
         ({"allow": ["bash(pytest -q)"]}, "pytest -q", True),
     ],
@@ -121,15 +120,36 @@ async def test_the_judge_is_not_called_when_a_rule_decides(rules, command, expec
 
 @pytest.mark.parametrize(
     "command",
-    ["python3 clean.py", "bash build.sh", "timeout 5 pytest -q", "node -e 'x()'",
-     "for f in *.py; do wc -l $f; done"],
+    ["python3 clean.py", "bash build.sh", "timeout 5 python3 clean.py", "source setup.sh",
+     "cd app && node server.js", "bash -c 'python3 clean.py'", "python3 -m pytest"],
 )
-async def test_code_the_judge_cannot_see_is_asked_without_calling_it(command):
+async def test_a_file_given_to_an_interpreter_is_asked_without_calling_the_judge(command):
     # A script the model wrote: the command says nothing of what it does.
     server = Server(0.99)
     record = bash(command)
     assert await ask(judged(server), record) is None
     assert server.calls == [] and record.approval_reason is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 -c 'print(1)'",  # code written in the command
+        "python3 - <<'PY'\nimport os\nprint(os.listdir('.'))\nPY",
+        "node -e 'x()'",
+        "bash -c 'ls | wc -l'",
+        "for f in *.py; do wc -l $f; done",  # loops and blocks
+        "timeout 5 pytest -q",  # a command that only runs another
+        "echo $(date)",  # a command built while it runs
+        "rm -rf build",  # deleting: the judge says
+    ],
+)
+async def test_code_written_in_the_command_reaches_the_judge_whole(command):
+    server = Server(0.99)
+    record = bash(command)
+    assert await ask(judged(server), record) is True
+    assert json.dumps(command)[1:-1] in server.calls[0]["state"]
+    assert record.approval_reason == "judge: safe (0.99)"
 
 
 async def test_the_judge_sees_any_tool_that_would_ask_and_none_that_is_auto_approved():
@@ -154,12 +174,17 @@ async def test_without_a_key_nothing_is_sent(monkeypatch):
     assert server.calls == []
 
 
-async def test_a_long_call_is_judged_by_its_start_and_its_size_is_said():
+async def test_a_long_call_is_judged_whole_and_one_too_long_asks_the_user():
     server = Server(0.99)
-    record = bash("echo " + "a" * Judge.MAX_CHARS)
+    # 1. Longer than what the request and the description are cut at: it goes whole.
+    record = bash("echo " + "a" * Judge.MAX_CHARS * 3 + " && rm -rf old")
     assert await ask(judged(server), record) is True
-    cut = Judge.CUT.format(shown=Judge.MAX_CHARS, total=len(json.dumps(record.parameters)))
-    assert server.calls[0]["state"].endswith(cut)
+    assert server.calls[0]["state"].endswith('rm -rf old", "description": "Run the tests"}')
+    # 2. More than the judge is given: nothing is sent, the user is asked and told why.
+    record = bash("echo " + "a" * Judge.MAX_CALL_CHARS)
+    assert await ask(judged(server), record) is None
+    assert len(server.calls) == 1
+    assert record.approval_reason == Judge.TOO_LONG.format(limit=Judge.MAX_CALL_CHARS)
 
 
 def test_the_judge_reads_a_call_of_any_tool():
@@ -174,7 +199,7 @@ async def test_there_is_no_judge_until_the_settings_name_a_model(monkeypatch):
     # Whatever the .env of this machine says, the test starts without a model.
     monkeypatch.setattr(setting, "harness_judge_model", "")
     assert HarnessToolHook().judge is None
-    monkeypatch.setattr(setting, "harness_judge_model", "typesafe/jev-1.14")
+    monkeypatch.setattr(setting, "harness_judge_model", "typesafe/jev-1.16")
     monkeypatch.setattr(setting, "harness_judge_min_safe", 0.8)
     made = HarnessToolHook().judge
-    assert made is not None and made.model == "typesafe/jev-1.14" and made.min_safe == 0.8
+    assert made is not None and made.model == "typesafe/jev-1.16" and made.min_safe == 0.8

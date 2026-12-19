@@ -53,6 +53,7 @@ class Permissions:
     WHY_ASK: t.ClassVar[str] = "one of your rules asks for it"
     WHY_DENY: t.ClassVar[str] = "a rule of the user denies it"
     SHELLS: t.ClassVar[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash"})
+    INLINE: t.ClassVar[frozenset[str]] = frozenset({"-c", "-e"})  # the code comes after it, in the command
     PREFIX: t.ClassVar[str] = ":*"  # how a rule that allows a prefix ends
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
@@ -176,6 +177,20 @@ class Permissions:
     def hidden(cls, target: str) -> bool:
         """Part of the command is built while it runs: ``echo $(...)``."""
         return any(mark in target for mark in cls.UNREADABLE)
+
+    def unseen(self, tool_name: str, target: str) -> bool:
+        """The command gives a file to an interpreter (``python3 app.py``): what
+        runs is not written in the call. Code written in it (``-c``, a
+        heredoc) is seen."""
+        if tool_name != self.BASH:
+            return False
+        for part in self.parts(target):
+            for command in self.bare(part):
+                name, *rest = command.split()
+                inline = any(word in self.INLINE for word in rest)
+                if name in self.policy.never_kept and not inline and any(not word.startswith("-") for word in rest):
+                    return True
+        return False
 
     def bare(self, part: str) -> list[str]:
         """The commands one part of a command really runs, without what

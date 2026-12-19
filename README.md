@@ -419,9 +419,13 @@ it is at least `HARNESS_JUDGE_MIN_SAFE` (0.9) sure the call is safe, it runs
 without asking. An auto-approved tool never reaches it: there is no question to
 take away.
 It only removes questions; it never overrides the policy, your deny or your ask, and
-any failure falls back to asking. **Data flow:** each judged call sends the
-tool's name and description, its parameters and the user's last message to
-OpenRouter, each cut at 4,000 characters with a note of its full size.
+any failure falls back to asking. It reads the call whole: code written in the
+command (`python3 -c`, a heredoc, `bash -c`, a loop, `$(…)`) is judged like any
+other. A call of more than 200,000 characters is not sent: the user is asked.
+A file given to an interpreter (`python3 app.py`, `bash build.sh`) is still
+asked: what runs is not written in the call. **Data flow:** each judged call
+sends the tool's name and description, its parameters whole and the user's last
+message to OpenRouter (the description and the message cut at 4,000 characters).
 
 **Memory at compaction** (`hook/loop.py`): when messages leave the window, a model
 extracts up to 5 facts the user stated about themselves or their work and saves
