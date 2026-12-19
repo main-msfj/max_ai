@@ -26,6 +26,8 @@ Last updated: 2026-12-19.
     inline code with `item.key`: no small pattern fixes it. A command built
     while it runs is also looked for inside single quotes, where it is only
     text: `git commit -m 'document $(printenv)'` is denied.
+  - [ ] Known, not fixed: a text file named like an interpreter and run after
+    a `cd` (`cd tools && ./python3 -c '…'`) is not read for the judge.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,
     what a script imports. A large data file named in a command asks the user.
   - [ ] A user's wide `allow` (`bash(python3:*)`, `bash(timeout:*)`) runs

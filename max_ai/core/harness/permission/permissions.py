@@ -216,6 +216,8 @@ class Permissions:
         for part in self.parts(target):
             # 1. A program of the work, run by its path; one of the system (/bin/ls) is
             #    not, nor an interpreter (.venv/bin/python3): what it is given is.
+            #    Known and not fixed: a text file named like an interpreter, run after
+            #    a cd (``cd tools && ./python3 -c ...``), is not read for the judge.
             program = self.program(part)
             relative = "/" in program and not program.startswith("/")
             if relative and program.rpartition("/")[2] not in self.policy.never_kept:
