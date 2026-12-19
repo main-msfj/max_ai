@@ -118,25 +118,35 @@ class HarnessToolHook(ToolHook):
         return result if hidden == text else result.model_copy(update={field: hidden})
 
     async def named_files(self, record: ToolCallRecord, tool_ctx: ToolContext) -> dict[str, str] | None:
-        """The text files a bash command names, for the judge. None: a script it runs
-        was not found, or with the command they are more than the judge is given."""
+        """The text files a bash command names, for the judge. None: a file it runs
+        could not be read, or with the call they are more than the judge is given."""
+        rules = self.permissions
         target = Permissions.target(record.parameters)
-        words = self.permissions.words(record.tool_name, target)
-        scripts = self.permissions.scripts(record.tool_name, target)
-        # 1. Nothing to look for, or nowhere to look.
+        scripts = rules.scripts(record.tool_name, target)
+        # 1. A file the policy protects is never read, whoever names it.
+        words = [word for word in rules.words(record.tool_name, target) if not rules.protected(word)]
+        # 2. After a cd a relative path is somewhere else: it is not looked for here.
+        if rules.moves(record.tool_name, target):
+            words = [word for word in words if word.startswith(("/", "~"))]
+        # 3. Nowhere to look, or more words than are asked about.
         box = tool_ctx.sandbox
         if box is None or not words:
             return None if scripts else {}
-        # 2. The sandbox says which words are text files, seen from where bash is.
+        if len(words) > Permissions.WORDS_MAX:
+            return None
+        # 4. The sandbox says which words are text files, seen from where bash is.
         cwd = tool_ctx.run_context.cwd or box.session_paths(tool_ctx.session_id)["workspace"]
+        room = Judge.MAX_CALL_CHARS - len(Judge.call(record.parameters))
         try:
-            files = await box.text_files(words, cwd, max(0, Judge.MAX_CALL_CHARS - len(target)))
+            found = await box.text_files(words, cwd, max(0, room))
         except SandboxError:
             return None
-        # 3. Too much, or a script that was not found: the user is asked.
-        if files is None or any(script not in files for script in scripts):
+        if found is None:
             return None
-        return files
+        # 5. A link to a protected file is that file: left out. A file the command
+        #    runs that was not read: the user is asked.
+        files = {word: text for word, (path, text) in found.items() if not rules.protected(path)}
+        return None if any(script not in files for script in scripts) else files
 
     @staticmethod
     def last_request(ctx: RunContext) -> str:

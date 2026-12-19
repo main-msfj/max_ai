@@ -56,7 +56,10 @@ class Permissions:
     INLINE: t.ClassVar[frozenset[str]] = frozenset({"-c", "-e"})  # the code comes after it, in the command
     PREFIX: t.ClassVar[str] = ":*"  # how a rule that allows a prefix ends
     WORD: t.ClassVar[str] = r"[\s;|&()<>'\"=]+"  # what separates the words of a command
-    WORDS_MAX: t.ClassVar[int] = 40  # words of a command the sandbox is asked about
+    WORDS_MAX: t.ClassVar[int] = 500  # words of a command the sandbox is asked about; more: the user is asked
+    WORD_CHARS: t.ClassVar[int] = 300  # a longer word is not asked about
+    MOVES: t.ClassVar[frozenset[str]] = frozenset({"cd", "pushd", "popd"})  # after one, a relative path is elsewhere
+    SHELL_TEXT: t.ClassVar[str] = r"-[a-zA-Z]*c[a-zA-Z]*"  # the flag a shell is given its text with: -c, -lc
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
     WHY_USELESS: t.ClassVar[str] = "this rule would never apply: {reason}"
@@ -167,15 +170,17 @@ class Permissions:
         # 1. What a bash call really runs, also inside a command built while it runs.
         commands: list[str] = []
         if tool_name == self.BASH:
-            for part in self.parts(re.sub(self.INNER, ";", target)):
-                commands += self.bare(part)
+            for piece in [re.sub(self.INNER, ";", target), *self.inner(target)]:
+                for part in self.parts(piece):
+                    commands += self.bare(part)
         # 2. One command alone that only shows names may name a protected file.
         why = self.policy.forbids(target, commands, self.lists(tool_name, target))
         return self.WHY_POLICY.format(why=why) if why else None
 
     def lists(self, tool_name: str, target: str) -> bool:
         """The call is one command alone that only shows names: ``ls .env``."""
-        if tool_name != self.BASH or self.hidden(target):
+        # One that writes to a file is no longer only showing names.
+        if tool_name != self.BASH or self.hidden(target) or self.redirects(target):
             return False
         parts = self.parts(target)
         if len(parts) != 1 or not (commands := self.bare(parts[0])):
@@ -183,22 +188,51 @@ class Permissions:
         return commands[0].split()[0] in self.policy.listers
 
     @classmethod
+    def inner(cls, target: str) -> list[str]:
+        """What is written inside each command built while it runs, also the ones
+        inside quotes: ``echo "$(printenv)"`` holds ``printenv``."""
+        found: list[str] = []
+        pieces = re.split(f"({cls.INNER})", target)
+        open_tick = False
+        for mark, piece in zip(pieces[1::2], pieces[2::2]):
+            # A backtick opens and closes: only what follows an opening one is inside.
+            open_tick = mark == "`" and not open_tick
+            if mark in ("$(", "<(") or open_tick:
+                found.append(piece)
+        return found
+
+    @classmethod
     def hidden(cls, target: str) -> bool:
         """Part of the command is built while it runs: ``echo $(...)``."""
         return any(mark in target for mark in cls.UNREADABLE)
 
     def scripts(self, tool_name: str, target: str) -> list[str]:
-        """The file each interpreter of the command is given (``python3 app.py``):
-        code that runs and is not written in the call."""
+        """The files of the command that run as code and are not written in the
+        call: the one each interpreter is given (``python3 app.py``) and a
+        program named by its own path (``./deploy.sh``)."""
         if tool_name != self.BASH:
             return []
         found: list[str] = []
         for part in self.parts(target):
+            # 1. A program of the work, run by its path; one of the system (/bin/ls) is not.
+            program = self.program(part)
+            if "/" in program and not program.startswith("/"):
+                found.append(program)
+            # 2. The first word an interpreter is given that is not a flag, unless
+            #    its code comes written before it (-c, -e).
             for command in self.bare(part):
                 name, *rest = command.split()
-                if name not in self.policy.never_kept or any(word in self.INLINE for word in rest):
+                if name not in self.policy.never_kept:
                     continue
-                found += [word for word in rest if not word.startswith("-")][:1]
+                for word in rest:
+                    shell = name in self.SHELLS
+                    if (word in self.INLINE and not (shell and word == "-e")) or (
+                        shell and re.fullmatch(self.SHELL_TEXT, word)
+                    ):
+                        break
+                    if not word.startswith("-"):
+                        found.append(word)
+                        break
         return found
 
     def words(self, tool_name: str, target: str) -> list[str]:
@@ -206,7 +240,29 @@ class Permissions:
         if tool_name != self.BASH:
             return []
         words = self.scripts(tool_name, target) + re.split(self.WORD, target)
-        return list(dict.fromkeys(word for word in words if word and not word.startswith("-")))[: self.WORDS_MAX]
+        return list(dict.fromkeys(
+            word for word in words if word and not word.startswith("-") and len(word) <= self.WORD_CHARS
+        ))
+
+    def moves(self, tool_name: str, target: str) -> bool:
+        """The command changes folder: where a relative path is cannot be known beforehand."""
+        if tool_name != self.BASH:
+            return False
+        return any(
+            command.split()[0] in self.MOVES for part in self.parts(target) for command in self.bare(part)
+        )
+
+    def protected(self, path: str) -> bool:
+        """The policy never lets ``path`` be read: a file of keys, the settings."""
+        return self.policy.forbids(path, [], False) is not None
+
+    @staticmethod
+    def program(part: str) -> str:
+        """The first word of a command as written, with its path, after the variables set before it."""
+        words = part.strip().lstrip("({! \t").split()
+        while words and re.fullmatch(r"\w+=\S*", words[0]):
+            words = words[1:]
+        return words[0] if words else ""
 
     def bare(self, part: str) -> list[str]:
         """The commands one part of a command really runs, without what
@@ -225,9 +281,10 @@ class Permissions:
         # 2. The program by its name, not its path: /bin/rm is rm.
         words[0] = words[0].rpartition("/")[2]
         found = [" ".join(words)]
-        # 3. A shell given its text with -c: the text is a command of its own.
-        if words[0] in self.SHELLS and "-c" in words[:-1]:
-            inner = words[words.index("-c") + 1]
+        # 3. A shell given its text with -c (or -lc): the text is a command of its own.
+        flag = next((at for at, word in enumerate(words[1:-1], 1) if re.fullmatch(self.SHELL_TEXT, word)), None)
+        if words[0] in self.SHELLS and flag is not None:
+            inner = words[flag + 1]
             found += [command for piece in self.parts(inner) for command in self.bare(piece)]
         # 4. A command that only runs another: every word after it may be that one.
         elif words[0] in self.policy.wrappers:

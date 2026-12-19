@@ -437,8 +437,11 @@ It also reads the files a bash command names: the sandbox says which words of
 the command are text files, seen from the folder bash is in and read as the
 model's own user, and their content goes with the call (`python3 app.py`,
 `./deploy.sh`, `bash build.sh`). When a script given to an interpreter is not
-found, or the command and its files are more than 200,000 characters together,
-the user is asked. What it does not see: a file the command does not name
+found, or the call and its files are more than 200,000 characters together,
+the user is asked; a program run by its path (`./deploy.sh`) counts as a
+script. After a `cd`, a relative path is not looked for: it would be read from
+the wrong folder. A file the policy protects is never read for the judge, nor
+one that is a link to it. What it does not see: a file the command does not name
 (`make`, `npm run build`, what a script imports), and a file changed between
 the verdict and the run. **Data flow:** each judged call sends the tool's name
 and description, its parameters whole, the text files a bash command names and

@@ -123,12 +123,12 @@ class Judge:
             request=self._shown(request) or "(nothing)",
             tool=tool,
             description=self._shown(description) or "(nothing)",
-            call=self._call(parameters),
+            call=self.call(parameters),
         ) + named
 
     def too_long(self, parameters: Mapping[str, t.Any]) -> bool:
         """The call is more than the judge is given: cut, what it leaves out is not judged."""
-        return len(self._call(parameters)) > self.MAX_CALL_CHARS
+        return len(self.call(parameters)) > self.MAX_CALL_CHARS
 
     def passes(self, safe: float | None) -> bool:
         """True when the verdict is sure enough to run without asking."""
@@ -143,7 +143,7 @@ class Judge:
         return (self.PASSED if self.passes(safe) else self.NOT_SURE).format(safe=safe)
 
     @staticmethod
-    def _call(parameters: Mapping[str, t.Any]) -> str:
+    def call(parameters: Mapping[str, t.Any]) -> str:
         """The parameters of a call as the model reads them."""
         return json.dumps(dict(parameters), ensure_ascii=False, default=str)
 

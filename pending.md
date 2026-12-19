@@ -22,6 +22,8 @@ Last updated: 2026-12-19.
   adds; the judge reads the call whole (over 200 KB the user is asked) and
   the text files a command names, which the sandbox finds; an `allow` list in
   the policy runs without the judge (`ls`, `pytest`, `git commit`…). Left:
+  - [ ] `\.(pem|key)` in `key_files` also denies `jq '.key' f.json` and
+    inline code with `item.key`: no small pattern fixes it.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,
     what a script imports. A large data file named in a command asks the user.
   - [ ] A user's wide `allow` (`bash(python3:*)`, `bash(timeout:*)`) runs

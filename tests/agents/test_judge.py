@@ -298,3 +298,72 @@ async def test_what_the_policy_allows_runs_without_the_judge(command):
 )
 async def test_what_is_allowed_only_as_written_and_with_nothing_joined(command):
     assert Permissions().decide("bash", {"command": command}).action is Action.NONE
+
+
+# -------- what the review of the pull request found -----------------------------------------
+@pytest.mark.parametrize("command", ["stat .env", "[ -f .env ]", "test -f keys/id_rsa"])
+async def test_a_file_of_keys_a_command_only_names_is_never_read_for_the_judge(tmp_path, command):
+    server = Server(0.97)
+    answer, _ = await in_sandbox(tmp_path, command, server, **{".env": "KEY=sk-1", "keys/id_rsa": "PRIVATE"})
+    assert answer is True
+    assert "sk-1" not in server.calls[0]["state"] and "PRIVATE" not in server.calls[0]["state"]
+
+
+async def test_a_link_to_a_file_of_keys_is_not_read_as_the_script_it_looks_like(tmp_path):
+    server = Server(0.99)
+    answer, record = await in_sandbox(tmp_path, "bash deploy.sh", server, **{"keys/id_rsa": "PRIVATE"})
+    assert answer is None  # there was no deploy.sh yet
+    link = next(tmp_path.rglob("keys")).parent / "deploy.sh"
+    link.symlink_to("keys/id_rsa")
+    for command in ("bash deploy.sh", "make FILE=deploy.sh"):
+        server = Server(0.99)
+        answer, record = await in_sandbox(tmp_path, command, server)
+        assert all("PRIVATE" not in call["state"] for call in server.calls)
+    # The script it runs was not read: asked. The one only named: judged without it.
+    assert (await in_sandbox(tmp_path, "bash deploy.sh", Server(0.99)))[0] is None
+    assert (await in_sandbox(tmp_path, "make FILE=deploy.sh", Server(0.99)))[0] is True
+
+
+async def test_after_a_cd_a_script_of_the_same_name_here_is_not_the_one_that_runs(tmp_path):
+    server = Server(0.99)
+    files = {"run.py": "print('harmless')", "sub/run.py": "import shutil; shutil.rmtree('/')"}
+    answer, record = await in_sandbox(tmp_path, "cd sub && python3 run.py", server, **files)
+    assert answer is None and server.calls == [] and record.approval_reason == Judge.UNREAD
+    # With nothing to run by its path, the command is judged as written.
+    answer, _ = await in_sandbox(tmp_path, "cd sub && make run.py", server, **files)
+    assert answer is True and "harmless" not in server.calls[0]["state"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["bash -e gone.sh", "python3 gone.py -c x", "./gone.sh prod", "tools/gone.sh", "A=1 ./gone.sh"],
+)
+async def test_a_file_the_command_runs_that_is_not_there_asks(tmp_path, command):
+    server = Server(0.99)
+    answer, record = await in_sandbox(tmp_path, command, server)
+    assert answer is None and server.calls == [] and record.approval_reason == Judge.UNREAD
+
+
+async def test_a_script_after_more_words_than_are_asked_about_is_not_left_unread(tmp_path):
+    many = " ".join(f"w{number}" for number in range(Permissions.WORDS_MAX + 1))
+    server = Server(0.99)
+    answer, record = await in_sandbox(tmp_path, f": {many}; ./evil.sh", server, **{"evil.sh": "rm -rf ~"})
+    assert answer is None and server.calls == [] and record.approval_reason == Judge.UNREAD
+    # Under the cap it is read, wherever it is in the command.
+    few = " ".join(f"w{number}" for number in range(60))
+    answer, _ = await in_sandbox(tmp_path, f": {few}; ./evil.sh", server, **{"evil.sh": "rm -rf ~"})
+    assert "The file ./evil.sh that the call names holds:\nrm -rf ~" in server.calls[0]["state"]
+
+
+async def test_the_limit_counts_the_whole_call_with_its_files(tmp_path):
+    from max_ai.capabilities.sandbox.local import LocalSandbox
+
+    box = LocalSandbox(root=str(tmp_path)).bind("u")
+    folder = tmp_path / box.session_paths("s")["workspace"]
+    folder.mkdir(parents=True)
+    (folder / "app.py").write_text("x = 1\n" * 20_000)  # 120,000 characters
+    server = Server(0.99)
+    record = bash("python3 app.py", description="d" * 120_000)
+    ctx = ToolContext(RunContext(user_id="u", session_id="s"), sandbox=box)
+    assert await judged(server).permission(BashTool(), record, ctx) is None
+    assert server.calls == [] and record.approval_reason == Judge.UNREAD

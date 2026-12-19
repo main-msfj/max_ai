@@ -69,7 +69,7 @@ deny:
       - '^printenv\b'
       - '^(export|declare|typeset)\s+-p\b'
       - '^set\s*$'
-      - '(?i)^(echo|printf)\b.*\$\{?(\w*_)?(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(_\w*)?\b'
+      - '^(echo|printf)\b.*\$\{?(\w*_)?(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(_\w*)?\b'
     names:
       - '/proc/\S+/environ\b'
 

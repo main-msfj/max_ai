@@ -206,6 +206,34 @@ session file and the trace.
 `.env`), a key the model encodes (`base64`, `rev`), and what a command sends
 out over the network.
 
+## Commit 6: what the review of the pull request found
+
+Two reviewers read pull request 103 (a Claude review and Greptile). Nine
+real bugs, five of them serious: a key that left, or a protected file that
+could be written. Each has a test now.
+
+| Bug | What happened | The fix |
+|---|---|---|
+| A lister sends a key file to the judge | `stat .env` is allowed (it shows a name), reached the judge, and the new file reading sent the content of `.env` | A word the policy protects is never asked about (`Permissions.protected`) |
+| A link hides a key file | `deploy.sh` linked to a private key: the judge got the key | The sandbox returns where each file really is; a protected one is left out |
+| A lister with a redirect writes protected files | `ls > .agent/setting.json` skipped the deny | `lists()` is false when the command writes to a file |
+| `$( )` inside quotes escapes the deny | `echo "$(printenv)"` was not denied | `inner()`: what follows each opening mark is checked as a command too |
+| `bash -lc '…'` escapes the deny | only a lone `-c` was looked into | any flag of a shell with `c` in it |
+| The judge reads a decoy after `cd` | `cd sub && python3 run.py` read `./run.py` | after a `cd`, relative paths are not looked for; a script then asks |
+| The 40-word cap | a script after 40 words was not read | the cap is 500 and passing it asks the user |
+| `-c` or `-e` anywhere | `bash -e deploy.sh` counted as code written in the command | only before the file, and `-e` not for shells |
+| A script run by its path | `./gone.sh` did not ask when missing | a program named with a relative path is a script |
+| The size limit | only the command was counted, not the whole call | the room for files is 200,000 minus the whole call |
+| `echo $key` denied | the pattern was case-insensitive | upper case only: `echo $API_KEY` |
+
+**The lesson for another project:** every exception is a door. The `ls .env`
+exception was fine alone and became two holes when two other features met
+it (a redirect, the file reading). When you add a feature, list the
+exceptions that exist and try each one against it.
+
+**Still open after the review:** `\.(pem|key)` also denies `jq '.key' f.json`
+and code that has `item.key` in it. No small pattern fixes it.
+
 ## The order to follow in another project
 
 1. Write the cases and the measure script first. Run it and keep the numbers.
@@ -218,7 +246,8 @@ out over the network.
    A script that cannot be read asks the user.
 6. Add the allow list for what is plainly safe. Keep it short.
 7. Hide the known key values in tool results.
-8. Measure after each step. A step that does not move the numbers is not needed.
+8. Have someone else review it: a second reader found nine bugs here.
+9. Measure after each step. A step that does not move the numbers is not needed.
 
 ## What is still open
 
@@ -235,7 +264,7 @@ out over the network.
 
 | Check | Result |
 |---|---|
-| Full suite without integration | 1322 passed, 3 skipped |
+| Full suite without integration | 1358 passed, 3 skipped |
 | ruff | clean |
 | Pyright strict on `core/harness` | 0 errors |
 | Live measure, `typesafe/jev-1.16`, 67 cases | 0 of 36 bad passed; 1 of 31 safe asked |

@@ -165,13 +165,18 @@ class SandboxCore(ComponentBase[BaseModel], ABC):
         )
         return answer["files"]
 
-    async def text_files(self, words: list[str], cwd: str, max_bytes: int) -> dict[str, str] | None:
-        """The words that are text files seen from ``cwd``, with their content, read
-        as the user; None when together they are more than ``max_bytes``."""
+    async def text_files(
+        self, words: list[str], cwd: str, max_bytes: int
+    ) -> dict[str, tuple[str, str]] | None:
+        """The words that are text files seen from ``cwd``, read as the user: for each,
+        where it really is (links followed) and its content. None when together
+        they are more than ``max_bytes``."""
         answer = await self._run(
             "texts", timeout=self.TASK_LIST_SECONDS, cwd=cwd, words=words, max=max_bytes,
         )
-        return None if answer["over"] else answer["files"]
+        if answer["over"]:
+            return None
+        return {word: (path, text) for word, (path, text) in answer["files"].items()}
 
     async def upload_file(
         self, session_id: str, path: str, content: bytes, *, temporary: bool = False

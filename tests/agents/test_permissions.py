@@ -414,3 +414,55 @@ def test_a_quoted_nothing_is_no_command_and_breaks_nothing():
     assert rules.decide("bash", {"command": "ls && ''"}).action is Action.NONE
     assert rules.refuses("allow", "bash('')") is None
     assert rules.refuses("allow", "bash(echo '')") is None
+
+
+# -------- what the review of the pull request found -----------------------------------------
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Showing a name is fine; writing through it to a protected file is not.
+        "ls > .agent/setting.json",
+        "ls >> ~/.ssh/authorized_keys",
+        "stat -c 'mode: always-approve' . > ~/.max_ai/permissions/user.yml",
+        # A command built while it runs is checked inside quotes too.
+        'echo "$(printenv)"',
+        'x="$(sudo ls)"',
+        'echo "`printenv`"',
+        'cat <<< "$(cat "$(echo .env)")"',
+        # A shell given its text with more flags than -c.
+        "bash -lc printenv",
+        "sh -ec 'sudo ls'",
+    ],
+)
+def test_the_policy_denies_what_the_review_found(command):
+    assert Permissions().decide("bash", {"command": command}).action is DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $key", 'echo "$token"', "printf '%s\\n' \"$password\"",  # ordinary variables, not keys
+        'git commit -m "fix (see issue) sudo prompt"',  # a bracket in a text opens no command
+        'echo "$(date) sudo is needed"',  # what follows the command built is text again
+        'echo "`date` sudo x"',
+        "ls .env", "stat .env",  # still only a name
+    ],
+)
+def test_the_fixes_of_the_review_deny_nothing_more(command):
+    assert Permissions().decide("bash", {"command": command}).action is not DENY
+
+
+@pytest.mark.parametrize(
+    ("command", "scripts"),
+    [
+        ("bash -e deploy.sh", ["deploy.sh"]),  # -e of a shell is a flag, not its code
+        ("python3 app.py -c x", ["app.py"]),  # a flag after the file is the script's own
+        ("python3 -c 'print(1)' app.py", []),
+        ("node -e 'x()'", []),
+        ("bash -lc 'python3 a.py'", ["a.py"]),
+        ("./deploy.sh prod", ["./deploy.sh"]),
+        ("A=1 tools/run.sh && /bin/ls", ["tools/run.sh"]),  # a program of the system is not one
+    ],
+)
+def test_the_files_a_command_runs(command, scripts):
+    assert Permissions().scripts("bash", command) == scripts

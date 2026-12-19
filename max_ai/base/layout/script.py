@@ -662,9 +662,10 @@ def files(request: Json) -> Json:
 
 
 def texts(request: Json) -> Json:
-    """The words of ``words`` that are text files, seen from ``cwd``, with
-    their content. ``over``: together they are more than ``max`` bytes."""
-    found: dict[str, str] = {}
+    """The words of ``words`` that are text files, seen from ``cwd``: where each
+    one really is, links followed, and its content. ``over``: together they
+    are more than ``max`` bytes."""
+    found: dict[str, list[str]] = {}
     words: list[str] = request["words"]
     cwd: str = request["cwd"]
     left: int = request["max"]
@@ -684,7 +685,7 @@ def texts(request: Json) -> Json:
         # 3. One byte more than is left is enough to know it is too much.
         if len(data) > left:
             return {"files": found, "over": True}
-        found[word] = data.decode(errors="replace")
+        found[word] = [os.path.realpath(full), data.decode(errors="replace")]
         left -= len(data)
     return {"files": found, "over": False}
 
