@@ -22,10 +22,12 @@ Last updated: 2026-12-19.
   adds; the judge reads the call whole (over 200 KB the user is asked) and
   the text files a command names, which the sandbox finds; an `allow` list in
   the policy runs without the judge (`ls`, `pytest`, `git commit`…). Left:
-  - [ ] `\.(pem|key)` in `key_files` also denies `jq '.key' f.json` and
-    inline code with `item.key`: no small pattern fixes it. A command built
-    while it runs is also looked for inside single quotes, where it is only
-    text: `git commit -m 'document $(printenv)'` is denied.
+  - [ ] Denied though harmless: `item.key` or `.data.key` in inline code or
+    in `jq` looks like a file of keys (`jq '.key'` alone is fine). A command
+    built while it runs is also looked for inside single quotes, where it is
+    only text: `git commit -m 'document $(printenv)'`. Telling a real single
+    quote from one inside double quotes, a heredoc or a comment needs a
+    parser of bash: a short rule here lets `"$(echo '"')$(printenv)'"` through.
   - [ ] Known, not fixed: a text file named like an interpreter and run after
     a `cd` (`cd tools && ./python3 -c '…'`) is not read for the judge.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,

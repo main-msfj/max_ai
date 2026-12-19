@@ -473,7 +473,8 @@ def test_the_files_a_command_runs(command, scripts):
 
 # -------- a rule too wide to follow ---------------------------------------------------------
 WIDE = ["bash", "bash(python3:*)", "bash(python3 -c:*)", "bash(bash -lc:*)", "bash(timeout 5:*)",
-        "bash(env python3:*)", "bash(/usr/bin/python3 -u:*)", "bash(env FOO=1 node:*)"]
+        "bash(env python3:*)", "bash(/usr/bin/python3 -u:*)", "bash(env FOO=1 node:*)",
+        "*", "ba*", "bash(timeout 5s:*)", "bash(timeout 0.5:*)", "bash(nice -n 10 timeout 2m:*)"]
 NARROW = ["bash(python3 -m build:*)", "bash(timeout 60 pytest:*)", "bash(python3 scripts/run.py)",
           "bash(npm test:*)", "write_file", "devops__*", "bash(python3)"]
 
@@ -483,7 +484,8 @@ def test_an_allow_rule_that_would_let_any_code_run_is_not_followed(rule):
     rules = Permissions(rules={"allow": [rule]})
     assert rules.refuses("allow", rule) == Permissions.WHY_WIDE
     for command in ("python3 clean.py", "python3 -c 'import shutil'", "bash -lc 'make x'", "timeout 5 make x",
-                    "env python3 a.py", "/usr/bin/python3 -u a.py", "env FOO=1 node a.js"):
+                    "env python3 a.py", "/usr/bin/python3 -u a.py", "env FOO=1 node a.js",
+                    "timeout 5s python3 task.py", "timeout 0.5 make x", "nice -n 10 timeout 2m make x"):
         assert rules.decide("bash", {"command": command}).action is DEFAULT, command
 
 
@@ -499,3 +501,19 @@ def test_a_narrow_rule_next_to_a_wide_one_still_counts():
     assert rules.decide("bash", {"command": "python3 other.py"}).action is DEFAULT
     # In ask and deny a wide rule only asks or denies more: it is kept.
     assert Permissions().refuses("deny", "bash") is None and Permissions().refuses("ask", "bash(python3:*)") is None
+
+
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [
+        ("jq '.key' f.json", DEFAULT),  # a field of JSON, not a file
+        ("jq -r .key f.json", DEFAULT),
+        ("cat server.key", DENY),
+        ("cat certs/*.pem", DENY),
+        ("cat cert[12].pem", DENY),
+        ("openssl rsa -in my-site.key", DENY),
+        ("cp {a,b}.key /tmp", DENY),
+    ],
+)
+def test_a_file_of_keys_has_a_name_before_its_ending(command, decision):
+    assert Permissions().decide("bash", {"command": command}).action is decision

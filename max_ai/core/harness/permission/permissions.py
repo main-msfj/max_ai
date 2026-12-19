@@ -62,6 +62,7 @@ class Permissions:
     SHELL_TEXT: t.ClassVar[str] = r"-[a-zA-Z]*c[a-zA-Z]*"  # the flag a shell is given its text with: -c, -lc
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
+    AMOUNT: t.ClassVar[str] = r"\d+(\.\d+)?[a-zA-Z]?"  # what a wrapper is given: 5, 0.5, 5s, 10m
     WHY_WIDE: t.ClassVar[str] = (
         "this rule would let any code run without the judge: allow the exact command, "
         "or use the mode always-approve"
@@ -140,20 +141,18 @@ class Permissions:
         names no program of its own, only interpreters, commands that run another,
         flags and numbers (``bash(python3:*)``, ``bash(timeout 5:*)``)."""
         name, _, pattern = rule.partition("(")
-        if name.strip() != self.BASH:
-            return False
-        # 1. bash with no pattern: every command.
+        # 1. bash with no pattern, also by a name with wildcards (``*``, ``ba*``): every command.
         if not pattern:
-            return True
-        # 2. Only a prefix can be wide: an exact command is what the user saw.
+            return fnmatch.fnmatchcase(self.BASH, name.strip())
+        # 2. Only a prefix of bash can be wide: an exact command is what the user saw.
         start = pattern.removesuffix(")")
-        if not start.endswith(self.PREFIX):
+        if name.strip() != self.BASH or not start.endswith(self.PREFIX):
             return False
         # 3. Nothing in it says what runs.
         free = {*self.policy.never_kept, *self.policy.wrappers}
         return all(
             word.rpartition("/")[2] in free or word.startswith("-")
-            or word.isdigit() or re.fullmatch(r"\w+=.*", word)
+            or re.fullmatch(self.AMOUNT, word) or re.fullmatch(r"\w+=.*", word)
             for word in start.removesuffix(self.PREFIX).split()
         )
 

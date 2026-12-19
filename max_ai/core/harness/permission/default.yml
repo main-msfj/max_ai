@@ -55,7 +55,8 @@ deny:
     why: it reads, copies or sends a file of keys
     names:
       - '(^|[\s/''\"=<>@])\.env(\.(?!example|sample|template)[\w-]+)?($|[\s''\";|&)<>])'
-      - '\.(pem|key)($|[\s''\";|&)<>])'
+      # A name before the dot (server.key, *.pem): ``.key`` alone is a field of JSON.
+      - '[\w*?\]}-]\.(pem|key)($|[\s''\";|&)<>])'
       - '\bid_(rsa|ed25519|ecdsa)\b(?!\.pub)'
       - '(^|[\s/''\"=<>@])credentials(\.json)?($|[\s''\";|&)<>])'
       - '(^|[\s/''\"=<>@])\.(netrc|npmrc|pypirc|git-credentials)\b'
