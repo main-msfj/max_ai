@@ -3,6 +3,7 @@ with what a company's own file adds to it."""
 
 import re
 import typing as t
+from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
@@ -33,11 +34,14 @@ class PermissionPolicy(BaseModel):
     DEFAULT: t.ClassVar[Path] = Path(__file__).with_name("default.yml")
     DENY: t.ClassVar[str] = "deny"
     SKILL: t.ClassVar[str] = "{skill}"  # stands for the folder of a skill in a trusted pattern
+    REDACTED: t.ClassVar[str] = "<redacted:{name}>"  # what the model reads in place of a key
+    SECRET_MIN_CHARS: t.ClassVar[int] = 8  # a shorter value (1, true, dev) is in any text
     WHY_OURS: t.ClassVar[str] = "the group {name} of deny is the harness's own: give yours another name"
 
     mode: PermissionMode | None = None  # set: every user gets it, whatever they chose
     denied_tools: list[str]  # names: tools that never run
     deny: dict[str, DenyGroup]  # by group: never run
+    secret_names: list[str]  # patterns: names of variables whose value is hidden in results
     trusted: list[str]  # patterns: scripts of the skills, run without asking
     allow: list[str]  # first words of a command: run without asking and without the judge
     readers: list[str]  # names: kept as a prefix by "always allow"
@@ -55,6 +59,8 @@ class PermissionPolicy(BaseModel):
             self._names[name] = [self._compile(name, pattern) for pattern in group.names]
         for pattern in self.trusted:
             self._compile("trusted", pattern.replace(self.SKILL, "skill"))
+        for pattern in self.secret_names:
+            self._compile("secret_names", pattern)
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> t.Self:
@@ -98,6 +104,22 @@ class PermissionPolicy(BaseModel):
             if named or any(pattern.search(command) for pattern in self._commands[name] for command in commands):
                 return group.why
         return None
+
+    def secret(self, name: str) -> bool:
+        """Whether the variable ``name`` holds a key, by its name."""
+        return any(re.search(pattern, name) for pattern in self.secret_names)
+
+    def hide(self, text: str, variables: Mapping[str, str]) -> str:
+        """``text`` without the values of the keys in ``variables``: each one
+        becomes its name. Only the exact values, of the variables named as a key."""
+        secrets = {
+            name: value for name, value in variables.items()
+            if self.secret(name) and len(value) >= self.SECRET_MIN_CHARS
+        }
+        # The longest first: one key may be the start of another.
+        for name, value in sorted(secrets.items(), key=lambda item: -len(item[1])):
+            text = text.replace(value, self.REDACTED.format(name=name))
+        return text
 
     @staticmethod
     def _text(source: Path) -> str:

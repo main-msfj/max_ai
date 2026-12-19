@@ -18,6 +18,7 @@ from ....errors.middleware import StopRun
 from ....types.run_context import RunContext
 from ...messages import Message
 from ...middleware.chain import MiddlewareChain
+from ..permission import PermissionPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ class HarnessLoopHook(LoopHook):
         mcp: MCPClientManager | None = None,
         a2a: A2AClientManager | None = None,
         keeper: AnyClient | None = None,  # the model that keeps the memory; None = the agent's
+        policy: PermissionPolicy | None = None,  # the agent's; it says which variables hold a key
         warn_before: int = 3,
         max_repeats: int = 3,
     ) -> None:
@@ -71,6 +73,7 @@ class HarnessLoopHook(LoopHook):
         self.mcp = mcp
         self.a2a = a2a
         self.keeper = keeper
+        self.policy = policy or PermissionPolicy.load()
 
     async def refresh_memory(self, ctx: RunContext) -> None:
         """Read the memory index again; also called when a session opens."""
@@ -211,9 +214,11 @@ class HarnessLoopHook(LoopHook):
             if task is None:
                 notes.append(self.BACKGROUND_GONE.format(id=task_id, command=command) + self.BACKGROUND_AGAIN)
                 continue
+            # What it printed goes to the model without the keys the sandbox gave it.
+            output = self.policy.hide(task.output, self.sandbox.environment())
             note = self.BACKGROUND_ENDED.format(
                 state=TaskOutputTool.state(task), command=command,
-                output=task.output or "(it printed nothing)",
+                output=output or "(it printed nothing)",
             )
             # Cut, lost or failed: the user decides whether it runs again.
             if task.state in (TaskStatus.CAP, TaskStatus.LOST) or task.code:

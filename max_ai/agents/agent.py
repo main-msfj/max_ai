@@ -576,7 +576,8 @@ class Agent(ComponentBase[AgentSpec]):
             # The model that writes the summaries also keeps the memory at compaction.
             keeper = getattr(self._loop.compaction, "client", None)
             loop_hook = HarnessLoopHook(
-                memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper
+                memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper,
+                policy=self.policy.policy,
             )
             dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation)
             self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher

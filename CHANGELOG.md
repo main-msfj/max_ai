@@ -48,6 +48,8 @@ describes the code as it is now.
   model may let a call that would ask run without asking. It reads the call
   whole and the text files a bash command names. The policy's `allow` list
   (`ls`, `pytest`, `git commit`…) runs without it.
+- The values of the keys given to the sandbox are hidden in what tools return
+  (`<redacted:NAME>`).
 - Clients: `OpenAIChatCompletionClient`, `OpenAIResponsesClient`,
   `OpenRouterChatCompletionClient` and `AnthropicClient`. Configs store the
   env var name of the API key, never the key.

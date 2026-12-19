@@ -1,5 +1,6 @@
 """Around each tool: who decides whether a call runs."""
 
+import json
 import logging
 import typing as t
 
@@ -8,7 +9,7 @@ from ....config import setting
 from ....errors.sandbox import SandboxError
 from ....types.permission import PermissionMode
 from ....types.run_context import RunContext
-from ....types.tool_call import ToolCallRecord
+from ....types.tool_call import ToolCallRecord, ToolResult
 from ...messages import HARNESS_SOURCE, UserMessage
 from ...tool.hook import ToolHook
 from ..permission import Action, AgentPolicy, Judge, Permissions
@@ -92,6 +93,29 @@ class HarnessToolHook(ToolHook):
         record.approval_reason = self.judge.note(safe, record.parameters)
         logger.info("%s: %s", record.approval_reason, record.id)
         return True if self.judge.passes(safe) else None
+
+    async def after(
+        self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult
+    ) -> ToolResult:
+        # Before it is cut or saved: the copy in the sandbox has no key either.
+        return await super().after(tool, record, tool_ctx, self.hide(result, tool_ctx))
+
+    async def failed(
+        self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult
+    ) -> ToolResult:
+        return await super().failed(tool, record, tool_ctx, self.hide(result, tool_ctx))
+
+    def hide(self, result: ToolResult, tool_ctx: ToolContext) -> ToolResult:
+        """``result`` without the values of the keys the sandbox gives its commands."""
+        box = tool_ctx.sandbox
+        field = "result" if result.success else "error"
+        value: t.Any = getattr(result, field)
+        if box is None or value is None:
+            return result
+        # A result with no key in it stays as the tool gave it, text or not.
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+        hidden = self.permissions.policy.hide(text, box.environment())
+        return result if hidden == text else result.model_copy(update={field: hidden})
 
     async def named_files(self, record: ToolCallRecord, tool_ctx: ToolContext) -> dict[str, str] | None:
         """The text files a bash command names, for the judge. None: a script it runs

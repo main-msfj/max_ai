@@ -26,8 +26,8 @@ Last updated: 2026-12-19.
     what a script imports. A large data file named in a command asks the user.
   - [ ] A user's wide `allow` (`bash(python3:*)`, `bash(timeout:*)`) runs
     without the judge: decide whether `auto` drops such rules.
-  - [ ] A deny pattern sees only what is written: `print(os.environ)` in a
-    script is not seen. Hide the values of the keys in what tools return.
+  - [ ] The values of the keys are hidden in what tools return and in what a
+    background task printed, but not a key the harness never had.
   - [ ] Measure again with more and harder cases
     (`scripts/measure_judge.py`).
 - [>] **Sandbox in Azure Container Apps (ACA)**: `AcaSandbox` is built and

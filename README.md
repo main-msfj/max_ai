@@ -446,6 +446,17 @@ the user's last message to OpenRouter (the description and the message cut at
 4,000 characters). A file of keys never goes: the policy denies a call that
 names one before the judge is asked.
 
+**Keys hidden in results** (`permission/policy.py`, `hide`): a key can come back in what a
+tool returns without the call naming it (`grep -r KEY .`, a script that prints
+`os.environ`). Before the model gets a result or an error, the exact values of
+the variables the sandbox gives its commands (`extra_env` and the user's own)
+whose name looks like a key (`secret_names` in the policy: KEY, TOKEN, SECRET,
+PASSWORD…) become `<redacted:NAME>`; the copy saved of a long result and
+what a background task printed too. It knows only those values: a key of a
+file the harness never had, one the model encodes (`base64`) and what a
+command sends out over the network are not covered. The log a task leaves in
+the sandbox keeps what the task printed.
+
 **Memory at compaction** (`hook/loop.py`): when messages leave the window, a model
 extracts up to 5 facts the user stated about themselves or their work and saves
 them to the memory (`HARNESS_MEMORY_AT_COMPACTION=false` turns it off).

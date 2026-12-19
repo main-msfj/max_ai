@@ -85,6 +85,11 @@ deny:
 trusted:
   - '^python3?\s+{skill}/(?!\S*\.\.)[\w./-]+\.py(\s|$)'
 
+# Names of the variables given to the sandbox that hold a key (regex, searched
+# in the name). Their values are hidden in what every tool returns.
+secret_names:
+  - '(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)'
+
 # ============ WHAT RUNS WITHOUT ASKING ============
 # The first words of a bash command. One that starts so runs in every mode,
 # with no question and no judge: nobody looks at it. Not when it writes to a
