@@ -38,10 +38,18 @@ describes the code as it is now.
 - Permissions: `AgentPolicy` with the developer's rules and the user's own
   (`allow` / `ask` / `deny`) and three modes (`ask`, `auto`, `always-approve`).
   The host loads and saves the user's as YAML; "always allow" adds a rule
-  through `agent.approve(..., always=True)`. The harness's own deny list is
-  lifted by nothing.
+  through `agent.approve(..., always=True)`. The policy of the harness
+  (`default.yml`) is lifted by nothing: what takes over the machine, deletes
+  everything, changes the agent's own folders, reads a file of keys or prints
+  the environment never runs, in any mode, and the model is told why. A
+  company's own file only adds to it. Nothing else is "always asked": the mode
+  decides.
 - Optional judge (`HARNESS_JUDGE_MODEL`, mode `auto`): an OpenRouter decisions
-  model may let a call that would ask run without asking.
+  model may let a call that would ask run without asking. It reads the call
+  whole and the text files a bash command names. The policy's `allow` list
+  (`ls`, `pytest`, `git commit`…) runs without it.
+- The values of the keys given to the sandbox are hidden in what tools return
+  (`<redacted:NAME>`).
 - Clients: `OpenAIChatCompletionClient`, `OpenAIResponsesClient`,
   `OpenRouterChatCompletionClient` and `AnthropicClient`. Configs store the
   env var name of the API key, never the key.

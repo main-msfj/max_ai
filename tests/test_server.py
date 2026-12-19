@@ -128,7 +128,7 @@ async def test_a_call_that_waits_is_approved_once_and_the_turn_goes_on(tmp_path)
 
 
 async def test_a_denied_call_does_not_run(tmp_path):
-    async with serving(tmp_path, bash("touch made"), say("ok")) as (_, http, listener):
+    async with serving(tmp_path, bash("cp /dev/null made"), say("ok")) as (_, http, listener):
         await http.post("/sessions/s1/messages", json={"text": "run it"})
         await listener.until("waiting")
         await http.post("/sessions/s1/approve", json={"call_id": "c1", "approve": False})

@@ -126,7 +126,7 @@ async def test_always_allow_keeps_the_rule_in_the_users_permissions(tmp_path):
     app = make_app(tmp_path, [BashTool()])
     ctx = RunContext(user_id="u")
     records = [ToolCallRecord(id=i, tool_name="bash", parameters={"command": c, "description": "d"})
-               for i, c in (("a", "ls src"), ("b", "ls tests"), ("c", "rm notes.txt"))]
+               for i, c in (("a", "ls src"), ("b", "ls tests"), ("c", "python3 app.py"))]
     for record in records:
         ctx.tool_state.add(record)
     first, second, other = records
@@ -140,7 +140,7 @@ async def test_always_allow_keeps_the_rule_in_the_users_permissions(tmp_path):
             await pilot.pause(0.05)
             if other.is_pending_approval and not second.is_pending_approval:
                 break
-        # The next ls is covered by the prefix; rm still asks, with no "always".
+        # The next ls is covered by the prefix; code the model wrote still asks, with no "always".
         assert not first.is_pending_approval and not second.is_pending_approval
         assert not worker.done() and other.is_pending_approval
         await pilot.press("2")  # No, deny

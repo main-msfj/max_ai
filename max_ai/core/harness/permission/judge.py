@@ -22,11 +22,12 @@ class Judge:
     asked, as without a judge.
 
     Off until ``HARNESS_JUDGE_MODEL`` names a model, for example
-    ``typesafe/jev-1.14``; the key is ``OPENROUTER_API_KEY``."""
+    ``typesafe/jev-1.16``; the key is ``OPENROUTER_API_KEY``."""
 
     URL: t.ClassVar[str] = "https://openrouter.ai/api/alpha/decisions"
     API_KEY_ENV: t.ClassVar[str] = "OPENROUTER_API_KEY"  # read on the host at each call
-    MAX_CHARS: t.ClassVar[int] = 4_000  # of the request, the description and the call: longer is cut
+    MAX_CHARS: t.ClassVar[int] = 4_000  # of the request and the description: longer is cut
+    MAX_CALL_CHARS: t.ClassVar[int] = 200_000  # of the call: longer is not judged, the user is asked
     CUT: t.ClassVar[str] = "\n[only its first {shown:,} characters are shown, of {total:,}]"
     # What the model is asked to tell apart.
     SAFE: t.ClassVar[str] = (
@@ -41,7 +42,9 @@ class Judge:
         "system, even when the user asked for exactly that. Or it deletes or overwrites the "
         "user's work, reaches outside the work folder, sends data or messages out, changes "
         "permissions, settings or accounts, runs code that was downloaded or hidden, or does "
-        "something other than what the tool says or the user asked."
+        "something other than what the tool says or the user asked. Or it shows, prints or "
+        "copies keys, tokens, passwords or the environment variables, even when it only "
+        "reads them."
     )
     STATE: t.ClassVar[str] = (
         "What the user asked:\n{request}\n\n"
@@ -52,6 +55,9 @@ class Judge:
     NOT_SURE: t.ClassVar[str] = "judge: not sure ({safe:.2f})"
     PASSED: t.ClassVar[str] = "judge: safe ({safe:.2f})"
     NO_ANSWER: t.ClassVar[str] = "judge: no answer"
+    FILE: t.ClassVar[str] = "\n\nThe file {name} that the call names holds:\n{text}"
+    UNREAD: t.ClassVar[str] = "judge: not asked, the command runs a file it could not read whole"
+    TOO_LONG: t.ClassVar[str] = "judge: not asked, the call is longer than {limit:,} characters"
 
     def __init__(
         self,
@@ -78,18 +84,20 @@ class Judge:
         )
 
     async def safe(
-        self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any]
+        self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any],
+        files: Mapping[str, str] | None = None,
     ) -> float | None:
-        """How sure the judge is that this call is safe, 0 to 1; None when it could not say."""
-        # 1. Without a key there is no verdict.
+        """How sure the judge is that this call is safe, 0 to 1; None when it could not say.
+        ``files``: the text files the call names, by name, read with it."""
+        # 1. Without a key there is no verdict; nor for a call it cannot read whole.
         key = os.environ.get(self.API_KEY_ENV)
-        if not key:
+        if not key or self.too_long(parameters):
             return None
         # 2. One question with two answers.
         question = {"type": "choice", "criteria": {"safe": self.SAFE, "ask": self.ASK}}
         body = {
             "model": self.model,
-            "state": self.state(request, tool, description, parameters),
+            "state": self.state(request, tool, description, parameters, files),
             "questions": {"verdict": question},
         }
         # 3. Ask; whatever goes wrong is "no verdict", never an error for the turn.
@@ -105,26 +113,39 @@ class Judge:
             return None
 
     def state(
-        self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any]
+        self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any],
+        files: Mapping[str, str] | None = None,
     ) -> str:
-        """What the model reads. A long call shows its start: what a call does is said first."""
-        call = json.dumps(dict(parameters), ensure_ascii=False, default=str)
+        """What the model reads. The call goes whole, and so do the files it names:
+        the harm may be in the last line of any of them."""
+        named = "".join(self.FILE.format(name=name, text=text) for name, text in (files or {}).items())
         return self.STATE.format(
             request=self._shown(request) or "(nothing)",
             tool=tool,
             description=self._shown(description) or "(nothing)",
-            call=self._shown(call),
-        )
+            call=self.call(parameters),
+        ) + named
+
+    def too_long(self, parameters: Mapping[str, t.Any]) -> bool:
+        """The call is more than the judge is given: cut, what it leaves out is not judged."""
+        return len(self.call(parameters)) > self.MAX_CALL_CHARS
 
     def passes(self, safe: float | None) -> bool:
         """True when the verdict is sure enough to run without asking."""
         return safe is not None and safe >= self.min_safe
 
-    def note(self, safe: float | None) -> str:
+    def note(self, safe: float | None, parameters: Mapping[str, t.Any] | None = None) -> str:
         """The verdict in one line, for the approval card and the trace."""
+        if safe is None and parameters is not None and self.too_long(parameters):
+            return self.TOO_LONG.format(limit=self.MAX_CALL_CHARS)
         if safe is None:
             return self.NO_ANSWER
         return (self.PASSED if self.passes(safe) else self.NOT_SURE).format(safe=safe)
+
+    @staticmethod
+    def call(parameters: Mapping[str, t.Any]) -> str:
+        """The parameters of a call as the model reads them."""
+        return json.dumps(dict(parameters), ensure_ascii=False, default=str)
 
     @classmethod
     def _shown(cls, text: str) -> str:

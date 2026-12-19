@@ -43,59 +43,77 @@ def chose(mode: PermissionMode) -> AgentPolicy:
     return AgentPolicy(permission=UserPermissions(mode=mode))
 
 
-async def decided(mode: PermissionMode, command: str, *, isolated: bool = False, server: Sure | None = None):
+async def decided(mode: PermissionMode, command: str, *, server: Sure | None = None):
     """What a hook in ``mode`` answers for a bash command, with ``RULES`` and a sure judge."""
     judge = Judge("m", transport=httpx.MockTransport(server or Sure()))
     policy = AgentPolicy(permission=UserPermissions(mode=mode, **RULES))
-    hook = HarnessToolHook(policy=policy, judge=judge, isolated=isolated)
+    hook = HarnessToolHook(policy=policy, judge=judge)
     record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": command})
     return await hook.permission(BashTool(), record, ToolContext(RunContext(user_id="u", session_id="s")))
 
 
 @pytest.mark.parametrize(
-    ("command", "ask", "auto", "always", "always_isolated"),
+    ("command", "ask", "auto", "always"),
     [
-        ("sudo ls", DENIED, DENIED, DENIED, DENIED),  # denied by the harness
-        ("wget http://x", DENIED, DENIED, DENIED, DENIED),  # denied by the user
-        ("rm notes.md", ASKED, ASKED, ASKED, RUN),  # dangerous: runs only where the sandbox isolates
-        ("pytest -q", ASKED, ASKED, RUN, RUN),  # the user's own ask
-        ("git status --short", RUN, RUN, RUN, RUN),  # allowed
-        ("ls -la", ASKED, RUN, RUN, RUN),  # no rule, and bash asks: the judge in auto
-        ("cat .env", ASKED, ASKED, ASKED, ASKED),  # a file of keys: asked in every mode
-        ("cat ../setting.json", ASKED, ASKED, ASKED, ASKED),  # the settings too
+        ("sudo ls", DENIED, DENIED, DENIED),  # denied by the policy
+        ("cat .env", DENIED, DENIED, DENIED),  # a file of keys: never read, in any mode
+        ("cat ../setting.json", DENIED, DENIED, DENIED),  # the settings too
+        ("printenv", DENIED, DENIED, DENIED),
+        ("wget http://x", DENIED, DENIED, DENIED),  # denied by the user
+        ("pytest -q", ASKED, ASKED, RUN),  # the user's own ask
+        ("git status --short", RUN, RUN, RUN),  # allowed
+        ("ls -la", RUN, RUN, RUN),  # allowed by the policy: it only reads
+        ("ls .env", RUN, RUN, RUN),  # it only shows the name
+        ("make build", ASKED, RUN, RUN),  # no rule, and bash asks: the judge in auto
+        ("rm notes.md", ASKED, RUN, RUN),  # deleting has no rule of its own: the mode decides
+        ("git push --force", ASKED, RUN, RUN),
+        ("python3 app.py", ASKED, ASKED, RUN),  # a file the judge cannot see is asked in auto
+        ("python3 -c 'print(1)'", ASKED, RUN, RUN),  # code written in the command: the judge reads it
+        ("echo $(date)", ASKED, RUN, RUN),
     ],
 )
-async def test_each_mode_does_this_with_what_the_rules_say(command, ask, auto, always, always_isolated):
+async def test_each_mode_does_this_with_what_the_rules_say(command, ask, auto, always):
     assert await decided(ASK, command) is ask
     assert await decided(AUTO, command) is auto
     assert await decided(ALWAYS, command) is always
-    assert await decided(ALWAYS, command, isolated=True) is always_isolated
 
 
 async def test_the_judge_is_asked_only_in_auto():
     server = Sure()
     for mode in (ASK, ALWAYS):
-        await decided(mode, "ls -la", server=server)
+        await decided(mode, "make build", server=server)
     assert server.calls == 0
-    await decided(AUTO, "ls -la", server=server)
+    await decided(AUTO, "make build", server=server)
     assert server.calls == 1
 
 
 async def test_auto_without_a_judge_asks_as_the_mode_ask_does():
     hook = HarnessToolHook(policy=chose(AUTO))
     assert hook.judge is None
-    record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": "ls -la"})
+    record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": "make build"})
     context = ToolContext(RunContext(user_id="u", session_id="s"))
     assert await hook.permission(BashTool(), record, context) is ASKED
 
 
-async def test_a_file_of_keys_is_asked_in_always_approve_whatever_the_tool():
-    hook = HarnessToolHook(policy=chose(ALWAYS), isolated=True)
+async def test_a_file_of_keys_is_denied_in_always_approve_whatever_the_tool():
+    hook = HarnessToolHook(policy=chose(ALWAYS))
     context = ToolContext(RunContext(user_id="u", session_id="s"))
     keys = ToolCallRecord(id="c1", tool_name="read_file", parameters={"path": ".env"})
     notes = ToolCallRecord(id="c2", tool_name="read_file", parameters={"path": "notes.md"})
-    assert await hook.permission(ReadFileTool(), keys, context) is ASKED
+    assert await hook.permission(ReadFileTool(), keys, context) is DENIED
+    # The model is told why, and what to do instead.
+    assert "it reads, copies or sends a file of keys" in (keys.approval_reason or "")
+    assert "Do the task in a way that does not need it" in (keys.approval_reason or "")
     assert await hook.permission(ReadFileTool(), notes, context) is RUN
+
+
+async def test_a_group_a_company_adds_is_denied_with_its_own_reason():
+    added = "deny:\n  publishing:\n    why: it publishes to the outside\n    commands: ['^npm\\s+publish\\b']\n"
+    hook = HarnessToolHook(policy=AgentPolicy(policy=added, permission=UserPermissions(mode=ALWAYS)))
+    record = ToolCallRecord(id="c1", tool_name="bash", parameters={"command": "cd app && npm publish"})
+    context = ToolContext(RunContext(user_id="u", session_id="s"))
+    assert await hook.permission(BashTool(), record, context) is DENIED
+    assert "the policy does not allow it: it publishes to the outside" in (record.approval_reason or "")
 
 
 def test_a_user_who_chose_nothing_starts_in_ask_and_the_mode_of_the_policy_always_wins():
@@ -122,8 +140,8 @@ async def test_the_agent_gives_its_policy_to_the_hook_and_never_stores_it(tmp_pa
     box = await agent._sandbox(ctx)
     hook = (await agent._dispatcher(await agent._registry(), box, ctx, HarnessLoopHook())).hook
     assert isinstance(hook, HarnessToolHook)
-    assert hook.mode is ALWAYS and hook.isolated is False  # a local sandbox does not isolate
-    assert hook.permissions.skills == []  # so no script is trusted
+    assert hook.mode is ALWAYS
+    assert hook.permissions.skills == []  # a local sandbox does not isolate: no script is trusted
     # The rules are the user's own object: nothing is read from the sandbox.
     assert hook.permissions.rules is agent.policy.permission
     await agent.close()
@@ -168,7 +186,7 @@ async def test_a_change_of_mode_reaches_the_turn_that_is_running():
 
 async def test_the_model_is_told_why_the_rules_denied_a_call():
     policy = AgentPolicy(permission=UserPermissions(deny=["bash(wget*)"]))
-    for command, why in (("sudo ls", "sudo takes over"), ("wget http://x", "a rule of the user denies it")):
+    for command, why in (("sudo ls", "the policy does not allow it: it takes over"), ("wget http://x", "a rule of the user denies it")):
         record = ToolCallRecord(tool_name="bash", parameters={"command": command, "description": "d"})
         dispatcher = ToolDispatcher(ToolRegistry([BashTool()]), hook=HarnessToolHook(policy=policy), open_sandbox=never)
         result = await dispatcher.dispatch(record, RunContext(user_id="u", session_id="s"))

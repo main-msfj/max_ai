@@ -1,16 +1,18 @@
 """Around each tool: who decides whether a call runs."""
 
+import json
 import logging
 import typing as t
 
 from ....base.tools import CoreTool, ToolContext
 from ....config import setting
+from ....errors.sandbox import SandboxError
 from ....types.permission import PermissionMode
 from ....types.run_context import RunContext
-from ....types.tool_call import ToolCallRecord
+from ....types.tool_call import ToolCallRecord, ToolResult
 from ...messages import HARNESS_SOURCE, UserMessage
 from ...tool.hook import ToolHook
-from ..permission import Action, AgentPolicy, Judge, Permissions, Source
+from ..permission import Action, AgentPolicy, Judge, Permissions
 
 logger = logging.getLogger(__name__)
 
@@ -19,14 +21,14 @@ CHARS_PER_TOKEN = 3  # measured: 2.2 (terminal, JSON) to 4.2 (prose, code)
 
 
 class HarnessToolHook(ToolHook):
-    """Around each tool: the rules decide the permission; a call without a rule
-    that would ask goes to the judge when there is one."""
+    """Around each tool: the policy and the user's rules decide the permission;
+    a call without a rule that would ask goes to the judge when there is one."""
 
-    # What the model reads of a call the rules deny.
+    # What the model reads of a call the policy or the user's rules deny.
     DENIED: t.ClassVar[str] = (
-        "This call was denied and nothing ran. Reason: {reason}. Do not repeat it or "
-        "write it another way to get around this. Go on without it, or tell the user "
-        "what you could not do."
+        "This call was denied and nothing ran. Reason: {reason}. Do not repeat it and do "
+        "not write the same thing another way to get around this. Do the task in a way "
+        "that does not need it, or tell the user what you could not do."
     )
 
     def __init__(
@@ -36,7 +38,6 @@ class HarnessToolHook(ToolHook):
         policy: AgentPolicy | None = None,  # the agent's; without one, the harness's own and no user rules
         skills: list[str] | None = None,  # the folders of the skills whose scripts are trusted
         judge: Judge | None = None,  # as given; without one, what the settings ask for
-        isolated: bool = False,  # the sandbox keeps a command away from the host's own files
         context_window: int = 128_000,  # of the model, in tokens
     ) -> None:
         self.max_result_chars = max(
@@ -48,7 +49,6 @@ class HarnessToolHook(ToolHook):
         self.permissions = Permissions(self.policy.policy, self.policy.permission, skills)
         self.judge = judge or Judge.configured()
         self.agent = agent
-        self.isolated = isolated
 
     @property
     def mode(self) -> PermissionMode:
@@ -59,17 +59,14 @@ class HarnessToolHook(ToolHook):
         self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext
     ) -> bool | None:
         always = self.mode is PermissionMode.ALWAYS_APPROVE
-        # 1. What the rules deny never runs, in any mode.
+        # 1. What the policy or the user's rules deny never runs, in any mode.
         verdict = self.permissions.decide(record.tool_name, record.parameters)
         if verdict.action is Action.DENY:
             record.approval_reason = self.DENIED.format(reason=verdict.reason)  # said to the model
             return False
-        # 2. What the rules ask. In always-approve the user's own ask is not asked, and
-        #    what the harness calls dangerous runs only where the sandbox isolates; a
-        #    call that names the settings or a file of keys is asked in every mode.
+        # 2. What the user's own rules ask: asked, but not in always-approve.
         if verdict.action is Action.ASK:
-            guarded = self.permissions.guarded(Permissions.target(record.parameters))
-            if always and not guarded and (verdict.source is Source.USER or self.isolated):
+            if always:
                 return True
             record.approval_reason = verdict.reason  # said to the user with the question
             return None
@@ -84,17 +81,72 @@ class HarnessToolHook(ToolHook):
             return True
         if self.mode is PermissionMode.ASK or self.judge is None:
             return None
-        # 5. auto. What "always" may not keep (an interpreter, a wrapper, a loop)
-        #    runs code the judge cannot see: it is asked.
-        if not self.permissions.can_be_kept(record.tool_name, record.parameters):
+        # 5. auto. The judge also reads the files the command names: a script is code too.
+        files = await self.named_files(record, tool_ctx)
+        if files is None:
+            record.approval_reason = Judge.UNREAD
             return None
-        # 6. The judge may take the question away, never add one.
+        # 6. The judge reads the call whole and may take the question away, never add one.
         safe = await self.judge.safe(
-            self.last_request(tool_ctx.run_context), record.tool_name, tool.description, record.parameters
+            self.last_request(tool_ctx.run_context), record.tool_name, tool.description, record.parameters, files
         )
-        record.approval_reason = self.judge.note(safe)
+        record.approval_reason = self.judge.note(safe, record.parameters)
         logger.info("%s: %s", record.approval_reason, record.id)
         return True if self.judge.passes(safe) else None
+
+    async def after(
+        self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult
+    ) -> ToolResult:
+        # Before it is cut or saved: the copy in the sandbox has no key either.
+        return await super().after(tool, record, tool_ctx, self.hide(result, tool_ctx))
+
+    async def failed(
+        self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult
+    ) -> ToolResult:
+        return await super().failed(tool, record, tool_ctx, self.hide(result, tool_ctx))
+
+    def hide(self, result: ToolResult, tool_ctx: ToolContext) -> ToolResult:
+        """``result`` without the values of the keys the sandbox gives its commands."""
+        box = tool_ctx.sandbox
+        field = "result" if result.success else "error"
+        value: t.Any = getattr(result, field)
+        if box is None or value is None:
+            return result
+        # A result with no key in it stays as the tool gave it, text or not.
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+        hidden = self.permissions.policy.hide(text, box.environment())
+        return result if hidden == text else result.model_copy(update={field: hidden})
+
+    async def named_files(self, record: ToolCallRecord, tool_ctx: ToolContext) -> dict[str, str] | None:
+        """The text files a bash command names, for the judge. None: a file it runs
+        could not be read, or with the call they are more than the judge is given."""
+        rules = self.permissions
+        target = Permissions.target(record.parameters)
+        scripts = rules.scripts(record.tool_name, target)
+        # 1. A file the policy protects is never read, whoever names it.
+        words = [word for word in rules.words(record.tool_name, target) if not rules.protected(word)]
+        # 2. After a cd a relative path is somewhere else: it is not looked for here.
+        if rules.moves(record.tool_name, target):
+            words = [word for word in words if word.startswith(("/", "~"))]
+        # 3. Nowhere to look, or more words than are asked about.
+        box = tool_ctx.sandbox
+        if box is None or not words:
+            return None if scripts else {}
+        if len(words) > Permissions.WORDS_MAX:
+            return None
+        # 4. The sandbox says which words are text files, seen from where bash is.
+        cwd = tool_ctx.run_context.cwd or box.session_paths(tool_ctx.session_id)["workspace"]
+        room = Judge.MAX_CALL_CHARS - len(Judge.call(record.parameters))
+        try:
+            found = await box.text_files(words, cwd, max(0, room))
+        except SandboxError:
+            return None
+        if found is None:
+            return None
+        # 5. A link to a protected file is that file: left out. A file the command
+        #    runs that was not read: the user is asked.
+        files = {word: text for word, (path, text) in found.items() if not rules.protected(path)}
+        return None if any(script not in files for script in scripts) else files
 
     @staticmethod
     def last_request(ctx: RunContext) -> str:

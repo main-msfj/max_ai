@@ -681,13 +681,8 @@ class MaxAIApp(App[None]):
             note += "; no judge model is set (HARNESS_JUDGE_MODEL), so it asks as ask does"
         if mode is PermissionMode.ALWAYS_APPROVE:
             box = self.agent.sandbox
-            isolated = box is not None and box.isolated
-            note += (
-                "; dangerous commands run too, inside the sandbox" if isolated
-                else "; dangerous commands (rm, git push --force…) are still asked: "
-                "this sandbox is your own machine"
-            )
-            note += "; a file of keys is always asked"
+            if box is None or not box.isolated:
+                note += "; commands run on your own machine"
         return note
 
     async def _set_mode(self, mode: PermissionMode) -> None:
