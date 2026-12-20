@@ -8,18 +8,20 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from rich.style import Style
 from rich.text import Text
 from textual import events, on
 from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import Static
 
+from ...capabilities.tools.spawn_agent import SpawnAgentTool
 from ...core.event_type import CoreEvent, ModelResponseEvent, ToolCallEvent, ToolCallResponseEvent
 from ...core.tool.display import result_text, tool_label, tool_summary
 from ...types.tool_call import ToolResult
 from .blocks import FoldBlock, _k  # pyright: ignore[reportPrivateUsage]
 from .panel import Entry, Tabs
-from .theme import DIM, ERROR, MUTED, PRIMARY, SUCCESS, TEXT
+from .theme import DIM, ELEMENT, ERROR, MUTED, PRIMARY, SUCCESS, TEXT
 
 SPINNER = "○○●●"  # the same turn as a tool's block
 
@@ -42,17 +44,20 @@ class Helper:
     TASK_CHARS = 70  # of the task, in a line
 
     task: str
+    title: str = ""  # what it does in a few words, as the model said it
     started: float = field(default_factory=time.monotonic)
     steps: dict[str, Step] = field(default_factory=dict[str, Step])
     ended: float | None = None
     ok: bool = True
     answer: str = ""
     tokens: int = 0  # in and out, of all its model calls
+    calls: int = 0  # model calls it made: each one sends its prompt and tools again
 
     def take(self, event: CoreEvent) -> None:
         """Something the helper did: its tool calls are kept, its tokens counted."""
         if isinstance(event, ModelResponseEvent) and event.usage is not None:
             self.tokens += event.usage.tokens_input + event.usage.tokens_output
+            self.calls += 1
             return
         if isinstance(event, ToolCallEvent):
             self.steps[event.tool_call_id] = Step(
@@ -80,8 +85,17 @@ class Helper:
 
     @property
     def short(self) -> str:
-        """The first line of its task."""
-        return (self.task.strip().splitlines() or [""])[0]
+        """Its title; the first line of its task when it has none."""
+        return self.title.strip() or (self.task.strip().splitlines() or [""])[0]
+
+    @property
+    def state(self) -> str:
+        """In a word: working, done, stopped (by the user) or did not finish."""
+        if self.running:
+            return "working"
+        if self.ok:
+            return "done"
+        return "stopped" if SpawnAgentTool.STOPPED_BY_USER in self.answer else "did not finish"
 
     @property
     def running(self) -> bool:
@@ -89,10 +103,12 @@ class Helper:
 
     @property
     def count(self) -> str:
-        """``3 tools · 6s · 12.4k tokens``."""
+        """``3 tools · 6s · 4 calls · 12.4k tokens``: the tokens are the sum of its calls."""
         seconds = int((self.ended or time.monotonic()) - self.started)
         tools = f"{len(self.steps)} tool{'' if len(self.steps) == 1 else 's'} · {seconds}s"
-        return f"{tools} · {_k(self.tokens)} tokens" if self.tokens else tools
+        if not self.tokens:
+            return tools
+        return f"{tools} · {self.calls} call{'' if self.calls == 1 else 's'} · {_k(self.tokens)} tokens"
 
     def dot(self, frame: int | None) -> Text:
         """Its circle; ``frame`` None: one that does not turn, for the window."""
@@ -116,12 +132,12 @@ class Helper:
             text.append(step.title, style=f"bold {TEXT}")
             text.append(f"  {step.summary}", style=MUTED)
             text.append(f"    {step.note}\n" if step.note else "\n", style=ERROR)
-        state = "working" if self.running else "done" if self.ok else "did not finish"
-        text.append(f"{state} · {self.count}", style=DIM)
+        text.append(f"{self.state} · {self.count}", style=DIM)
         return text
 
-    def entry(self) -> Entry:
-        """Its row in the window, and at the right its task, steps and answer."""
+    def entry(self, call_id: str) -> Entry:
+        """Its row in the window, and at the right its task, steps and answer.
+        Enter on one that works stops it."""
         # The time first: tasks often begin alike, and the row is cut at its end.
         row = self.dot(None)
         row.append(f"{self.count.split(' · ')[1]:>4}  ", style=DIM)
@@ -133,7 +149,7 @@ class Helper:
         detail.append_text(self.steps_text())
         detail.append("\n\nANSWER\n", style=f"bold {DIM}")
         detail.append(self.answer.strip() or "(still working)", style=TEXT if self.answer else DIM)
-        return Entry(row, detail)
+        return Entry(row, detail, key=call_id if self.running else "")
 
     @staticmethod
     def bar(helpers: list[Helper], frame: int) -> Text:
@@ -149,8 +165,9 @@ class Helper:
         return line
 
     @classmethod
-    def tabs(cls, helpers: list[Helper]) -> Tabs:
-        return {cls.TAB: [helper.entry() for helper in helpers]}
+    def tabs(cls, helpers: dict[str, Helper]) -> Tabs:
+        """The window's one tab; ``helpers`` by the call that started each."""
+        return {cls.TAB: [helper.entry(call_id) for call_id, helper in helpers.items()]}
 
 
 class HelperBlock(FoldBlock):
@@ -164,14 +181,23 @@ class HelperBlock(FoldBlock):
     HelperBlock > .body {{ padding: 0 0 0 2; }}
     """
 
-    def __init__(self, helper: Helper) -> None:
+    STOP = " stop "  # the button next to a helper that works
+
+    def __init__(self, helper: Helper, call_id: str = "") -> None:
         super().__init__()
         self.helper = helper
+        self.call_id = call_id  # the spawn_agent call that started it: what ``stop`` names
         self.frame = 0
         self.add_class("-collapsed")
 
     def _header(self) -> Text:
-        return self._fold_hint(self.helper.header(self.frame))
+        header = self._fold_hint(self.helper.header(self.frame))
+        # While it works: a button that stops it alone, as tool blocks have theirs.
+        if self.helper.running and self.call_id:
+            click = Style.from_meta({"@click": f"app.stop_helper({self.call_id!r})"})
+            header.append("   ")
+            header.append(self.STOP, style=Style(color=TEXT, bgcolor=ELEMENT, bold=True) + click)
+        return header
 
     def _body(self) -> Text:
         return self.helper.steps_text()
@@ -181,6 +207,9 @@ class HelperBlock(FoldBlock):
         # FoldBlock's own handler folds it; here the click is only kept from
         # reaching the block of all the agents, which would fold them all.
         event.stop()
+        # On its stop button it is only that: the block stays as it was.
+        if event.style.meta.get("@click"):
+            event.prevent_default()
 
     def tick(self, frame: int) -> None:
         """The circle turns; the steps are drawn again only when they changed."""
@@ -214,8 +243,8 @@ class HelpersBlock(Vertical):
         yield Static(self._title(), classes="title")
         yield Vertical(classes="agents")
 
-    async def add(self, helper: Helper) -> None:
-        block = HelperBlock(helper)
+    async def add(self, helper: Helper, call_id: str) -> None:
+        block = HelperBlock(helper, call_id)
         self.blocks.append(block)
         await self.query_one(".agents", Vertical).mount(block)
         self.tick(self.frame)

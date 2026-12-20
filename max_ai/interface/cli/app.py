@@ -626,7 +626,7 @@ class MaxAIApp(App[None]):
         screen = self.screen
         if screen is not self._helpers_window or not isinstance(screen, PanelScreen) or not screen.is_attached:
             return
-        old, new = screen.tabs[Helper.TAB], Helper.tabs(helpers)[Helper.TAB]
+        old, new = screen.tabs[Helper.TAB], Helper.tabs(self._helpers)[Helper.TAB]
         screen.tabs = {Helper.TAB: new}
         rows = screen.query_one(OptionList)
         if len(old) != len(new):
@@ -650,11 +650,18 @@ class MaxAIApp(App[None]):
         if not self._helpers or isinstance(self.screen, PanelScreen):
             return
         row = len(self._helpers) - 1
-        screen = PanelScreen("Agents", Helper.tabs(list(self._helpers.values())))
+        screen = PanelScreen(
+            "Agents", Helper.tabs(self._helpers), hint="enter stops one that works", on_pick=self._stop_helper,
+        )
         self._helpers_window = screen
         self._info().hide()
         self.push_screen(screen)
         screen.call_after_refresh(lambda: screen.show(Helper.TAB, row))
+
+    async def _stop_helper(self, call_id: str) -> Tabs:
+        """Enter on a helper that works: it alone is stopped, and the turn goes on."""
+        self.server.stop_helper(self.talk, call_id)
+        return Helper.tabs(self._helpers)
 
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:
@@ -1045,6 +1052,10 @@ class MaxAIApp(App[None]):
         elif self.talk.busy:
             self._interrupting = True
             self._stopping = asyncio.ensure_future(self.server.stop(self.talk))
+
+    def action_stop_helper(self, call_id: str) -> None:
+        """The stop button of one helper: it alone is stopped, and the turn goes on."""
+        self.server.stop_helper(self.talk, call_id)
 
     def action_send_to_background(self) -> None:
         # Only a command the turn waits for can go; it goes on and the turn too.
@@ -1911,7 +1922,9 @@ class MaxAIApp(App[None]):
             # A helper: a block like any tool's, that opens to its steps.
             if event.tool_name == _SPAWN:
                 if event.tool_call_id not in self._helpers:
-                    helper = Helper(str(event.parameters.get("task") or ""))
+                    helper = Helper(
+                        str(event.parameters.get("task") or ""), str(event.parameters.get("description") or ""),
+                    )
                     self._helpers[event.tool_call_id] = helper
                     # One block for all the helpers of the turn.
                     block = self._helpers_block
@@ -1919,7 +1932,7 @@ class MaxAIApp(App[None]):
                         block = self._helpers_block = HelpersBlock()
                         self._helpers_blocks.append(block)
                         await self._mount(block)
-                    await block.add(helper)
+                    await block.add(helper, event.tool_call_id)
                     self._refresh_helpers()
                 return
             if event.tool_call_id in self._tools:
