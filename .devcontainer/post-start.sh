@@ -11,12 +11,13 @@ echo "Starting docker-infra..."
 
 # The infrastructure UIs run in other containers. Rejoin their networks after
 # a devcontainer recreation and expose them on this container's loopback so
-# VS Code can forward ordinary numeric ports.
+# VS Code can forward ordinary numeric ports. setsid: the proxy leaves this
+# script's group, or it is killed when the script ends.
 for network in max-ai-infra_capabilities max-ai-infra_observability; do
     if docker network inspect "$network" >/dev/null 2>&1; then
         docker network connect "$network" "$(hostname)" 2>/dev/null || true
     fi
 done
 pkill -f infra_port_forward.py 2>/dev/null || true
-nohup python3 /max_ai/.devcontainer/infra_port_forward.py \
+setsid nohup python3 /max_ai/.devcontainer/infra_port_forward.py \
     >> /tmp/max-ai-infra-port-forward.log 2>&1 < /dev/null &
