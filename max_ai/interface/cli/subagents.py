@@ -1,7 +1,7 @@
-"""The helpers the agent started (``spawn_agent``): a block in the chat that
+"""The subagents the agent started (``spawn_agent``): a block in the chat that
 opens to its steps, a bar over the prompt that stays while the chat moves,
 and a window with all of them. Kept in memory only: a conversation opened again shows what a
-helper answered, not its steps."""
+subagent answered, not its steps."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ SPINNER = "○○●●"  # the same turn as a tool's block
 
 @dataclass
 class Step:
-    """One tool call of a helper."""
+    """One tool call of a subagent."""
 
     title: str
     summary: str
@@ -37,8 +37,8 @@ class Step:
 
 
 @dataclass
-class Helper:
-    """One helper as the CLI knows it: its task, its steps so far and its answer."""
+class Subagent:
+    """One subagent as the CLI knows it: its task, its steps so far and its answer."""
 
     TAB = "Agents"
     TASK_CHARS = 70  # of the task, in a line
@@ -54,7 +54,7 @@ class Helper:
     calls: int = 0  # model calls it made: each one sends its prompt and tools again
 
     def take(self, event: CoreEvent) -> None:
-        """Something the helper did: its tool calls are kept, its tokens counted."""
+        """Something the subagent did: its tool calls are kept, its tokens counted."""
         if isinstance(event, ModelResponseEvent) and event.usage is not None:
             self.tokens += event.usage.tokens_input + event.usage.tokens_output
             self.calls += 1
@@ -78,7 +78,7 @@ class Helper:
         self.ended = time.monotonic()
         self.ok = result is not None and result.success
         self.answer = result_text(result) if result is not None else "interrupted"
-        # A step still open never ended: the helper was stopped.
+        # A step still open never ended: the subagent was stopped.
         for step in self.steps.values():
             if step.ok is None:
                 step.ok, step.note = False, "stopped"
@@ -152,10 +152,10 @@ class Helper:
         return Entry(row, detail, key=call_id if self.running else "")
 
     @staticmethod
-    def bar(helpers: list[Helper], frame: int) -> Text:
+    def bar(subagents: list[Subagent], frame: int) -> Text:
         """The line over the prompt: how many work and how many are done."""
-        working = sum(helper.running for helper in helpers)
-        done = len(helpers) - working
+        working = sum(subagent.running for subagent in subagents)
+        done = len(subagents) - working
         line = Text(SPINNER[frame % len(SPINNER)] + " " if working else "● ", style=f"bold {PRIMARY}")
         parts = [f"{working} agent{'' if working == 1 else 's'} working"] if working else []
         if done:
@@ -165,42 +165,42 @@ class Helper:
         return line
 
     @classmethod
-    def tabs(cls, helpers: dict[str, Helper]) -> Tabs:
-        """The window's one tab; ``helpers`` by the call that started each."""
-        return {cls.TAB: [helper.entry(call_id) for call_id, helper in helpers.items()]}
+    def tabs(cls, subagents: dict[str, Subagent]) -> Tabs:
+        """The window's one tab; ``subagents`` by the call that started each."""
+        return {cls.TAB: [subagent.entry(call_id) for call_id, subagent in subagents.items()]}
 
 
-class HelperBlock(FoldBlock):
-    """One helper under its turn's ``HelpersBlock``: its task in a line. A
+class SubagentBlock(FoldBlock):
+    """One subagent under its turn's ``SubagentsBlock``: its task in a line. A
     click opens its steps below, which follow it while it works."""
 
     DEFAULT_CSS = f"""
-    HelperBlock {{ border: none; padding: 0; margin: 0; }}
-    HelperBlock:hover {{ border: none; }}
-    HelperBlock > .header {{ color: {MUTED}; text-wrap: nowrap; text-overflow: ellipsis; }}
-    HelperBlock > .body {{ padding: 0 0 0 2; }}
+    SubagentBlock {{ border: none; padding: 0; margin: 0; }}
+    SubagentBlock:hover {{ border: none; }}
+    SubagentBlock > .header {{ color: {MUTED}; text-wrap: nowrap; text-overflow: ellipsis; }}
+    SubagentBlock > .body {{ padding: 0 0 0 2; }}
     """
 
-    STOP = "■ stop"  # the button next to a helper that works
+    STOP = "■ stop"  # the button next to a subagent that works
 
-    def __init__(self, helper: Helper, call_id: str = "") -> None:
+    def __init__(self, subagent: Subagent, call_id: str = "") -> None:
         super().__init__()
-        self.helper = helper
+        self.subagent = subagent
         self.call_id = call_id  # the spawn_agent call that started it: what ``stop`` names
         self.frame = 0
         self.add_class("-collapsed")
 
     def _header(self) -> Text:
-        header = self._fold_hint(self.helper.header(self.frame))
+        header = self._fold_hint(self.subagent.header(self.frame))
         # While it works: a button that stops it alone, as tool blocks have theirs.
-        if self.helper.running and self.call_id:
-            click = Style.from_meta({"@click": f"app.stop_helper({self.call_id!r})"})
+        if self.subagent.running and self.call_id:
+            click = Style.from_meta({"@click": f"app.stop_subagent({self.call_id!r})"})
             header.append("   ")
             header.append(self.STOP, style=Style(color=ERROR, dim=True, underline=False) + click)
         return header
 
     def _body(self) -> Text:
-        return self.helper.steps_text()
+        return self.subagent.steps_text()
 
     @on(events.Click)
     def keep_click(self, event: events.Click) -> None:
@@ -223,41 +223,41 @@ class HelperBlock(FoldBlock):
             body.update(steps)
 
 
-class HelpersBlock(Vertical):
-    """The helpers of one turn in the chat, at the level of any tool:
+class SubagentsBlock(Vertical):
+    """The subagents of one turn in the chat, at the level of any tool:
     ``● 3 agents``. A click opens one line for each, and each opens to its steps."""
 
     DEFAULT_CSS = f"""
-    HelpersBlock {{ height: auto; margin: 1 0 0 0; }}
-    HelpersBlock > .title {{ color: {MUTED}; }}
-    HelpersBlock > .agents {{ height: auto; padding: 0 0 0 2; }}
-    HelpersBlock.-collapsed > .agents {{ display: none; }}
+    SubagentsBlock {{ height: auto; margin: 1 0 0 0; }}
+    SubagentsBlock > .title {{ color: {MUTED}; }}
+    SubagentsBlock > .agents {{ height: auto; padding: 0 0 0 2; }}
+    SubagentsBlock.-collapsed > .agents {{ display: none; }}
     """
 
     def __init__(self) -> None:
         super().__init__(classes="-collapsed")
-        self.blocks: list[HelperBlock] = []
+        self.blocks: list[SubagentBlock] = []
         self.frame = 0
 
     def compose(self):  # noqa: ANN201 — as textual's own
         yield Static(self._title(), classes="title")
         yield Vertical(classes="agents")
 
-    async def add(self, helper: Helper, call_id: str) -> None:
-        block = HelperBlock(helper, call_id)
+    async def add(self, subagent: Subagent, call_id: str) -> None:
+        block = SubagentBlock(subagent, call_id)
         self.blocks.append(block)
         await self.query_one(".agents", Vertical).mount(block)
         self.tick(self.frame)
 
     def _title(self) -> Text:
-        helpers = [block.helper for block in self.blocks]
-        working = sum(helper.running for helper in helpers)
+        subagents = [block.subagent for block in self.blocks]
+        working = sum(subagent.running for subagent in subagents)
         if working:
             title = Text(SPINNER[self.frame % len(SPINNER)] + " ", style=f"bold {PRIMARY}")
         else:
-            title = Text("● ", style=f"bold {SUCCESS if all(helper.ok for helper in helpers) else ERROR}")
-        title.append(f"{len(helpers)} agent{'' if len(helpers) == 1 else 's'}", style=f"bold {TEXT}")
-        if working and len(helpers) > 1:
+            title = Text("● ", style=f"bold {SUCCESS if all(subagent.ok for subagent in subagents) else ERROR}")
+        title.append(f"{len(subagents)} agent{'' if len(subagents) == 1 else 's'}", style=f"bold {TEXT}")
+        if working and len(subagents) > 1:
             title.append(f"  {working} working", style=MUTED)
         arrow = "▸ expand" if self.has_class("-collapsed") else "▾ collapse"
         title.append(f"   {arrow}", style="dim")
@@ -277,11 +277,11 @@ class HelpersBlock(Vertical):
         self.tick(self.frame)
 
 
-class HelpersBar(Static):
-    """The bar over the prompt: a click opens the window of helpers."""
+class SubagentsBar(Static):
+    """The bar over the prompt: a click opens the window of subagents."""
 
     DEFAULT_CSS = f"""
-    HelpersBar {{ height: 1; color: {DIM}; text-wrap: nowrap; text-overflow: ellipsis; }}
+    SubagentsBar {{ height: 1; color: {DIM}; text-wrap: nowrap; text-overflow: ellipsis; }}
     """
 
     class Opened(Message):

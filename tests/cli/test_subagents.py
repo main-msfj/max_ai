@@ -1,4 +1,4 @@
-"""The helpers the agent starts: one block a turn in the chat that opens to
+"""The subagents the agent starts: one block a turn in the chat that opens to
 each one and its steps, a bar over the prompt that stays, and a window with all of them."""
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.interface.cli.app import MaxAIApp
 from max_ai.interface.cli.blocks import AssistantBlock, ToolBlock
-from max_ai.interface.cli.helpers import Helper, HelperBlock, HelpersBar, HelpersBlock
 from max_ai.interface.cli.panel import PanelScreen
+from max_ai.interface.cli.subagents import Subagent, SubagentBlock, SubagentsBar, SubagentsBlock
 from max_ai.types.tool_call import ToolResult
 from max_ai.types.tools import ToolApprovalMode
 from tests.cli.test_sessions import idle, say, texts
@@ -42,7 +42,7 @@ def spawn(call: str, description: str, task: str) -> AssistantMessage:
 
 async def test_the_agents_of_a_turn_are_one_block_a_bar_and_a_window(tmp_path):
     (tmp_path / "work").mkdir()
-    # The agent sends two helpers, one after the other; the first looks once.
+    # The agent sends two subagents, one after the other; the first looks once.
     client = FakeClient(
         spawn("s1", "Sales notes", "read the notes of sales\nand report"),
         asks("look", path="notes/sales"), says("three carts were left"),
@@ -54,25 +54,25 @@ async def test_the_agents_of_a_turn_are_one_block_a_bar_and_a_window(tmp_path):
     try:
         app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
         async with app.run_test(size=(140, 40)) as pilot:
-            bar = app.query_one("#helpers", HelpersBar)
+            bar = app.query_one("#subagents", SubagentsBar)
             assert not bar.display
             await say(app, pilot, "what do sales and support say?")
             await pilot.pause(0.3)
             # 1. In the chat: one folded block for both, as a tool's.
-            group = app.query_one(HelpersBlock)
+            group = app.query_one(SubagentsBlock)
             assert not app.query(ToolBlock) and group.has_class("-collapsed")
             title = group.query_one(".title", Static)
             assert "2 agents" in str(title.render()) and "expand" in str(title.render())
             # A click opens one line for each; a click on one opens its steps.
             await pilot.click(".title")
             await pilot.pause(0.2)
-            first, second = app.query(HelperBlock)
+            first, second = app.query(SubagentBlock)
             assert not group.has_class("-collapsed") and first.has_class("-collapsed")
             # Each says its short title, not its whole task.
             assert "Sales notes" in str(first.query_one(".header", Static).render())
             assert "read the notes" not in str(first.query_one(".header", Static).render())
             assert "Support notes" in str(second.query_one(".header", Static).render())
-            await pilot.click(HelperBlock)  # a real click: the first one
+            await pilot.click(SubagentBlock)  # a real click: the first one
             await pilot.pause(0.2)
             steps = first.query_one(".body", Static)
             # Its tokens are its own two model calls: 1,000 in and 100 out each.
@@ -81,20 +81,20 @@ async def test_the_agents_of_a_turn_are_one_block_a_bar_and_a_window(tmp_path):
             assert not group.has_class("-collapsed") and second.has_class("-collapsed")
             # A tick with nothing new draws the steps nowhere again: no blinking.
             drawn = steps.render()
-            app._refresh_helpers()
+            app._refresh_subagents()
             assert steps.render() is drawn
-            # What the helpers spent is in the turn's count: 3 calls of the agent, 3 of theirs.
+            # What the subagents spent is in the turn's count: 3 calls of the agent, 3 of theirs.
             assert app._tokens_input == 6000 and app._tokens_output == 600
             # 2. Over the prompt: the bar stays once the turn is over.
             assert bar.display and "2 agents done" in str(bar.render())
             # 3. A click on it opens the window: each one's task, steps and answer.
-            await pilot.click("#helpers")
+            await pilot.click("#subagents")
             await pilot.pause(0.3)
             assert isinstance(app.screen, PanelScreen)
             shown = app.screen.query_one("#panel-detail", Static)
             assert "read the notes of support" in str(shown.render()) and "41 tickets" in str(shown.render())
             drawn = shown.render()
-            app._refresh_helpers()
+            app._refresh_subagents()
             assert shown.render() is drawn
             await pilot.press("escape")
             await pilot.pause(0.3)
@@ -103,10 +103,10 @@ async def test_the_agents_of_a_turn_are_one_block_a_bar_and_a_window(tmp_path):
         await agent.close()
 
 
-def test_enter_stops_only_a_helper_that_works():
-    working, ended = Helper("task a", "Title a"), Helper("task b", "Title b")
+def test_enter_stops_only_a_subagent_that_works():
+    working, ended = Subagent("task a", "Title a"), Subagent("task b", "Title b")
     ended.finish(ToolResult.execution_error("c2", SpawnAgentTool.STOPPED_BY_USER))
-    first, second = Helper.tabs({"c1": working, "c2": ended})[Helper.TAB]
+    first, second = Subagent.tabs({"c1": working, "c2": ended})[Subagent.TAB]
     # The row of one that works has the call to stop; one that ended has none.
     assert first.key == "c1" and second.key == ""
     assert "Title a" in first.line.plain and "task a" in first.detail.plain
@@ -114,7 +114,7 @@ def test_enter_stops_only_a_helper_that_works():
 
 
 class Hangs(FakeClient):
-    """The parent starts one helper that never ends, then answers with what came back."""
+    """The parent starts one subagent that never ends, then answers with what came back."""
 
     async def complete(self, messages, tools, output_format):  # type: ignore[override]
         sent = str(messages)
@@ -124,7 +124,7 @@ class Hangs(FakeClient):
         return await super().complete(messages, tools, output_format)
 
 
-async def test_the_stop_button_stops_that_helper_and_the_turn_goes_on(tmp_path):
+async def test_the_stop_button_stops_that_subagent_and_the_turn_goes_on(tmp_path):
     (tmp_path / "work").mkdir()
     agent = Agent("demo", "d", "i", Hangs(), toolset=[SpawnAgentTool()], sandbox=LocalSandbox(str(tmp_path / "work")))
     try:
@@ -133,17 +133,17 @@ async def test_the_stop_button_stops_that_helper_and_the_turn_goes_on(tmp_path):
             app.query_one("#prompt").text = "go"
             await pilot.press("enter")
             await pilot.pause(1)
-            # The helper works: open the turn's agents, and its line has the button.
+            # The subagent works: open the turn's agents, and its line has the button.
             await pilot.click(".title")
             await pilot.pause(0.2)
-            block = app.query_one(HelperBlock)
+            block = app.query_one(SubagentBlock)
             header = block.query_one(".header", Static)
             line = str(header.render())
-            assert block.helper.running and "stop" in line
+            assert block.subagent.running and "stop" in line
             # A click on the button, not on the rest of the line.
             await pilot.click(header, offset=(line.index("stop") + 1, 0))
             await idle(app, pilot)
-            assert block.helper.state == "stopped" and block.has_class("-collapsed")
+            assert block.subagent.state == "stopped" and block.has_class("-collapsed")
             assert "stop " not in str(header.render())
             # The turn went on to its answer.
             assert "end" in texts(app, AssistantBlock)[-1]

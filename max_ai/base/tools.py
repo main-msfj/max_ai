@@ -59,7 +59,7 @@ class ToolContext:
         self.skills = tuple(skills)  # the skills loaded for this agent: only these are read
         self.to_background = asyncio.Event()  # set: stop waiting, what runs goes on by itself
         self.max_result_chars = max_result_chars  # more than this is cut by the harness
-        self.spawn = spawn  # starts a helper; None in a helper's own turn
+        self.spawn = spawn  # starts a subagent; None in a subagent's own turn
 
     @property
     def cancelled(self) -> bool:

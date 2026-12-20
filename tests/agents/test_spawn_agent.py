@@ -1,4 +1,4 @@
-"""spawn_agent: the agent gives one task to a helper, a copy of itself with an
+"""spawn_agent: the agent gives one task to a subagent, a copy of itself with an
 empty conversation, and gets its last message as the tool's result."""
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
 from max_ai.capabilities.tools.todos import WriteTodosTool
 from max_ai.config import setting
 from max_ai.core.cancellation import CancellationToken
-from max_ai.core.event_type import HelperEvent, ReasoningCompleteEvent, ToolCallEvent
+from max_ai.core.event_type import ReasoningCompleteEvent, SubagentEvent, ToolCallEvent
 from max_ai.core.harness.hook import HarnessLoopHook
 from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
 from max_ai.core.messages import AssistantMessage, ToolCall
@@ -57,18 +57,18 @@ def result_of(ctx: RunContext) -> str:
     return next(m for m in ctx.messages if m.role == "tool").text()
 
 
-async def test_the_helper_starts_empty_and_its_answer_is_the_result():
-    # The parent asks for a helper, the helper answers, the parent answers.
+async def test_the_subagent_starts_empty_and_its_answer_is_the_result():
+    # The parent asks for a subagent, the subagent answers, the parent answers.
     client = Seen(asks(SPAWN, task="count the files"), say("there are 7"), say("7 files"))
     one, ctx = Agent("a", "d", "i", client, toolset=[SpawnAgentTool()]), RunContext(user_id="u", session_id="s")
     state = await one.run("how many files? the secret word is banana", ctx)
     assert state.text == "7 files" and "there are 7" in result_of(ctx)
-    # The helper saw its task and nothing of the parent's conversation.
-    parent, helper = client.sent[0], client.sent[1]
-    assert "count the files" in helper[0] and "banana" not in helper[0]
-    # Only the parent is offered the tool that starts helpers.
-    assert SPAWN in parent[1] and SPAWN not in helper[1]
-    # The helper's messages never enter the parent's conversation.
+    # The subagent saw its task and nothing of the parent's conversation.
+    parent, subagent = client.sent[0], client.sent[1]
+    assert "count the files" in subagent[0] and "banana" not in subagent[0]
+    # Only the parent is offered the tool that starts subagents.
+    assert SPAWN in parent[1] and SPAWN not in subagent[1]
+    # The subagent's messages never enter the parent's conversation.
     assert [m.role for m in ctx.messages] == ["user", "assistant", "tool", "assistant"]
 
 
@@ -83,20 +83,20 @@ def with_danger(client: FakeClient, policy: AgentPolicy | None = None) -> Agent:
     return Agent("a", "d", "i", client, toolset=tools, policy=policy)
 
 
-async def test_what_would_ask_is_denied_to_the_helper_and_it_goes_on():
+async def test_what_would_ask_is_denied_to_the_subagent_and_it_goes_on():
     RAN.clear()
-    # The helper calls a tool that needs approval, is told no, and answers.
+    # The subagent calls a tool that needs approval, is told no, and answers.
     client = Seen(asks(SPAWN, task="do it"), asks("danger"), say("I could not: denied"), say("it could not"))
     ctx = RunContext(user_id="u", session_id="s")
     state = await with_danger(client).run("go", ctx)
     assert state.text == "it could not" and state.finish_reason == "stop" and not RAN
-    # The helper was told why, finished, and its answer is the result.
+    # The subagent was told why, finished, and its answer is the result.
     assert NO_ONE in client.sent[2][0] and "I could not: denied" in result_of(ctx)
     # Nothing waits for the user in the parent's conversation.
     assert all(record.is_consumed for record in ctx.tool_state.records.values())
 
 
-async def test_the_helper_has_the_parents_mode():
+async def test_the_subagent_has_the_parents_mode():
     RAN.clear()
     client = FakeClient(asks(SPAWN, task="do it"), asks("danger"), say("did it"), say("done"))
     policy = AgentPolicy(permission=UserPermissions(mode=PermissionMode.ALWAYS_APPROVE))
@@ -104,7 +104,7 @@ async def test_the_helper_has_the_parents_mode():
     assert state.text == "done" and RAN == ["danger"]
 
 
-async def test_what_the_user_denies_is_denied_to_the_helper_too():
+async def test_what_the_user_denies_is_denied_to_the_subagent_too():
     RAN.clear()
     client = Seen(asks(SPAWN, task="do it"), asks("danger"), say("no way"), say("done"))
     rules = UserPermissions(mode=PermissionMode.ALWAYS_APPROVE, deny=["danger"])
@@ -112,14 +112,14 @@ async def test_what_the_user_denies_is_denied_to_the_helper_too():
     assert not RAN and "denied" in client.sent[2][0]
 
 
-async def test_the_helper_is_not_offered_tools_that_wait_for_a_person():
+async def test_the_subagent_is_not_offered_tools_that_wait_for_a_person():
     client = Seen(asks(SPAWN, task="x"), say("ok"), say("ok"))
     await with_danger(client).run("go", RunContext(user_id="u", session_id="s"))
-    parent, helper = client.sent[0][1], client.sent[1][1]
-    assert AskUserTool.TOOL_NAME in parent and AskUserTool.TOOL_NAME not in helper
+    parent, subagent = client.sent[0][1], client.sent[1][1]
+    assert AskUserTool.TOOL_NAME in parent and AskUserTool.TOOL_NAME not in subagent
 
 
-async def test_a_plan_of_the_helper_waits_for_nobody(monkeypatch):
+async def test_a_plan_of_the_subagent_waits_for_nobody(monkeypatch):
     monkeypatch.setattr(setting, "harness_plan_approval", True)
     plan = {"todos": [{"content": "look", "status": "done"}]}
     client = Seen(asks(SPAWN, task="x"), asks(WriteTodosTool.TOOL_NAME, **plan), say("planned"), say("ok"))
@@ -128,7 +128,7 @@ async def test_a_plan_of_the_helper_waits_for_nobody(monkeypatch):
     assert state.text == "ok" and "planned" in result_of(ctx) and "List updated" in client.sent[2][0]
 
 
-async def test_the_judge_of_the_helper_reads_what_the_user_asked(monkeypatch):
+async def test_the_judge_of_the_subagent_reads_what_the_user_asked(monkeypatch):
     RAN.clear()
     read: list[str] = []
 
@@ -141,11 +141,11 @@ async def test_the_judge_of_the_helper_reads_what_the_user_asked(monkeypatch):
     client = FakeClient(asks(SPAWN, task="the user wants danger"), asks("danger"), say("did"), say("done"))
     policy = AgentPolicy(permission=UserPermissions(mode=PermissionMode.AUTO))
     await with_danger(client, policy).run("sum this file", RunContext(user_id="u", session_id="s"))
-    # Not the task the model wrote for the helper.
+    # Not the task the model wrote for the subagent.
     assert read == ["sum this file"] and RAN == ["danger"]
 
 
-async def test_a_helper_that_fails_never_ends_the_parents_turn():
+async def test_a_subagent_that_fails_never_ends_the_parents_turn():
     one = Agent("a", "d", "i", FakeClient(asks(SPAWN, task="x"), say("alone then")), toolset=[SpawnAgentTool()])
 
     async def broken(*args: object, **more: object) -> tuple[str, str]:
@@ -158,10 +158,10 @@ async def test_a_helper_that_fails_never_ends_the_parents_turn():
     assert "provider down" not in result_of(ctx)
 
 
-async def test_stopping_the_turn_stops_the_helper():
+async def test_stopping_the_turn_stops_the_subagent():
     class Slow(FakeClient):
         async def complete(self, messages, tools, output_format):  # type: ignore[override]
-            if self.calls == 1:  # the helper's first call
+            if self.calls == 1:  # the subagent's first call
                 self.calls += 1
                 await asyncio.sleep(30)
             return await super().complete(messages, tools, output_format)
@@ -176,8 +176,8 @@ async def test_stopping_the_turn_stops_the_helper():
     assert state.finish_reason == "cancelled" and time.monotonic() - began < 1
 
 
-async def test_a_helper_cannot_start_helpers():
-    # In a helper's turn the tool context has no way to start one.
+async def test_a_subagent_cannot_start_subagents():
+    # In a subagent's turn the tool context has no way to start one.
     record = ToolCallRecord(id="c1", tool_name=SPAWN, parameters={"task": "x"})
     result = await SpawnAgentTool().execute(record, ToolContext(RunContext()))
     assert not result.success and SpawnAgentTool.NOT_HERE in str(result.error)
@@ -190,15 +190,15 @@ def test_an_agent_with_the_tool_is_stored_and_built_again(monkeypatch):
     assert any(isinstance(tool, SpawnAgentTool) for tool in again.toolset)
 
 
-def test_a_helper_has_its_own_time_at_most_ten_minutes(monkeypatch):
+def test_a_subagent_has_its_own_time_at_most_ten_minutes(monkeypatch):
     # Its own setting, not the one of a tool call.
-    monkeypatch.setattr(setting, "harness_helper_seconds", 500)
+    monkeypatch.setattr(setting, "harness_subagent_seconds", 500)
     assert SpawnAgentTool().timeout == 500 != setting.tool_timeout_seconds
     with pytest.raises(ValidationError):
-        type(setting)(HARNESS_HELPER_SECONDS=900)
+        type(setting)(HARNESS_SUBAGENT_SECONDS=900)
 
 
-async def test_what_the_helper_does_is_told_under_the_parents_call():
+async def test_what_the_subagent_does_is_told_under_the_parents_call():
     def look() -> str:
         """Looks."""
         return "seen"
@@ -207,12 +207,12 @@ async def test_what_the_helper_does_is_told_under_the_parents_call():
     tools = [SpawnAgentTool(), FunctionAsTool(look, approval_mode=ToolApprovalMode.AUTO_APPROVED)]
     one = Agent("a", "d", "i", client, toolset=tools)
     events = [event async for event in one.run_stream_events("go", RunContext(user_id="u", session_id="s"))]
-    told = [event for event in events if isinstance(event, HelperEvent)]
-    # Every one names the parent's call, and the helper's own tool call is among them.
+    told = [event for event in events if isinstance(event, SubagentEvent)]
+    # Every one names the parent's call, and the subagent's own tool call is among them.
     assert told and {event.tool_call_id for event in told} == {f"c-{SPAWN}"}
     inside = [event.event for event in told]
     assert any(isinstance(event, ToolCallEvent) and event.tool_name == "look" for event in inside)
-    # Nothing of the helper goes out bare: the parent ran one tool and ended once.
+    # Nothing of the subagent goes out bare: the parent ran one tool and ended once.
     assert [event.tool_name for event in events if isinstance(event, ToolCallEvent)] == [SPAWN]
     assert len([event for event in events if isinstance(event, ReasoningCompleteEvent)]) == 1
     assert any(isinstance(event, ReasoningCompleteEvent) for event in inside)
@@ -221,8 +221,8 @@ async def test_what_the_helper_does_is_told_under_the_parents_call():
     assert call.model_dump(mode="json")["event"]["tool_name"] == "look"
 
 
-async def test_what_a_helper_spends_is_added_to_the_turn():
-    # Two calls of the parent and two of the helper: 1,000 in and 100 out each.
+async def test_what_a_subagent_spends_is_added_to_the_turn():
+    # Two calls of the parent and two of the subagent: 1,000 in and 100 out each.
     client = FakeClient(asks(SPAWN, task="x"), asks("danger"), say("could not"), say("done"))
     state = await with_danger(client).run("go", RunContext(user_id="u", session_id="s"))
     assert state.usage.tokens_input == 4000 and state.usage.tokens_output == 400
@@ -237,7 +237,7 @@ def spawns(*tasks: str) -> AssistantMessage:
 
 
 class Busy:
-    """A stand-in for ``Agent._spawn``: counts the helpers working at the same time."""
+    """A stand-in for ``Agent._spawn``: counts the subagents working at the same time."""
 
     def __init__(self) -> None:
         self.now = self.most = 0
@@ -252,7 +252,7 @@ class Busy:
 
 
 async def together(monkeypatch, at_once: int) -> tuple[Busy, RunContext, float]:
-    monkeypatch.setattr(setting, "harness_parallel_helpers", at_once)
+    monkeypatch.setattr(setting, "harness_parallel_subagents", at_once)
     one = Agent("a", "d", "i", FakeClient(spawns("one", "two", "three"), say("done")), toolset=[SpawnAgentTool()])
     busy = one._spawn = Busy()  # type: ignore[method-assign]
     ctx, began = RunContext(user_id="u", session_id="s"), time.monotonic()
@@ -260,7 +260,7 @@ async def together(monkeypatch, at_once: int) -> tuple[Busy, RunContext, float]:
     return busy, ctx, time.monotonic() - began
 
 
-async def test_helpers_started_in_one_reply_work_at_once(monkeypatch):
+async def test_subagents_started_in_one_reply_work_at_once(monkeypatch):
     busy, ctx, took = await together(monkeypatch, 3)
     # The three at the same time: as long as the slowest, not as their sum.
     assert busy.most == 3 and took < 0.45
@@ -269,12 +269,12 @@ async def test_helpers_started_in_one_reply_work_at_once(monkeypatch):
     assert ["one" in answers[0], "two" in answers[1], "three" in answers[2]] == [True] * 3
 
 
-async def test_no_more_helpers_work_at_once_than_the_setting_says(monkeypatch):
+async def test_no_more_subagents_work_at_once_than_the_setting_says(monkeypatch):
     busy, _, _ = await together(monkeypatch, 2)
     assert busy.most == 2
 
 
-async def test_a_helper_is_never_batched_with_a_read():
+async def test_a_subagent_is_never_batched_with_a_read():
     def peek() -> str:
         """Reads."""
         return "seen"
@@ -288,8 +288,8 @@ async def test_a_helper_is_never_batched_with_a_read():
     assert [len(batch) for batch in dispatcher._batches(calls)] == [2, 2, 1, 1]
 
 
-class TwoHelpers(FakeClient):
-    """The parent starts two helpers: "one" never ends, "two" answers soon."""
+class TwoSubagents(FakeClient):
+    """The parent starts two subagents: "one" never ends, "two" answers soon."""
 
     async def complete(self, messages, tools, output_format):  # type: ignore[override]
         sent = str(messages)
@@ -304,22 +304,22 @@ class TwoHelpers(FakeClient):
         return await super().complete(messages, tools, output_format)
 
 
-async def test_one_helper_is_stopped_and_the_others_and_the_turn_go_on():
-    one, ctx = Agent("a", "d", "i", TwoHelpers(), toolset=[SpawnAgentTool()]), RunContext(user_id="u", session_id="s")
+async def test_one_subagent_is_stopped_and_the_others_and_the_turn_go_on():
+    one, ctx = Agent("a", "d", "i", TwoSubagents(), toolset=[SpawnAgentTool()]), RunContext(user_id="u", session_id="s")
     turn = asyncio.create_task(one.run("go", ctx))
     await asyncio.sleep(0.15)
-    # Only a helper that works can be stopped, by the call that started it.
-    assert not one.stop_helper(ctx, "no-such-call")
-    assert one.stop_helper(ctx, "s-one")
+    # Only a subagent that works can be stopped, by the call that started it.
+    assert not one.stop_subagent(ctx, "no-such-call")
+    assert one.stop_subagent(ctx, "s-one")
     state = await asyncio.wait_for(turn, 5)
     assert state.finish_reason == "stop" and state.text == "end"
     first, second = [m.text() for m in ctx.messages if m.role == "tool"]
     assert SpawnAgentTool.STOPPED_BY_USER in first and "two done" in second
     # None is left as working, and it cannot be stopped twice.
-    assert not one._helpers and not one.stop_helper(ctx, "s-one")
+    assert not one._subagents and not one.stop_subagent(ctx, "s-one")
 
 
-async def test_a_helper_needs_its_short_description():
+async def test_a_subagent_needs_its_short_description():
     call = AssistantMessage(source="llm", content="", tool_calls=[
         ToolCall(id="c1", tool_name=SPAWN, parameters={"task": "x"})
     ])

@@ -39,7 +39,7 @@ class HarnessToolHook(ToolHook):
         skills: list[str] | None = None,  # the folders of the skills whose scripts are trusted
         judge: Judge | None = None,  # as given; without one, what the settings ask for
         context_window: int = 128_000,  # of the model, in tokens
-        request: str | None = None,  # what the user asked, for a helper: its own task is not theirs
+        request: str | None = None,  # what the user asked, for a subagent: its own task is not theirs
     ) -> None:
         self.max_result_chars = max(
             MIN_RESULT_CHARS, int(setting.harness_tool_result_share * context_window * CHARS_PER_TOKEN)

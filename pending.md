@@ -8,14 +8,17 @@ Last updated: 2026-12-19.
 
 ## 1. Next
 
-- [>] **Agent spawn and multi-agent.** Next, talked through first. An agent
-  starts other agents and gathers their work, on the stateless `Agent`.
-  Decided (2026-12-06): a sub-agent is a task on the host while the program
-  is open, never a process in the sandbox (the model's key never enters it);
-  its question reaches only its parent. A declared, separate agent is A2A
-  only; a spawned one is a helper for the parent's task (2026-12-18). Where
-  the talk stopped: `resumen.md`, section 5. Design notes: `report/05` and
-  `report/06` (written before the rewrite: check them against the code).
+- [>] **Agent spawn and multi-agent.** Done (2026-12-20, branch
+  `feat/spawn-agent`): `spawn_agent`, a subagent with an empty conversation
+  on the host, inside the parent's tool call; depth 1, the parent's tools and
+  permissions, no `ask_user`, its own time, several at once, one stopped
+  alone, and its block in the CLI. Left: talking to a subagent again (the
+  parent sends it a new message or a correction, while it works or after it
+  answered, and it goes on with what it already knows: today its conversation
+  is thrown away when it ends); a start from the parent's conversation
+  (`fork`); a question from the subagent to its parent; live runs of several
+  at once and of a stop; and the web. A declared, separate
+  agent is A2A only (2026-12-18). Old design notes: `report/05`, `report/06`.
 - [>] **Permissions: the policy denies, the judge reads the whole code.**
   Design and measure: `resumen.md`, section 9. Done: the policy as groups of
   `deny` with their reason, nothing "always asked", a company's file only

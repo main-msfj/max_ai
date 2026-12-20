@@ -245,12 +245,12 @@ class MCPProgressEvent(ToolEvent):
     message: str | None = None
 
 
-class HelperEvent(ToolEvent):
-    """Something a helper did, told while its ``spawn_agent`` call runs."""
+class SubagentEvent(ToolEvent):
+    """Something a subagent did, told while its ``spawn_agent`` call runs."""
 
-    EVENT_TYPE = "helper"
-    tool_call_id: str  # the parent's spawn_agent call this helper belongs to
-    event: SerializeAsAny[CoreEvent]  # what the helper's own turn gave out
+    EVENT_TYPE = "subagent"
+    tool_call_id: str  # the parent's spawn_agent call this subagent belongs to
+    event: SerializeAsAny[CoreEvent]  # what the subagent's own turn gave out
 
 
 class TodosEvent(ToolEvent):

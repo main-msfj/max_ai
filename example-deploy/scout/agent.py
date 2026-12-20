@@ -1,4 +1,4 @@
-"""A scout: answers questions about a folder of notes, and can send helpers to
+"""A scout: answers questions about a folder of notes, and can send subagents to
 read it. Try: "send one agent per team to find what it says about the checkout page"."""
 
 import asyncio
@@ -30,10 +30,10 @@ async def main() -> None:
 
     agent = Agent(
         name="Scout",
-        description="Answers questions about a folder of notes, alone or with helpers.",
+        description="Answers questions about a folder of notes, alone or with subagents.",
         instructions=INSTRUCTIONS,
         client=OpenRouterChatCompletionClient(model="deepseek/deepseek-v4.1-flash-1214", app_name="scout"),
-        # spawn_agent: a helper is this same agent with an empty conversation.
+        # spawn_agent: a subagent is this same agent with an empty conversation.
         toolset=[BashTool(), SpawnAgentTool()],
         sandbox=LocalSandbox(root=str(BOX)),  # this computer: easy to look at, not isolation
     )

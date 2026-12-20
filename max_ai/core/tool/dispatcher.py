@@ -38,7 +38,7 @@ Emit = Callable[[Any], None]
 # What the model reads. General on purpose: who denied and why is the hook's to say.
 DENIED = "The tool call was denied."
 NO_ONE = (
-    "This call needs a person's approval and a helper has nobody to ask. Nothing ran. "
+    "This call needs a person's approval and a subagent has nobody to ask. Nothing ran. "
     "Do the task in a way that does not need it, or say in your answer what you could not do."
 )
 USER_SAID_NO = (
@@ -96,8 +96,8 @@ class ToolDispatcher:
         self.sandbox = sandbox
         self.open_sandbox = open_sandbox  # gives the sandbox when a tool first needs it and there is none yet
         self.cancellation = cancellation  # the turn's, handed to every tool
-        self.spawn = spawn  # handed to every tool: starts a helper of the agent
-        self.alone = alone  # nobody can be asked: a helper's turn
+        self.spawn = spawn  # handed to every tool: starts a subagent of the agent
+        self.alone = alone  # nobody can be asked: a subagent's turn
         self.hook = hook or ToolHook()
         self.middleware = middleware
         self.source = "tool_dispatcher"  # who the events say they come from
