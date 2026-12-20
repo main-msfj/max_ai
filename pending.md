@@ -16,8 +16,10 @@ Last updated: 2026-12-19.
   parent sends it a new message or a correction, while it works or after it
   answered, and it goes on with what it already knows: today its conversation
   is thrown away when it ends); a start from the parent's conversation
-  (`fork`); a question from the subagent to its parent; live runs of several
-  at once and of a stop; and the web. A declared, separate
+  (`fork`); a question from the subagent to its parent; and the web. Run
+  live on 2026-12-20 (E2B, a cheap model): three at once, one stopped alone,
+  a denial in mode `ask` and a real timeout all worked; what they found is
+  in Gaps. A declared, separate
   agent is A2A only (2026-12-18). Old design notes: `report/05`, `report/06`.
 - [>] **Permissions: the policy denies, the judge reads the whole code.**
   Design and measure: `resumen.md`, section 9. Done: the policy as groups of
@@ -62,6 +64,20 @@ Pieces that exist in the code but do not work end to end.
 - [ ] **Completion gates.** `capabilities/completion_gate` is kept, but no
   loop calls it and `Agent` has no `gates` argument. The gate should read
   `ctx.todos`; after that `AgentPlan` and `ctx.plan` can be deleted.
+- [ ] **A subagent's work is not inside the parent's trace.** Seen live in
+  Langfuse: its model calls and tool calls are each a trace of their own,
+  with nothing that says which `spawn_agent` call they belong to. Its turn
+  never passes the middlewares' `turn` and it has a new `run_id`, so
+  `TracingMiddleware` finds no span to hang them from.
+- [ ] **A subagent cut by its time gives back nothing of what it did.** The
+  result is only "exceeded timeout"; one that did not finish for another
+  reason gives its last text. The stop by the user is the same: the model
+  is not told what was done, and guessed wrong in the live run.
+- [ ] **The tool call a stopped subagent was in gets no closing event.** A
+  host closes it when the `spawn_agent` result arrives (the CLI does).
+- [ ] **In mode `ask`, `write_file` and `edit_file` run without asking**, for
+  the agent and for a subagent: denied `echo hi > x.txt`, the subagent wrote
+  the file with `write_file`. To decide: is that what `ask` should mean?
 - [ ] **A middleware does not see what a spawned agent spends.** Each one
   runs with its own `RunContext`, so a middleware's count (the budget's
   tokens, cost and calls) starts at zero for it. To do together with moving
