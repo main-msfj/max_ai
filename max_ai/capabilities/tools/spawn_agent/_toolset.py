@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from ....base.tools import CoreTool, ToolContext
 from ....config import setting
+from ....core.event_type import CoreEvent, HelperEvent
 from ....types.tool_call import ToolCallRecord, ToolResult
 from ....types.tools import ToolApprovalMode
 
@@ -77,14 +78,22 @@ class SpawnAgentTool(CoreTool):
         # 1. Only a parent's turn has how to start one.
         if tool_ctx.spawn is None:
             return ToolResult.execution_error(tool_request.id, self.NOT_HERE)
-        # 2. The helper works; what breaks in it is this call's error, never the turn's.
+
+        # 2. What the helper does is told outside under this call, never as the parent's own.
+        def tell(event: CoreEvent) -> None:
+            if tool_ctx.emit_event is not None:
+                tool_ctx.emit_event(
+                    HelperEvent(source=self.name, tool_call_id=tool_request.id, event=event)
+                )
+
+        # 3. The helper works; what breaks in it is this call's error, never the turn's.
         task = self.TASK.format(task=tool_request.parameters["task"])
         try:
-            reason, text = await tool_ctx.spawn(task)
+            reason, text = await tool_ctx.spawn(task, tell)
         except Exception:  # noqa: BLE001 — a helper that fails never ends the parent's turn
             logger.warning("A helper failed", exc_info=True)
             return ToolResult.execution_error(tool_request.id, self.FAILED)
-        # 3. Its last message is the result; an early end is said as an error.
+        # 4. Its last message is the result; an early end is said as an error.
         if reason != self.DONE:
             return ToolResult.execution_error(
                 tool_request.id, self.NOT_FINISHED.format(reason=reason, text=text)

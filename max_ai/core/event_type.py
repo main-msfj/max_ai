@@ -10,7 +10,7 @@ from __future__ import annotations
 import typing as t
 from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny
 
 from ..types.completions import Usage
 from ..types.connection import ConnectionProblem
@@ -243,6 +243,14 @@ class MCPProgressEvent(ToolEvent):
     progress: float
     total: float | None = None
     message: str | None = None
+
+
+class HelperEvent(ToolEvent):
+    """Something a helper did, told while its ``spawn_agent`` call runs."""
+
+    EVENT_TYPE = "helper"
+    tool_call_id: str  # the parent's spawn_agent call this helper belongs to
+    event: SerializeAsAny[CoreEvent]  # what the helper's own turn gave out
 
 
 class TodosEvent(ToolEvent):

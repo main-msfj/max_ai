@@ -17,6 +17,7 @@ from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
 from max_ai.capabilities.tools.todos import WriteTodosTool
 from max_ai.config import setting
 from max_ai.core.cancellation import CancellationToken
+from max_ai.core.event_type import HelperEvent, ReasoningCompleteEvent, ToolCallEvent
 from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.core.tool.dispatcher import NO_ONE
@@ -192,3 +193,26 @@ def test_a_helper_has_its_own_time_at_most_ten_minutes(monkeypatch):
     assert SpawnAgentTool().timeout == 500 != setting.tool_timeout_seconds
     with pytest.raises(ValidationError):
         type(setting)(HARNESS_HELPER_SECONDS=900)
+
+
+async def test_what_the_helper_does_is_told_under_the_parents_call():
+    def look() -> str:
+        """Looks."""
+        return "seen"
+
+    client = FakeClient(asks(SPAWN, task="look"), asks("look"), say("seen it"), say("done"))
+    tools = [SpawnAgentTool(), FunctionAsTool(look, approval_mode=ToolApprovalMode.AUTO_APPROVED)]
+    one = Agent("a", "d", "i", client, toolset=tools)
+    events = [event async for event in one.run_stream_events("go", RunContext(user_id="u", session_id="s"))]
+    told = [event for event in events if isinstance(event, HelperEvent)]
+    # Every one names the parent's call, and the helper's own tool call is among them.
+    assert told and {event.tool_call_id for event in told} == {f"c-{SPAWN}"}
+    inside = [event.event for event in told]
+    assert any(isinstance(event, ToolCallEvent) and event.tool_name == "look" for event in inside)
+    # Nothing of the helper goes out bare: the parent ran one tool and ended once.
+    assert [event.tool_name for event in events if isinstance(event, ToolCallEvent)] == [SPAWN]
+    assert len([event for event in events if isinstance(event, ReasoningCompleteEvent)]) == 1
+    assert any(isinstance(event, ReasoningCompleteEvent) for event in inside)
+    # As JSON the event inside keeps its own fields.
+    call = next(event for event in told if isinstance(event.event, ToolCallEvent))
+    assert call.model_dump(mode="json")["event"]["tool_name"] == "look"

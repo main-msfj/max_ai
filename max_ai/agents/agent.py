@@ -853,16 +853,16 @@ class Agent(ComponentBase[AgentSpec]):
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
             open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
             cancellation=cancellation,
-            spawn=None if child else (lambda task: self._spawn(task, ctx, deps, cancellation)),
+            spawn=None if child else (lambda task, tell: self._spawn(task, tell, ctx, deps, cancellation)),
             alone=child,
         )
 
     async def _spawn(
-        self, task: str, parent: RunContext, deps: t.Mapping[str, t.Any] | None,
-        cancellation: CancellationToken | None,
+        self, task: str, tell: t.Callable[[CoreEvent], None], parent: RunContext,
+        deps: t.Mapping[str, t.Any] | None, cancellation: CancellationToken | None,
     ) -> tuple[str, str]:
         """A helper for one task: this same agent with an empty conversation.
-        How it ended and its last text; nothing else comes back."""
+        How it ended and its last text; what happens meanwhile goes to ``tell``."""
         # 1. Its own conversation in the parent's session: same workspace, folder and skills.
         ctx = RunContext(
             user_id=parent.user_id, session_id=parent.session_id, cwd=parent.cwd,
@@ -872,10 +872,10 @@ class Agent(ComponentBase[AgentSpec]):
         # 2. A turn's steps without its lock: the parent's turn holds it already.
         state = LoopState()
         try:
-            async for _ in self._steps(
+            async for event in self._steps(
                 ctx, state, False, deps, cancellation or CancellationToken(), parent=parent
             ):
-                pass
+                tell(event)
         finally:
             # 3. What it left in the background is the parent's to watch.
             parent.tasks.update(ctx.tasks)
