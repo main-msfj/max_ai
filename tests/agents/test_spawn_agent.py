@@ -6,6 +6,9 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
+from pydantic import ValidationError
+
 from max_ai.agents import Agent
 from max_ai.base.tools import ToolContext
 from max_ai.capabilities.tools.ask_user import AskUserTool
@@ -181,3 +184,11 @@ def test_an_agent_with_the_tool_is_stored_and_built_again(monkeypatch):
     one = Agent("a", "d", "i", FakeClient(), toolset=[SpawnAgentTool()])
     again = Agent.deserialize(one.serialize())
     assert any(isinstance(tool, SpawnAgentTool) for tool in again.toolset)
+
+
+def test_a_helper_has_its_own_time_at_most_ten_minutes(monkeypatch):
+    # Its own setting, not the one of a tool call.
+    monkeypatch.setattr(setting, "harness_helper_seconds", 500)
+    assert SpawnAgentTool().timeout == 500 != setting.tool_timeout_seconds
+    with pytest.raises(ValidationError):
+        type(setting)(HARNESS_HELPER_SECONDS=900)

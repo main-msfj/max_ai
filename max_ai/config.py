@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     tool_timeout_seconds: float = Field(
         default=360, gt=0, description="Max seconds one bash command may run."
     )
+    harness_helper_seconds: float = Field(
+        default=360, gt=0, le=600, validation_alias="HARNESS_HELPER_SECONDS",
+        description="How long a helper started with spawn_agent may work; at most 10 minutes.",
+    )
 
     # -------- HARNESS ----------------------------------------------------------
     harness_max_iterations: int = Field(

@@ -8,6 +8,7 @@ import typing as t
 from pydantic import BaseModel
 
 from ....base.tools import CoreTool, ToolContext
+from ....config import setting
 from ....types.tool_call import ToolCallRecord, ToolResult
 from ....types.tools import ToolApprovalMode
 
@@ -49,6 +50,7 @@ class SpawnAgentTool(CoreTool):
             name=self.TOOL_NAME, description=self.DESCRIPTION,
             approval_mode=ToolApprovalMode.AUTO_APPROVED,
         )
+        self.timeout = setting.harness_helper_seconds  # the helper whole, not one of its tools
 
     def _to_config(self) -> SpawnAgentToolConfig:
         return SpawnAgentToolConfig()
