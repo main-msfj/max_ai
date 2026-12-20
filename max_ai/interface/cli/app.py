@@ -39,12 +39,14 @@ from ...base.session_store import CoreSessionStore
 from ...base.tools import CoreTool
 from ...capabilities.sandbox.local import LocalSandbox
 from ...capabilities.tools.ask_user import AskUserTool
+from ...capabilities.tools.spawn_agent import SpawnAgentTool
 from ...capabilities.tools.todos import WriteTodosTool
 from ...config import setting
 from ...core.event_type import (
     CompactionEvent,
     CompactionStartEvent,
     CoreEvent,
+    HelperEvent,
     LoopNoticeEvent,
     ModelCallEvent,
     ModelResponseEvent,
@@ -93,6 +95,7 @@ from .blocks import (
     tool_summary,
 )
 from .events import event_line
+from .helpers import Helper, HelpersBar, HelpersBlock
 from .panel import Catalog, Entry, PanelScreen, Tabs
 from .settings import Rules, SettingsScreen
 from .theme import (
@@ -156,6 +159,7 @@ APPROVAL_PLACEHOLDER = "Pick an option (click, or type its number) or write a ne
 # Rendered as their own blocks instead of a generic ToolBlock.
 _ASK_USER = AskUserTool.TOOL_NAME
 _WRITE_TODOS = WriteTodosTool.TOOL_NAME
+_SPAWN = SpawnAgentTool.TOOL_NAME
 _PLAN_OPTIONS = ("Accept", "No")  # what the user picks for a plan that waits
 
 # Folded into the end-of-turn summary line, or shown as an error already.
@@ -243,6 +247,8 @@ class MaxAIApp(App[None]):
     #decisions Button {{ width: 1fr; height: 1; min-height: 1; border: none; margin: 0; background: {PANEL}; color: {TEXT}; content-align: left middle; text-align: left; }}
     #decisions Button:hover, #decisions Button:focus {{ background: {ELEMENT}; color: {PRIMARY}; }}
     #status {{ height: 1; margin-top: 1; padding: 0 1; }}
+    #helpers {{ display: none; margin-top: 1; padding: 0 1; }}
+    #main.-home #helpers {{ display: none; }}
     #composer {{ height: auto; border: round {BORDER}; padding: 0 1; }}
     #composer:focus-within {{ border: round {PRIMARY}; }}
     #caret {{ width: 2; color: {PRIMARY}; text-style: bold; }}
@@ -343,6 +349,11 @@ class MaxAIApp(App[None]):
         self._tasks_shown = 0  # background tasks the usage line counts now
         self._skills: list[tuple[str, str]] = []  # name and description
         self._tools: dict[str, ToolBlock] = {}
+        # The helpers of this conversation, by their spawn_agent call, and their blocks in the chat.
+        self._helpers: dict[str, Helper] = {}
+        self._helpers_block: HelpersBlock | None = None  # the one of the turn being drawn
+        self._helpers_blocks: list[HelpersBlock] = []
+        self._helpers_window: PanelScreen | None = None  # their window, while it is open
         self._thinking: ThinkingBlock | None = None
         self._assistant: AssistantBlock | None = None
         self._home = False  # the start screen shows until something is said
@@ -357,6 +368,7 @@ class MaxAIApp(App[None]):
                     yield Static("", id="request-detail")
                     yield Vertical(id="decisions")
                 yield InfoPanel(id="info")
+                yield HelpersBar("", id="helpers")  # stays while the chat moves
                 yield Static("", id="status")
                 with Horizontal(id="composer"):
                     yield Static("❯", id="caret")
@@ -498,6 +510,8 @@ class MaxAIApp(App[None]):
             block.tick()
         if self._compacting is not None:
             self._compacting.tick()
+        if any(helper.running for helper in self._helpers.values()):
+            self._refresh_helpers()
         self._refresh_status()
         # A background task started or ended: the count below follows.
         if self._tasks_running() != self._tasks_shown:
@@ -592,6 +606,55 @@ class MaxAIApp(App[None]):
     def _tasks_running(self) -> int:
         """The background tasks still expected, without the ones stopped from /tasks."""
         return len(BackgroundWatcher.expected(self.context) - self.talk.stopped)
+
+    # -------- HELPERS -----------------------------------------------------------
+    def _refresh_helpers(self) -> None:
+        """The helpers as they are now: their blocks, the bar and the window when it is open."""
+        helpers = list(self._helpers.values())
+        for block in self._helpers_blocks:
+            if block.is_attached:
+                block.tick(self._frame)
+        try:
+            bar = self.query_one("#helpers", HelpersBar)
+        except (NoMatches, ScreenStackError):
+            return
+        bar.display = bool(helpers)
+        if helpers:
+            bar.update(Helper.bar(helpers, self._frame))
+        # The window follows a helper that still works: only what changed is drawn
+        # again, in its place, so nothing blinks and the cursor stays.
+        screen = self.screen
+        if screen is not self._helpers_window or not isinstance(screen, PanelScreen) or not screen.is_attached:
+            return
+        old, new = screen.tabs[Helper.TAB], Helper.tabs(helpers)[Helper.TAB]
+        screen.tabs = {Helper.TAB: new}
+        rows = screen.query_one(OptionList)
+        if len(old) != len(new):
+            screen.show(Helper.TAB, rows.highlighted)
+            return
+        for index, (was, now) in enumerate(zip(old, new, strict=True)):
+            if was.line.plain != now.line.plain:
+                rows.replace_option_prompt_at_index(index, now.line)
+            if index == rows.highlighted and was.detail.plain != now.detail.plain:
+                screen.query_one("#panel-detail", Static).update(now.detail)
+
+    def _forget_helpers(self) -> None:
+        """Another conversation, or this one cleared: its helpers are not shown any more."""
+        self._helpers.clear()
+        self._helpers_blocks.clear()
+        self._helpers_block = None
+        self._refresh_helpers()
+
+    def on_helpers_bar_opened(self, event: HelpersBar.Opened) -> None:
+        """A click on the bar: the window of helpers, on the last one."""
+        if not self._helpers or isinstance(self.screen, PanelScreen):
+            return
+        row = len(self._helpers) - 1
+        screen = PanelScreen("Agents", Helper.tabs(list(self._helpers.values())))
+        self._helpers_window = screen
+        self._info().hide()
+        self.push_screen(screen)
+        screen.call_after_refresh(lambda: screen.show(Helper.TAB, row))
 
     # -------- ACTIONS -----------------------------------------------------------
     async def action_clear_chat(self) -> None:
@@ -1736,7 +1799,21 @@ class MaxAIApp(App[None]):
                 await self._write_assistant_chunk(event.response)
             await self._finish_assistant()
             return
-        # 2. The tools: their blocks, the list of todos and approvals.
+        # 2. The tools: their blocks, the list of todos and approvals. What a
+        #    helper does is kept with it, never drawn as the agent's own.
+        if isinstance(event, HelperEvent):
+            helper = self._helpers.get(event.tool_call_id)
+            if helper is not None:
+                helper.take(event.event)
+                self._refresh_helpers()
+            # What a helper spends is the turn's too; its window is its own, not the context's.
+            inner = event.event
+            if isinstance(inner, ModelResponseEvent) and inner.usage is not None:
+                self._tokens_input += inner.usage.tokens_input
+                self._tokens_output += inner.usage.tokens_output
+                self._tokens_cached += inner.usage.tokens_cached
+                self._refresh_usage()
+            return
         if isinstance(event, (ToolCallEvent, ToolApprovalEvent, ToolCallResponseEvent, TodosEvent)):
             await self._write_tool_event(event)
             return
@@ -1831,6 +1908,20 @@ class MaxAIApp(App[None]):
             if event.tool_name == _WRITE_TODOS:
                 self._todo_call_ids.add(event.tool_call_id)
                 return
+            # A helper: a block like any tool's, that opens to its steps.
+            if event.tool_name == _SPAWN:
+                if event.tool_call_id not in self._helpers:
+                    helper = Helper(str(event.parameters.get("task") or ""))
+                    self._helpers[event.tool_call_id] = helper
+                    # One block for all the helpers of the turn.
+                    block = self._helpers_block
+                    if block is None or not block.is_attached or block.parent is not self._rail:
+                        block = self._helpers_block = HelpersBlock()
+                        self._helpers_blocks.append(block)
+                        await self._mount(block)
+                    await block.add(helper)
+                    self._refresh_helpers()
+                return
             if event.tool_call_id in self._tools:
                 self._tools[event.tool_call_id].set_waiting(False)
                 await self._offer_send(event.tool_call_id)
@@ -1858,6 +1949,12 @@ class MaxAIApp(App[None]):
             result = event.tool_result
             if result is not None and not result.success:
                 await self._write_system(f"{_WRITE_TODOS} failed: {result.error}", style=ERROR)
+            return
+        helper = self._helpers.get(event.tool_call_id)
+        if helper is not None:
+            if helper.running:
+                helper.finish(event.tool_result)
+                self._refresh_helpers()
             return
         block = self._tools.pop(event.tool_call_id, None)
         if block is not None:
@@ -2167,6 +2264,7 @@ class MaxAIApp(App[None]):
             self._rail = self._summary = None
             self._tools.clear()
             self._todos = None
+            self._forget_helpers()
             await self._replay(self.context)
             self._refresh_usage()
             self._refresh_workspace()
@@ -2278,6 +2376,10 @@ class MaxAIApp(App[None]):
             block.complete(None)
             await self._end_offer(call_id)
         self._tools.clear()
+        for helper in self._helpers.values():
+            if helper.running:
+                helper.finish(None)
+        self._refresh_helpers()
         await self._write_system(
             "Interrupted · what ran so far stays in the conversation.", style=WARNING,
         )
