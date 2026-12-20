@@ -67,7 +67,7 @@ async def test_the_agents_of_a_turn_are_one_block_a_bar_and_a_window(tmp_path):
             assert not group.has_class("-collapsed") and first.has_class("-collapsed")
             assert "read the notes of sales" in str(first.query_one(".header", Static).render())
             assert "read the notes of support" in str(second.query_one(".header", Static).render())
-            first.on_click()
+            await pilot.click(HelperBlock)  # a real click: the first one
             await pilot.pause(0.2)
             steps = first.query_one(".body", Static)
             # Its tokens are its own two model calls: 1,000 in and 100 out each.

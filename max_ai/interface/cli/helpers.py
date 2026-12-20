@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 
 from rich.text import Text
-from textual import events
+from textual import events, on
 from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import Static
@@ -176,11 +176,11 @@ class HelperBlock(FoldBlock):
     def _body(self) -> Text:
         return self.helper.steps_text()
 
-    def on_click(self, event: events.Click | None = None) -> None:
-        # Its own fold only: the click does not reach the block of all the agents.
-        if event is not None:
-            event.stop()
-        super().on_click()
+    @on(events.Click)
+    def keep_click(self, event: events.Click) -> None:
+        # FoldBlock's own handler folds it; here the click is only kept from
+        # reaching the block of all the agents, which would fold them all.
+        event.stop()
 
     def tick(self, frame: int) -> None:
         """The circle turns; the steps are drawn again only when they changed."""
