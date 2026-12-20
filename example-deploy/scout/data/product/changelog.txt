@@ -1,0 +1,4 @@
+Product changelog.
+April 9: checkout page, the card form was drawn twice when the address changed. Fixed.
+April 16: orders can be exported to CSV.
+April 23: login, faster page load.

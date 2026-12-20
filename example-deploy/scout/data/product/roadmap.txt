@@ -1,0 +1,4 @@
+Product roadmap, next quarter.
+1. Invoices in other languages, Spanish first.
+2. Password reset: move email sending to a new provider.
+3. Dark theme: not planned.
