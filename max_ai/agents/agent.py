@@ -584,8 +584,10 @@ class Agent(ComponentBase[AgentSpec]):
                 policy=self.policy.policy,
             )
             dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation, parent)
-            # Esc and the turn's end look at the parent's dispatcher, never a helper's.
+            # Esc and the turn's end look at the parent's dispatcher, never a helper's;
+            # and only it starts helpers, from here, where the turn's own count is at hand.
             if not child:
+                dispatcher.spawn = lambda task, tell: self._spawn(task, tell, ctx, state, deps, cancellation)
                 self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
             # 3. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
@@ -833,7 +835,7 @@ class Agent(ComponentBase[AgentSpec]):
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules.
         ``box`` is the sandbox when the turn opened it already; else a tool opens it.
-        With ``parent`` it is a helper's: it starts no helper and has nobody to ask."""
+        With ``parent`` it is a helper's: it has nobody to ask."""
         child = parent is not None
         # Only the skills this agent was given count, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
@@ -853,16 +855,16 @@ class Agent(ComponentBase[AgentSpec]):
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
             open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
             cancellation=cancellation,
-            spawn=None if child else (lambda task, tell: self._spawn(task, tell, ctx, deps, cancellation)),
             alone=child,
         )
 
     async def _spawn(
-        self, task: str, tell: t.Callable[[CoreEvent], None], parent: RunContext,
+        self, task: str, tell: t.Callable[[CoreEvent], None], parent: RunContext, turn: LoopState,
         deps: t.Mapping[str, t.Any] | None, cancellation: CancellationToken | None,
     ) -> tuple[str, str]:
         """A helper for one task: this same agent with an empty conversation.
-        How it ended and its last text; what happens meanwhile goes to ``tell``."""
+        How it ended and its last text; what happens meanwhile goes to ``tell``,
+        and what it spends is added to ``turn``, the parent's."""
         # 1. Its own conversation in the parent's session: same workspace, folder and skills.
         ctx = RunContext(
             user_id=parent.user_id, session_id=parent.session_id, cwd=parent.cwd,
@@ -877,10 +879,12 @@ class Agent(ComponentBase[AgentSpec]):
             ):
                 tell(event)
         finally:
-            # 3. What it left in the background is the parent's to watch.
+            # 3. What it left in the background is the parent's to watch, and what
+            #    it spent is the turn's, also when it was stopped or failed.
             parent.tasks.update(ctx.tasks)
             parent.mcp_tasks.update(ctx.mcp_tasks)
             parent.a2a_tasks.update(ctx.a2a_tasks)
+            turn.usage = turn.usage + state.usage
         return state.finish_reason, state.text
 
     async def _prompt(self, ctx: RunContext, registry: ToolRegistry) -> str:

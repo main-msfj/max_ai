@@ -216,3 +216,12 @@ async def test_what_the_helper_does_is_told_under_the_parents_call():
     # As JSON the event inside keeps its own fields.
     call = next(event for event in told if isinstance(event.event, ToolCallEvent))
     assert call.model_dump(mode="json")["event"]["tool_name"] == "look"
+
+
+async def test_what_a_helper_spends_is_added_to_the_turn():
+    # Two calls of the parent and two of the helper: 1,000 in and 100 out each.
+    client = FakeClient(asks(SPAWN, task="x"), asks("danger"), say("could not"), say("done"))
+    state = await with_danger(client).run("go", RunContext(user_id="u", session_id="s"))
+    assert state.usage.tokens_input == 4000 and state.usage.tokens_output == 400
+    # Its model calls are not the parent's own: those count against the turn's limit.
+    assert state.iteration == 2
