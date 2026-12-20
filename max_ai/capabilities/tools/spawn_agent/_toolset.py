@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import typing as t
 
@@ -101,7 +102,10 @@ class SpawnAgentTool(CoreTool):
         # 3. The subagent works; what breaks in it is this call's error, never the turn's.
         task = self.TASK.format(task=tool_request.parameters["task"])
         try:
-            reason, text = await tool_ctx.spawn(tool_request.id, task, tell)
+            # Its own limit, exact: the dispatcher's is only the net, 30 s later.
+            reason, text = await asyncio.wait_for(tool_ctx.spawn(tool_request.id, task, tell), self.timeout)
+        except asyncio.TimeoutError:
+            return ToolResult.timeout(tool_request.id, self.timeout)
         except Exception:  # noqa: BLE001 — a subagent that fails never ends the parent's turn
             logger.warning("A subagent failed", exc_info=True)
             return ToolResult.execution_error(tool_request.id, self.FAILED)

@@ -11,7 +11,9 @@ from pydantic import ValidationError
 
 from max_ai.agents import Agent
 from max_ai.base.tools import ToolContext
+from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.ask_user import AskUserTool
+from max_ai.capabilities.tools.filesystem import WriteFileTool
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
 from max_ai.capabilities.tools.todos import WriteTodosTool
@@ -326,3 +328,40 @@ async def test_a_subagent_needs_its_short_description():
     one, ctx = Agent("a", "d", "i", FakeClient(call, say("ok")), toolset=[SpawnAgentTool()]), RunContext()
     await one.run("go", ctx)
     assert "description" in result_of(ctx) and "Invalid parameters" in result_of(ctx)
+
+
+class Slow(FakeClient):
+    """The subagent's model never answers; the parent's does."""
+
+    async def complete(self, messages, tools, output_format):  # type: ignore[override]
+        sent = str(messages)
+        if "Task:" in sent:
+            await asyncio.sleep(30)
+        self.replies = [say("end") if "tool_call_id" in sent else asks(SPAWN, task="wait")]
+        return await super().complete(messages, tools, output_format)
+
+
+async def test_a_subagent_is_cut_at_its_own_time_not_later(monkeypatch):
+    monkeypatch.setattr(setting, "harness_subagent_seconds", 0.2)
+    one, ctx = Agent("a", "d", "i", Slow(), toolset=[SpawnAgentTool()]), RunContext(user_id="u", session_id="s")
+    started = time.monotonic()
+    state = await one.run("go", ctx)
+    # Cut at its limit, long before the dispatcher's net; the parent goes on.
+    assert time.monotonic() - started < 5 and "timeout" in result_of(ctx)
+    assert state.text == "end"
+
+
+async def test_a_sandbox_only_the_subagent_used_is_looked_at_when_the_turn_ends(tmp_path):
+    # The subagent writes a file; the parent itself never touches the sandbox.
+    write = AssistantMessage(source="llm", content="", tool_calls=[
+        ToolCall(id="w", tool_name="write_file", parameters={"path": "n.txt", "content": "hi"})
+    ])
+    client = FakeClient(asks(SPAWN, task="write it"), write, say("written"), say("done"))
+    one = Agent("a", "d", "i", client, toolset=[SpawnAgentTool(), WriteFileTool()], sandbox=LocalSandbox(str(tmp_path)))
+    ctx = RunContext(user_id="u", session_id="s")
+    try:
+        await one.run("go", ctx)
+    finally:
+        await one.close()
+    # The turn's end saw the new file, as for a tool of the parent's own.
+    assert "n.txt" in str(ctx.workspace_files)

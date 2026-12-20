@@ -708,10 +708,22 @@ class Agent(ComponentBase[AgentSpec]):
             if name in installed
         }
 
-    async def _open(self, ctx: RunContext, loop_hook: HarnessLoopHook) -> SandboxCore:
+    async def _open(
+        self, ctx: RunContext, loop_hook: HarnessLoopHook, parent: RunContext | None = None,
+    ) -> SandboxCore:
         """The user's sandbox for the first tool of the turn that needs it; the
         loop's hook gets it too, for the background tasks that tool may start."""
-        box = t.cast("SandboxCore", await self._sandbox(ctx, sync=True))  # asked only when the agent has one
+        # 1. A subagent opens it through the turn that started it: that turn's
+        #    end then looks at the files and the tasks, as for a tool of its own.
+        key = (parent.user_id, parent.session_id or parent.run_id) if parent is not None else None
+        mine = self._dispatchers.get(key) if key is not None else None
+        if mine is not None and mine.open_sandbox is not None:
+            if mine.sandbox is None:
+                mine.sandbox = await mine.open_sandbox()
+            box = mine.sandbox
+        else:
+            # 2. The turn's own first tool.
+            box = t.cast("SandboxCore", await self._sandbox(ctx, sync=True))  # asked only when the agent has one
         loop_hook.sandbox = box
         return box
 
@@ -854,7 +866,7 @@ class Agent(ComponentBase[AgentSpec]):
         return ToolDispatcher(
             registry, box, deps=dict(deps or {}), hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
-            open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
+            open_sandbox=(lambda: self._open(ctx, loop_hook, parent)) if sandbox is not None else None,
             cancellation=cancellation,
             alone=child,
         )
