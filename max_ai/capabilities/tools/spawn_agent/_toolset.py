@@ -44,6 +44,11 @@ class SpawnAgentTool(CoreTool):
         "in your answer.\n\nTask:\n{task}"
     )
     DONE: t.ClassVar[str] = "stop"  # the finish reason of a helper that answered
+    STOPPED: t.ClassVar[str] = "stopped"  # the finish reason of a helper the user stopped
+    STOPPED_BY_USER: t.ClassVar[str] = (
+        "The user stopped this helper. Do not start it again. Go on with what the "
+        "others found, and say in your answer that this part was not done."
+    )
     NOT_HERE: t.ClassVar[str] = "A helper cannot start helpers. Do the task yourself."
     NOT_FINISHED: t.ClassVar[str] = "The helper did not finish ({reason}).\n{text}"
     FAILED: t.ClassVar[str] = "The helper failed. Do the task yourself, or try once more."
@@ -68,12 +73,16 @@ class SpawnAgentTool(CoreTool):
         return {
             "type": "object",
             "properties": {
+                "description": {
+                    "type": "string", "minLength": 1,
+                    "description": "What this helper does, in 3 to 5 words. It is shown to the user.",
+                },
                 "task": {
                     "type": "string", "minLength": 1,
                     "description": "What to do and what to return. The helper knows only what you write here.",
                 },
             },
-            "required": ["task"],
+            "required": ["description", "task"],
             "additionalProperties": False,
         }
 
@@ -92,11 +101,13 @@ class SpawnAgentTool(CoreTool):
         # 3. The helper works; what breaks in it is this call's error, never the turn's.
         task = self.TASK.format(task=tool_request.parameters["task"])
         try:
-            reason, text = await tool_ctx.spawn(task, tell)
+            reason, text = await tool_ctx.spawn(tool_request.id, task, tell)
         except Exception:  # noqa: BLE001 — a helper that fails never ends the parent's turn
             logger.warning("A helper failed", exc_info=True)
             return ToolResult.execution_error(tool_request.id, self.FAILED)
         # 4. Its last message is the result; an early end is said as an error.
+        if reason == self.STOPPED:
+            return ToolResult.execution_error(tool_request.id, self.STOPPED_BY_USER)
         if reason != self.DONE:
             return ToolResult.execution_error(
                 tool_request.id, self.NOT_FINISHED.format(reason=reason, text=text)

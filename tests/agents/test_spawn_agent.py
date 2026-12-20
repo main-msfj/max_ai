@@ -33,6 +33,8 @@ RAN: list[str] = []  # the tools that really ran
 
 
 def asks(tool: str, **parameters: object) -> AssistantMessage:
+    if tool == SPAWN:
+        parameters = {"description": "helps", **parameters}
     return AssistantMessage(source="llm", content="", tool_calls=[
         ToolCall(id=f"c-{tool}", tool_name=tool, parameters=parameters)
     ])
@@ -230,7 +232,7 @@ async def test_what_a_helper_spends_is_added_to_the_turn():
 
 def spawns(*tasks: str) -> AssistantMessage:
     return AssistantMessage(source="llm", content="", tool_calls=[
-        ToolCall(id=f"s-{task}", tool_name=SPAWN, parameters={"task": task}) for task in tasks
+        ToolCall(id=f"s-{task}", tool_name=SPAWN, parameters={"description": task, "task": task}) for task in tasks
     ])
 
 
@@ -240,7 +242,7 @@ class Busy:
     def __init__(self) -> None:
         self.now = self.most = 0
 
-    async def __call__(self, task: str, *more: object) -> tuple[str, str]:
+    async def __call__(self, call_id: str, task: str, *more: object) -> tuple[str, str]:
         self.now += 1
         self.most = max(self.most, self.now)
         # The one asked first ends last: the answers must keep the order asked.
@@ -284,3 +286,43 @@ async def test_a_helper_is_never_batched_with_a_read():
         ["peek", "peek", SPAWN, SPAWN, "peek", SPAWN]
     )]
     assert [len(batch) for batch in dispatcher._batches(calls)] == [2, 2, 1, 1]
+
+
+class TwoHelpers(FakeClient):
+    """The parent starts two helpers: "one" never ends, "two" answers soon."""
+
+    async def complete(self, messages, tools, output_format):  # type: ignore[override]
+        sent = str(messages)
+        if "Task:" not in sent:
+            # The parent: first it starts them, then it answers with what came back.
+            self.replies = [say("end") if "tool_call_id" in sent else spawns("one", "two")]
+        elif "Task:\\none" in sent:
+            await asyncio.sleep(30)
+        else:
+            await asyncio.sleep(0.3)
+            self.replies = [say("two done")]
+        return await super().complete(messages, tools, output_format)
+
+
+async def test_one_helper_is_stopped_and_the_others_and_the_turn_go_on():
+    one, ctx = Agent("a", "d", "i", TwoHelpers(), toolset=[SpawnAgentTool()]), RunContext(user_id="u", session_id="s")
+    turn = asyncio.create_task(one.run("go", ctx))
+    await asyncio.sleep(0.15)
+    # Only a helper that works can be stopped, by the call that started it.
+    assert not one.stop_helper(ctx, "no-such-call")
+    assert one.stop_helper(ctx, "s-one")
+    state = await asyncio.wait_for(turn, 5)
+    assert state.finish_reason == "stop" and state.text == "end"
+    first, second = [m.text() for m in ctx.messages if m.role == "tool"]
+    assert SpawnAgentTool.STOPPED_BY_USER in first and "two done" in second
+    # None is left as working, and it cannot be stopped twice.
+    assert not one._helpers and not one.stop_helper(ctx, "s-one")
+
+
+async def test_a_helper_needs_its_short_description():
+    call = AssistantMessage(source="llm", content="", tool_calls=[
+        ToolCall(id="c1", tool_name=SPAWN, parameters={"task": "x"})
+    ])
+    one, ctx = Agent("a", "d", "i", FakeClient(call, say("ok")), toolset=[SpawnAgentTool()]), RunContext()
+    await one.run("go", ctx)
+    assert "description" in result_of(ctx) and "Invalid parameters" in result_of(ctx)

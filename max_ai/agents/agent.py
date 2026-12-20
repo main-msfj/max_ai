@@ -225,6 +225,7 @@ class Agent(ComponentBase[AgentSpec]):
         self._used: dict[str, float] = {}  # when each user's sandbox was last used
         # user -> session -> until when its task keeps the sandbox on
         self._kept_until: dict[str, dict[str, float]] = {}
+        self._helpers: dict[tuple[str, str, str], CancellationToken] = {}  # working now: user, session, call
         self._closed = False
 
         # 4. close() waits for the runs that are still going.
@@ -587,7 +588,7 @@ class Agent(ComponentBase[AgentSpec]):
             # Esc and the turn's end look at the parent's dispatcher, never a helper's;
             # and only it starts helpers, from here, where the turn's own count is at hand.
             if not child:
-                dispatcher.spawn = lambda task, tell: self._spawn(task, tell, ctx, state, deps, cancellation)
+                dispatcher.spawn = lambda call, task, tell: self._spawn(call, task, tell, ctx, state, deps)
                 self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
             # 3. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
@@ -859,33 +860,53 @@ class Agent(ComponentBase[AgentSpec]):
         )
 
     async def _spawn(
-        self, task: str, tell: t.Callable[[CoreEvent], None], parent: RunContext, turn: LoopState,
-        deps: t.Mapping[str, t.Any] | None, cancellation: CancellationToken | None,
+        self, call_id: str, task: str, tell: t.Callable[[CoreEvent], None], parent: RunContext,
+        turn: LoopState, deps: t.Mapping[str, t.Any] | None,
     ) -> tuple[str, str]:
         """A helper for one task: this same agent with an empty conversation.
         How it ended and its last text; what happens meanwhile goes to ``tell``,
-        and what it spends is added to ``turn``, the parent's."""
+        and what it spends is added to ``turn``, the parent's. ``call_id`` is
+        the ``spawn_agent`` call it answers: ``stop_helper`` names it."""
         # 1. Its own conversation in the parent's session: same workspace, folder and skills.
         ctx = RunContext(
             user_id=parent.user_id, session_id=parent.session_id, cwd=parent.cwd,
             skills=parent.skills, memory_index=parent.memory_index,
         )
         await self._hear(ctx, task)
-        # 2. A turn's steps without its lock: the parent's turn holds it already.
+        # 2. Its own token: stopping it leaves the turn going.
+        own = CancellationToken()
+        key = (parent.user_id, parent.session_id or parent.run_id, call_id)
+        self._helpers[key] = own
         state = LoopState()
         try:
-            async for event in self._steps(
-                ctx, state, False, deps, cancellation or CancellationToken(), parent=parent
-            ):
-                tell(event)
+            # 3. A turn's steps without its lock: the parent's turn holds it already.
+            with own.stopping():
+                async for event in self._steps(ctx, state, False, deps, own, parent=parent):
+                    tell(event)
+        except asyncio.CancelledError:
+            # 4. The turn was stopped, not this helper alone: its tools hear it
+            #    and the stop goes on up.
+            if not own.is_cancelled():
+                own.cancel()
+                raise
         finally:
-            # 3. What it left in the background is the parent's to watch, and what
+            # 5. What it left in the background is the parent's to watch, and what
             #    it spent is the turn's, also when it was stopped or failed.
+            self._helpers.pop(key, None)
             parent.tasks.update(ctx.tasks)
             parent.mcp_tasks.update(ctx.mcp_tasks)
             parent.a2a_tasks.update(ctx.a2a_tasks)
             turn.usage = turn.usage + state.usage
-        return state.finish_reason, state.text
+        return (SpawnAgentTool.STOPPED if own.is_cancelled() else state.finish_reason), state.text
+
+    def stop_helper(self, ctx: RunContext, call_id: str) -> bool:
+        """Stop one helper of the turn of ``ctx``, by its ``spawn_agent`` call. The
+        turn goes on and the model is told. Whether it was working."""
+        token = self._helpers.get((ctx.user_id, ctx.session_id or ctx.run_id, call_id))
+        if token is None:
+            return False
+        token.cancel()
+        return True
 
     async def _prompt(self, ctx: RunContext, registry: ToolRegistry) -> str:
         """The system prompt: who the agent is and the pieces it has. Which

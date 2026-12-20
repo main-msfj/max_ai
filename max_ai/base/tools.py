@@ -26,8 +26,8 @@ from ..types.tools import (
 from .component import ComponentBase
 from .sandbox import SandboxCore
 
-# task, where its events go -> (finish reason, last text)
-Spawn = t.Callable[[str, t.Callable[[t.Any], None]], t.Awaitable[tuple[str, str]]]
+# the call's id, the task, where its events go -> (finish reason, last text)
+Spawn = t.Callable[[str, str, t.Callable[[t.Any], None]], t.Awaitable[tuple[str, str]]]
 
 
 class ToolContext:

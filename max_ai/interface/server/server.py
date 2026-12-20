@@ -232,6 +232,10 @@ class AgentServer:
             talk.stopped.discard((kind, task_id))
             raise
 
+    def stop_helper(self, talk: Talk, call_id: str) -> bool:
+        """Stop one helper of the turn that runs; the turn goes on. Whether it was working."""
+        return self.agent.stop_helper(talk.ctx, call_id)
+
     def to_background(self, talk: Talk) -> None:
         """Stop waiting for the command the turn runs: it goes on as a background task."""
         self.agent.send_to_background(talk.ctx)
