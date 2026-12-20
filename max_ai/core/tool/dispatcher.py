@@ -37,6 +37,10 @@ Emit = Callable[[Any], None]
 
 # What the model reads. General on purpose: who denied and why is the hook's to say.
 DENIED = "The tool call was denied."
+NO_ONE = (
+    "This call needs a person's approval and a helper has nobody to ask. Nothing ran. "
+    "Do the task in a way that does not need it, or say in your answer what you could not do."
+)
 USER_SAID_NO = (
     "The user said no to this call, so nothing ran. Do not repeat it. Go on "
     "without it, or ask the user what they want instead."
@@ -85,12 +89,14 @@ class ToolDispatcher:
         open_sandbox: Callable[[], Awaitable[SandboxCore]] | None = None,
         cancellation: CancellationToken | None = None,
         spawn: Spawn | None = None,
+        alone: bool = False,
     ) -> None:
         self.registry = registry
         self.sandbox = sandbox
         self.open_sandbox = open_sandbox  # gives the sandbox when a tool first needs it and there is none yet
         self.cancellation = cancellation  # the turn's, handed to every tool
         self.spawn = spawn  # handed to every tool: starts a helper of the agent
+        self.alone = alone  # nobody can be asked: a helper's turn
         self.hook = hook or ToolHook()
         self.middleware = middleware
         self.source = "tool_dispatcher"  # who the events say they come from
@@ -349,7 +355,8 @@ class ToolDispatcher:
     ) -> bool | ToolResult:
         """True: run it now. False: it waits for a person. A result: denied."""
         # A person will see this call anyway: no approval on top of it.
-        if tool.waits(record, tool_ctx.run_context) and record.result is None:
+        # Alone, nobody waits: the call runs like any other.
+        if not self.alone and tool.waits(record, tool_ctx.run_context) and record.result is None:
             if not record.is_awaiting_input:
                 record.await_user_input()
             emit(
@@ -364,6 +371,10 @@ class ToolDispatcher:
         # Asked once per call: after the user approves, the record no longer waits.
         if record.is_pending_approval:
             answer = await self.hook.permission(tool, record, tool_ctx)
+            # It would ask and there is nobody: denied, and the turn goes on.
+            if answer is None and self.alone:
+                record.approval_reason = NO_ONE
+                answer = False
             if answer is None:
                 emit(
                     ToolApprovalEvent(

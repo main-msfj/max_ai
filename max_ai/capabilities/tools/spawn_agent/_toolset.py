@@ -35,7 +35,9 @@ class SpawnAgentTool(CoreTool):
     )
     TASK: t.ClassVar[str] = (
         "You are a helper the main agent started for one task. Your last message is the "
-        "only thing it reads: put in it everything it needs.\n\nTask:\n{task}"
+        "only thing it reads: put in it everything it needs. Nobody can answer questions "
+        "or approve calls for you: if something is missing or denied, do not guess; say it "
+        "in your answer.\n\nTask:\n{task}"
     )
     DONE: t.ClassVar[str] = "stop"  # the finish reason of a helper that answered
     NOT_HERE: t.ClassVar[str] = "A helper cannot start helpers. Do the task yourself."

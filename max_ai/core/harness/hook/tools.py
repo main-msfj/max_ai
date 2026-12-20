@@ -39,6 +39,7 @@ class HarnessToolHook(ToolHook):
         skills: list[str] | None = None,  # the folders of the skills whose scripts are trusted
         judge: Judge | None = None,  # as given; without one, what the settings ask for
         context_window: int = 128_000,  # of the model, in tokens
+        request: str | None = None,  # what the user asked, for a helper: its own task is not theirs
     ) -> None:
         self.max_result_chars = max(
             MIN_RESULT_CHARS, int(setting.harness_tool_result_share * context_window * CHARS_PER_TOKEN)
@@ -49,6 +50,7 @@ class HarnessToolHook(ToolHook):
         self.permissions = Permissions(self.policy.policy, self.policy.permission, skills)
         self.judge = judge or Judge.configured()
         self.agent = agent
+        self.request = request
 
     @property
     def mode(self) -> PermissionMode:
@@ -87,9 +89,8 @@ class HarnessToolHook(ToolHook):
             record.approval_reason = Judge.UNREAD
             return None
         # 6. The judge reads the call whole and may take the question away, never add one.
-        safe = await self.judge.safe(
-            self.last_request(tool_ctx.run_context), record.tool_name, tool.description, record.parameters, files
-        )
+        asked = self.last_request(tool_ctx.run_context) if self.request is None else self.request
+        safe = await self.judge.safe(asked, record.tool_name, tool.description, record.parameters, files)
         record.approval_reason = self.judge.note(safe, record.parameters)
         logger.info("%s: %s", record.approval_reason, record.id)
         return True if self.judge.passes(safe) else None

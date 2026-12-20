@@ -560,11 +560,12 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _steps(
         self, ctx: RunContext, state: LoopState, stream: bool, deps: t.Mapping[str, t.Any] | None,
-        cancellation: CancellationToken, child: bool = False,
+        cancellation: CancellationToken, parent: RunContext | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """What a turn does: get ready, then the loop. A failure while
         getting ready ends like one in the loop: an event, then the error.
-        ``child``: the turn of a helper (see ``_spawn``)."""
+        ``parent``: the conversation that started this helper's turn (see ``_spawn``)."""
+        child = parent is not None
         try:
             # 1. Sandboxes idle too long are closed. This turn opens its own now only to
             #    look in it: the first photo of the skills, or the session's background tasks.
@@ -582,7 +583,7 @@ class Agent(ComponentBase[AgentSpec]):
                 memory=None if child else self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper,
                 policy=self.policy.policy,
             )
-            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation, child)
+            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation, parent)
             # Esc and the turn's end look at the parent's dispatcher, never a helper's.
             if not child:
                 self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
@@ -799,8 +800,12 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _registry(self, child: bool = False) -> ToolRegistry:
         """The tools of a run: the agent's, the MCP servers' and what reaches them.
-        A helper (``child``) never gets the tool that starts helpers."""
-        tools = [tool for tool in self.tools if not (child and isinstance(tool, SpawnAgentTool))]
+        A helper (``child``) gets no tool that starts helpers or that always
+        waits for a person."""
+        tools = [
+            tool for tool in self.tools
+            if not (child and (isinstance(tool, SpawnAgentTool) or tool.waits_for_user))
+        ]
 
         # 1. MCP servers connect once; one that is down is skipped.
         if self.mcp:
@@ -824,11 +829,12 @@ class Agent(ComponentBase[AgentSpec]):
     async def _dispatcher(
         self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext,
         loop_hook: HarnessLoopHook, deps: t.Mapping[str, t.Any] | None = None,
-        cancellation: CancellationToken | None = None, child: bool = False,
+        cancellation: CancellationToken | None = None, parent: RunContext | None = None,
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules.
         ``box`` is the sandbox when the turn opened it already; else a tool opens it.
-        Only a parent's dispatcher can start a helper."""
+        With ``parent`` it is a helper's: it starts no helper and has nobody to ask."""
+        child = parent is not None
         # Only the skills this agent was given count, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
         # A script of theirs is trusted only where the model cannot write it:
@@ -839,6 +845,8 @@ class Agent(ComponentBase[AgentSpec]):
         hook = HarnessToolHook(
             agent=self.name, policy=self.policy, skills=skills,
             context_window=self.client.config.max_context_window,
+            # A helper's task was written by the model: the judge reads what the user asked.
+            request=HarnessToolHook.last_request(parent) if parent is not None else None,
         )
         return ToolDispatcher(
             registry, box, deps=dict(deps or {}), hook=hook, middleware=self._chain, skills=loaded,
@@ -846,6 +854,7 @@ class Agent(ComponentBase[AgentSpec]):
             open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
             cancellation=cancellation,
             spawn=None if child else (lambda task: self._spawn(task, ctx, deps, cancellation)),
+            alone=child,
         )
 
     async def _spawn(
@@ -864,7 +873,7 @@ class Agent(ComponentBase[AgentSpec]):
         state = LoopState()
         try:
             async for _ in self._steps(
-                ctx, state, False, deps, cancellation or CancellationToken(), child=True
+                ctx, state, False, deps, cancellation or CancellationToken(), parent=parent
             ):
                 pass
         finally:

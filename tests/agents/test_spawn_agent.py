@@ -8,16 +8,23 @@ import time
 
 from max_ai.agents import Agent
 from max_ai.base.tools import ToolContext
+from max_ai.capabilities.tools.ask_user import AskUserTool
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
+from max_ai.capabilities.tools.todos import WriteTodosTool
+from max_ai.config import setting
 from max_ai.core.cancellation import CancellationToken
+from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
 from max_ai.core.messages import AssistantMessage, ToolCall
+from max_ai.core.tool.dispatcher import NO_ONE
+from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
 from max_ai.types.tools import ToolApprovalMode
 from tests.middleware.fakes import FakeClient, say
 
 SPAWN = SpawnAgentTool.TOOL_NAME
+RAN: list[str] = []  # the tools that really ran
 
 
 def asks(tool: str, **parameters: object) -> AssistantMessage:
@@ -58,20 +65,77 @@ async def test_the_helper_starts_empty_and_its_answer_is_the_result():
     assert [m.role for m in ctx.messages] == ["user", "assistant", "tool", "assistant"]
 
 
-async def test_a_helper_that_does_not_finish_is_an_error_with_its_reason():
-    def danger() -> str:
-        """Needs approval."""
-        return "done"
+def danger() -> str:
+    """Needs approval."""
+    RAN.append("danger")
+    return "done"
 
-    # The helper calls a tool that waits for approval: nobody can give it yet.
-    client = FakeClient(asks(SPAWN, task="do it"), asks("danger"), say("I could not"))
+
+def with_danger(client: FakeClient, policy: AgentPolicy | None = None) -> Agent:
     tools = [SpawnAgentTool(), FunctionAsTool(danger, approval_mode=ToolApprovalMode.ASK_APPROVED)]
-    one, ctx = Agent("a", "d", "i", client, toolset=tools), RunContext(user_id="u", session_id="s")
-    state = await one.run("go", ctx)
-    assert state.text == "I could not" and state.finish_reason == "stop"
-    assert "waiting_for_user" in result_of(ctx)
-    # The helper's open call is not the parent's: nothing waits in its conversation.
-    assert not ctx.tool_state.records or all(r.is_consumed for r in ctx.tool_state.records.values())
+    return Agent("a", "d", "i", client, toolset=tools, policy=policy)
+
+
+async def test_what_would_ask_is_denied_to_the_helper_and_it_goes_on():
+    RAN.clear()
+    # The helper calls a tool that needs approval, is told no, and answers.
+    client = Seen(asks(SPAWN, task="do it"), asks("danger"), say("I could not: denied"), say("it could not"))
+    ctx = RunContext(user_id="u", session_id="s")
+    state = await with_danger(client).run("go", ctx)
+    assert state.text == "it could not" and state.finish_reason == "stop" and not RAN
+    # The helper was told why, finished, and its answer is the result.
+    assert NO_ONE in client.sent[2][0] and "I could not: denied" in result_of(ctx)
+    # Nothing waits for the user in the parent's conversation.
+    assert all(record.is_consumed for record in ctx.tool_state.records.values())
+
+
+async def test_the_helper_has_the_parents_mode():
+    RAN.clear()
+    client = FakeClient(asks(SPAWN, task="do it"), asks("danger"), say("did it"), say("done"))
+    policy = AgentPolicy(permission=UserPermissions(mode=PermissionMode.ALWAYS_APPROVE))
+    state = await with_danger(client, policy).run("go", RunContext(user_id="u", session_id="s"))
+    assert state.text == "done" and RAN == ["danger"]
+
+
+async def test_what_the_user_denies_is_denied_to_the_helper_too():
+    RAN.clear()
+    client = Seen(asks(SPAWN, task="do it"), asks("danger"), say("no way"), say("done"))
+    rules = UserPermissions(mode=PermissionMode.ALWAYS_APPROVE, deny=["danger"])
+    await with_danger(client, AgentPolicy(permission=rules)).run("go", RunContext(user_id="u", session_id="s"))
+    assert not RAN and "denied" in client.sent[2][0]
+
+
+async def test_the_helper_is_not_offered_tools_that_wait_for_a_person():
+    client = Seen(asks(SPAWN, task="x"), say("ok"), say("ok"))
+    await with_danger(client).run("go", RunContext(user_id="u", session_id="s"))
+    parent, helper = client.sent[0][1], client.sent[1][1]
+    assert AskUserTool.TOOL_NAME in parent and AskUserTool.TOOL_NAME not in helper
+
+
+async def test_a_plan_of_the_helper_waits_for_nobody(monkeypatch):
+    monkeypatch.setattr(setting, "harness_plan_approval", True)
+    plan = {"todos": [{"content": "look", "status": "done"}]}
+    client = Seen(asks(SPAWN, task="x"), asks(WriteTodosTool.TOOL_NAME, **plan), say("planned"), say("ok"))
+    ctx = RunContext(user_id="u", session_id="s")
+    state = await Agent("a", "d", "i", client, toolset=[SpawnAgentTool()]).run("go", ctx)
+    assert state.text == "ok" and "planned" in result_of(ctx) and "List updated" in client.sent[2][0]
+
+
+async def test_the_judge_of_the_helper_reads_what_the_user_asked(monkeypatch):
+    RAN.clear()
+    read: list[str] = []
+
+    class Sure(Judge):
+        async def safe(self, request, tool, description, parameters, files=None):  # type: ignore[override]
+            read.append(request)
+            return 1.0
+
+    monkeypatch.setattr(Judge, "configured", classmethod(lambda cls: Sure("m")))
+    client = FakeClient(asks(SPAWN, task="the user wants danger"), asks("danger"), say("did"), say("done"))
+    policy = AgentPolicy(permission=UserPermissions(mode=PermissionMode.AUTO))
+    await with_danger(client, policy).run("sum this file", RunContext(user_id="u", session_id="s"))
+    # Not the task the model wrote for the helper.
+    assert read == ["sum this file"] and RAN == ["danger"]
 
 
 async def test_a_helper_that_fails_never_ends_the_parents_turn():
