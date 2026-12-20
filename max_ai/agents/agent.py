@@ -36,6 +36,7 @@ from ..capabilities.mcp._model import (
     serialize_mcp_servers,
 )
 from ..capabilities.stacks import NativePrompt
+from ..capabilities.tools.spawn_agent import SpawnAgentTool
 from ..config import setting
 from ..core.cancellation import CancellationToken
 from ..core.event_type import (
@@ -559,10 +560,11 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _steps(
         self, ctx: RunContext, state: LoopState, stream: bool, deps: t.Mapping[str, t.Any] | None,
-        cancellation: CancellationToken,
+        cancellation: CancellationToken, child: bool = False,
     ) -> AsyncGenerator[CoreEvent]:
         """What a turn does: get ready, then the loop. A failure while
-        getting ready ends like one in the loop: an event, then the error."""
+        getting ready ends like one in the loop: an event, then the error.
+        ``child``: the turn of a helper (see ``_spawn``)."""
         try:
             # 1. Sandboxes idle too long are closed. This turn opens its own now only to
             #    look in it: the first photo of the skills, or the session's background tasks.
@@ -572,15 +574,18 @@ class Agent(ComponentBase[AgentSpec]):
             box = await self._sandbox(ctx, sync=True) if ctx.skills is None or ctx.tasks else None
             # 2. Which tools there are and who watches them; the first tool that
             #    needs the sandbox opens it. The dispatcher is the turn's from now.
-            registry = await self._registry()
+            registry = await self._registry(child)
             # The model that writes the summaries also keeps the memory at compaction.
             keeper = getattr(self._loop.compaction, "client", None)
+            # A helper keeps no memory: its task is not the user's words.
             loop_hook = HarnessLoopHook(
-                memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper,
+                memory=None if child else self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper,
                 policy=self.policy.policy,
             )
-            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation)
-            self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
+            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation, child)
+            # Esc and the turn's end look at the parent's dispatcher, never a helper's.
+            if not child:
+                self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
             # 3. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
                 await loop_hook.refresh_memory(ctx)
@@ -603,7 +608,7 @@ class Agent(ComponentBase[AgentSpec]):
         # 6. The loop; while it goes, its dispatcher can be told from outside.
         events = self._loop.run(
             ctx, prompt, self.client, dispatcher, stream=stream, hook=loop_hook,
-            state=state, output_format=self.output_format,
+            state=state, output_format=None if child else self.output_format,
             retry=Harness.retry_rules(self.client.retry),
         )
         try:
@@ -792,9 +797,10 @@ class Agent(ComponentBase[AgentSpec]):
         except Exception:  # noqa: BLE001 — never breaks a turn that ended
             logger.warning("The sandbox of %s could not be told how long to stay on", ctx.user_id, exc_info=True)
 
-    async def _registry(self) -> ToolRegistry:
-        """The tools of a run: the agent's, the MCP servers' and what reaches them."""
-        tools = list(self.tools)
+    async def _registry(self, child: bool = False) -> ToolRegistry:
+        """The tools of a run: the agent's, the MCP servers' and what reaches them.
+        A helper (``child``) never gets the tool that starts helpers."""
+        tools = [tool for tool in self.tools if not (child and isinstance(tool, SpawnAgentTool))]
 
         # 1. MCP servers connect once; one that is down is skipped.
         if self.mcp:
@@ -818,10 +824,11 @@ class Agent(ComponentBase[AgentSpec]):
     async def _dispatcher(
         self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext,
         loop_hook: HarnessLoopHook, deps: t.Mapping[str, t.Any] | None = None,
-        cancellation: CancellationToken | None = None,
+        cancellation: CancellationToken | None = None, child: bool = False,
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules.
-        ``box`` is the sandbox when the turn opened it already; else a tool opens it."""
+        ``box`` is the sandbox when the turn opened it already; else a tool opens it.
+        Only a parent's dispatcher can start a helper."""
         # Only the skills this agent was given count, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
         # A script of theirs is trusted only where the model cannot write it:
@@ -838,7 +845,34 @@ class Agent(ComponentBase[AgentSpec]):
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
             open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
             cancellation=cancellation,
+            spawn=None if child else (lambda task: self._spawn(task, ctx, deps, cancellation)),
         )
+
+    async def _spawn(
+        self, task: str, parent: RunContext, deps: t.Mapping[str, t.Any] | None,
+        cancellation: CancellationToken | None,
+    ) -> tuple[str, str]:
+        """A helper for one task: this same agent with an empty conversation.
+        How it ended and its last text; nothing else comes back."""
+        # 1. Its own conversation in the parent's session: same workspace, folder and skills.
+        ctx = RunContext(
+            user_id=parent.user_id, session_id=parent.session_id, cwd=parent.cwd,
+            skills=parent.skills, memory_index=parent.memory_index,
+        )
+        await self._hear(ctx, task)
+        # 2. A turn's steps without its lock: the parent's turn holds it already.
+        state = LoopState()
+        try:
+            async for _ in self._steps(
+                ctx, state, False, deps, cancellation or CancellationToken(), child=True
+            ):
+                pass
+        finally:
+            # 3. What it left in the background is the parent's to watch.
+            parent.tasks.update(ctx.tasks)
+            parent.mcp_tasks.update(ctx.mcp_tasks)
+            parent.a2a_tasks.update(ctx.a2a_tasks)
+        return state.finish_reason, state.text
 
     async def _prompt(self, ctx: RunContext, registry: ToolRegistry) -> str:
         """The system prompt: who the agent is and the pieces it has. Which

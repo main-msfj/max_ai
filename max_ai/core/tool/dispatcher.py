@@ -9,7 +9,7 @@ import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
-from ...base.tools import CoreTool, ToolContext
+from ...base.tools import CoreTool, Spawn, ToolContext
 from ...loggers import ScopedLogger
 from ...types.tool_call import ToolCallRecord, ToolResult
 from ..cancellation import CancellationToken
@@ -84,11 +84,13 @@ class ToolDispatcher:
         max_parallel: int = 8,
         open_sandbox: Callable[[], Awaitable[SandboxCore]] | None = None,
         cancellation: CancellationToken | None = None,
+        spawn: Spawn | None = None,
     ) -> None:
         self.registry = registry
         self.sandbox = sandbox
         self.open_sandbox = open_sandbox  # gives the sandbox when a tool first needs it and there is none yet
         self.cancellation = cancellation  # the turn's, handed to every tool
+        self.spawn = spawn  # handed to every tool: starts a helper of the agent
         self.hook = hook or ToolHook()
         self.middleware = middleware
         self.source = "tool_dispatcher"  # who the events say they come from
@@ -282,7 +284,7 @@ class ToolDispatcher:
             return tool
         tool_ctx = ToolContext(
             ctx, self.sandbox, emit, dict(self.deps), self.cancellation, self.skills,
-            self.hook.max_result_chars,
+            self.hook.max_result_chars, self.spawn,
         )
 
         # 1. before: the hook may stop the call here.

@@ -1,0 +1,88 @@
+"""spawn_agent: the agent gives one task to a helper and waits for its answer."""
+
+from __future__ import annotations
+
+import logging
+import typing as t
+
+from pydantic import BaseModel
+
+from ....base.tools import CoreTool, ToolContext
+from ....types.tool_call import ToolCallRecord, ToolResult
+from ....types.tools import ToolApprovalMode
+
+logger = logging.getLogger(__name__)
+
+
+class SpawnAgentToolConfig(BaseModel):
+    """spawn_agent has no settings: stored empty, so an agent that has it can be stored."""
+
+
+class SpawnAgentTool(CoreTool):
+    """Start a helper of the agent for one task and wait for its answer.
+
+    The helper is the same agent with an empty conversation; the agent
+    starts it (``tool_ctx.spawn``). A helper never starts helpers."""
+
+    component_schema = SpawnAgentToolConfig
+    component_provider_override = "max_ai.capabilities.tools.spawn_agent.SpawnAgentTool"
+
+    TOOL_NAME: t.ClassVar[str] = "spawn_agent"
+    DESCRIPTION: t.ClassVar[str] = (
+        "Give one task to a helper: a copy of you with the same tools and an empty "
+        "conversation. It works alone and returns one final answer. Use it for work of "
+        "many steps whose details you do not need, such as a long search."
+    )
+    TASK: t.ClassVar[str] = (
+        "You are a helper the main agent started for one task. Your last message is the "
+        "only thing it reads: put in it everything it needs.\n\nTask:\n{task}"
+    )
+    DONE: t.ClassVar[str] = "stop"  # the finish reason of a helper that answered
+    NOT_HERE: t.ClassVar[str] = "A helper cannot start helpers. Do the task yourself."
+    NOT_FINISHED: t.ClassVar[str] = "The helper did not finish ({reason}).\n{text}"
+    FAILED: t.ClassVar[str] = "The helper failed. Do the task yourself, or try once more."
+
+    def __init__(self) -> None:
+        super().__init__(
+            name=self.TOOL_NAME, description=self.DESCRIPTION,
+            approval_mode=ToolApprovalMode.AUTO_APPROVED,
+        )
+
+    def _to_config(self) -> SpawnAgentToolConfig:
+        return SpawnAgentToolConfig()
+
+    @classmethod
+    def _from_config(cls, config: BaseModel) -> t.Self:
+        return cls()
+
+    @property
+    def parameters(self) -> dict[str, t.Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "task": {
+                    "type": "string", "minLength": 1,
+                    "description": "What to do and what to return. The helper knows only what you write here.",
+                },
+            },
+            "required": ["task"],
+            "additionalProperties": False,
+        }
+
+    async def execute(self, tool_request: ToolCallRecord, tool_ctx: ToolContext) -> ToolResult:
+        # 1. Only a parent's turn has how to start one.
+        if tool_ctx.spawn is None:
+            return ToolResult.execution_error(tool_request.id, self.NOT_HERE)
+        # 2. The helper works; what breaks in it is this call's error, never the turn's.
+        task = self.TASK.format(task=tool_request.parameters["task"])
+        try:
+            reason, text = await tool_ctx.spawn(task)
+        except Exception:  # noqa: BLE001 — a helper that fails never ends the parent's turn
+            logger.warning("A helper failed", exc_info=True)
+            return ToolResult.execution_error(tool_request.id, self.FAILED)
+        # 3. Its last message is the result; an early end is said as an error.
+        if reason != self.DONE:
+            return ToolResult.execution_error(
+                tool_request.id, self.NOT_FINISHED.format(reason=reason, text=text)
+            )
+        return ToolResult.success_result(tool_request.id, text)
