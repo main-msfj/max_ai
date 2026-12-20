@@ -21,7 +21,7 @@ from ...core.tool.display import result_text, tool_label, tool_summary
 from ...types.tool_call import ToolResult
 from .blocks import FoldBlock, _k  # pyright: ignore[reportPrivateUsage]
 from .panel import Entry, Tabs
-from .theme import DIM, ELEMENT, ERROR, MUTED, PRIMARY, SUCCESS, TEXT
+from .theme import DIM, ERROR, MUTED, PRIMARY, SUCCESS, TEXT
 
 SPINNER = "○○●●"  # the same turn as a tool's block
 
@@ -181,7 +181,7 @@ class HelperBlock(FoldBlock):
     HelperBlock > .body {{ padding: 0 0 0 2; }}
     """
 
-    STOP = " stop "  # the button next to a helper that works
+    STOP = "■ stop"  # the button next to a helper that works
 
     def __init__(self, helper: Helper, call_id: str = "") -> None:
         super().__init__()
@@ -196,7 +196,7 @@ class HelperBlock(FoldBlock):
         if self.helper.running and self.call_id:
             click = Style.from_meta({"@click": f"app.stop_helper({self.call_id!r})"})
             header.append("   ")
-            header.append(self.STOP, style=Style(color=TEXT, bgcolor=ELEMENT, bold=True) + click)
+            header.append(self.STOP, style=Style(color=ERROR, dim=True, underline=False) + click)
         return header
 
     def _body(self) -> Text:

@@ -59,6 +59,10 @@ Pieces that exist in the code but do not work end to end.
 - [ ] **Completion gates.** `capabilities/completion_gate` is kept, but no
   loop calls it and `Agent` has no `gates` argument. The gate should read
   `ctx.todos`; after that `AgentPlan` and `ctx.plan` can be deleted.
+- [ ] **A middleware does not see what a spawned agent spends.** Each one
+  runs with its own `RunContext`, so a middleware's count (the budget's
+  tokens, cost and calls) starts at zero for it. To do together with moving
+  `middleware_state` out of `RunContext`.
 - [ ] **An MCP stdio server can still get a secret through `args`.** Keys go
   only through `secret=MCPSecret(...)`; `args` is not checked.
 - [ ] **With `LocalSandbox` the model's commands run on the host.** A call
