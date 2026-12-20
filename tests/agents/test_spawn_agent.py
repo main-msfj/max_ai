@@ -18,6 +18,7 @@ from max_ai.capabilities.tools.todos import WriteTodosTool
 from max_ai.config import setting
 from max_ai.core.cancellation import CancellationToken
 from max_ai.core.event_type import HelperEvent, ReasoningCompleteEvent, ToolCallEvent
+from max_ai.core.harness.hook import HarnessLoopHook
 from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.core.tool.dispatcher import NO_ONE
@@ -225,3 +226,61 @@ async def test_what_a_helper_spends_is_added_to_the_turn():
     assert state.usage.tokens_input == 4000 and state.usage.tokens_output == 400
     # Its model calls are not the parent's own: those count against the turn's limit.
     assert state.iteration == 2
+
+
+def spawns(*tasks: str) -> AssistantMessage:
+    return AssistantMessage(source="llm", content="", tool_calls=[
+        ToolCall(id=f"s-{task}", tool_name=SPAWN, parameters={"task": task}) for task in tasks
+    ])
+
+
+class Busy:
+    """A stand-in for ``Agent._spawn``: counts the helpers working at the same time."""
+
+    def __init__(self) -> None:
+        self.now = self.most = 0
+
+    async def __call__(self, task: str, *more: object) -> tuple[str, str]:
+        self.now += 1
+        self.most = max(self.most, self.now)
+        # The one asked first ends last: the answers must keep the order asked.
+        await asyncio.sleep(0.3 if "one" in task else 0.1)
+        self.now -= 1
+        return "stop", f"did {task.rsplit(maxsplit=1)[-1]}"
+
+
+async def together(monkeypatch, at_once: int) -> tuple[Busy, RunContext, float]:
+    monkeypatch.setattr(setting, "harness_parallel_helpers", at_once)
+    one = Agent("a", "d", "i", FakeClient(spawns("one", "two", "three"), say("done")), toolset=[SpawnAgentTool()])
+    busy = one._spawn = Busy()  # type: ignore[method-assign]
+    ctx, began = RunContext(user_id="u", session_id="s"), time.monotonic()
+    assert (await one.run("go", ctx)).text == "done"
+    return busy, ctx, time.monotonic() - began
+
+
+async def test_helpers_started_in_one_reply_work_at_once(monkeypatch):
+    busy, ctx, took = await together(monkeypatch, 3)
+    # The three at the same time: as long as the slowest, not as their sum.
+    assert busy.most == 3 and took < 0.45
+    # Each answer is in its place, whoever ended first.
+    answers = [m.text() for m in ctx.messages if m.role == "tool"]
+    assert ["one" in answers[0], "two" in answers[1], "three" in answers[2]] == [True] * 3
+
+
+async def test_no_more_helpers_work_at_once_than_the_setting_says(monkeypatch):
+    busy, _, _ = await together(monkeypatch, 2)
+    assert busy.most == 2
+
+
+async def test_a_helper_is_never_batched_with_a_read():
+    def peek() -> str:
+        """Reads."""
+        return "seen"
+
+    reads = FunctionAsTool(peek, approval_mode=ToolApprovalMode.AUTO_APPROVED, read_only=True)
+    one = Agent("a", "d", "i", FakeClient(), toolset=[SpawnAgentTool(), reads])
+    dispatcher = await one._dispatcher(await one._registry(), None, RunContext(), HarnessLoopHook())
+    calls = [ToolCallRecord(id=str(n), tool_name=name, parameters={}) for n, name in enumerate(
+        ["peek", "peek", SPAWN, SPAWN, "peek", SPAWN]
+    )]
+    assert [len(batch) for batch in dispatcher._batches(calls)] == [2, 2, 1, 1]

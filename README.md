@@ -979,6 +979,7 @@ ones the code uses today:
 | `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | | client keys |
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
 | `HARNESS_HELPER_SECONDS` | 360 | most a helper started with `spawn_agent` may work; at most 600 |
+| `HARNESS_PARALLEL_HELPERS` | 3 | helpers started in one reply that may work at once; at most 8 |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
 | `HARNESS_TASK_SECONDS` | 240 | how long a background task may run: then it is stopped, or sleeps with a sandbox that freezes. Also the longest `timeout` a `bash` call may ask for |

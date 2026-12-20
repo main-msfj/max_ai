@@ -64,6 +64,7 @@ class ToolDispatcher:
     ``record.approve()`` / ``record.reject()`` and dispatches it again.
     """
 
+    READS = "\0reads"  # the batch of read-only calls: never a tool's name
     NOT_READ = (
         "the arguments of this call to {tool} are not valid JSON, so nothing ran. Either "
         "the JSON was written wrong, or your answer reached its length limit and the call "
@@ -120,19 +121,20 @@ class ToolDispatcher:
         ctx: RunContext,
     ) -> AsyncIterator[CoreEvent | ToolMessage]:
         """Stream tool events and transcript results, preserving call order.
-        Read-only calls next to each other run at once."""
+        Calls next to each other that may (see ``_batches``) run at once."""
         # None marks the end of the stream.
         queue: asyncio.Queue[CoreEvent | ToolMessage | None] = asyncio.Queue()
-        limit = asyncio.Semaphore(self.max_parallel)
 
-        async def run(record: ToolCallRecord) -> ToolResult | None:
+        async def run(record: ToolCallRecord, limit: asyncio.Semaphore) -> ToolResult | None:
             async with limit:
                 return await self.dispatch(record, ctx, queue.put_nowait)
 
         async def produce() -> None:
             try:
                 for batch in self._batches(list(records)):
-                    results = await asyncio.gather(*(run(record) for record in batch))
+                    # One that waits its place has not started: its time is not counted yet.
+                    limit = asyncio.Semaphore(self._at_once(batch))
+                    results = await asyncio.gather(*(run(record, limit) for record in batch))
                     # Results enter the transcript in call order, whatever finished first.
                     for record, result in zip(batch, results):
                         if result is not None:
@@ -151,20 +153,31 @@ class ToolDispatcher:
             await asyncio.gather(task, return_exceptions=True)
 
     def _batches(self, records: list[ToolCallRecord]) -> list[list[ToolCallRecord]]:
-        """Consecutive read-only calls form one batch that runs at once; any
-        other call runs alone, so "write A, read A" keeps its order."""
+        """Calls next to each other run at once when all are read-only, or all are
+        of one tool that allows it (``parallel``); any other call runs alone, so
+        "write A, read A" keeps its order."""
         batches: list[list[ToolCallRecord]] = []
-        previous_read_only = False
+        previous: str | None = None  # what the last batch takes more of
         for record in records:
             self._unwrap(record)
             tool = self.registry.get(record.tool_name)
-            read_only = tool is not None and tool.read_only
-            if read_only and previous_read_only:
+            kind = None
+            if tool is not None and tool.read_only:
+                kind = self.READS
+            elif tool is not None and tool.parallel:
+                kind = tool.name
+            if kind is not None and kind == previous:
                 batches[-1].append(record)
             else:
                 batches.append([record])
-            previous_read_only = read_only
+            previous = kind
         return batches
+
+    def _at_once(self, batch: list[ToolCallRecord]) -> int:
+        """How many calls of ``batch`` run at the same time."""
+        tool = self.registry.get(batch[0].tool_name)
+        own = tool.parallel if tool is not None else 0
+        return min(self.max_parallel, own) if own else self.max_parallel
 
     # -------- THE CONVERSATION ---------------------------------------------------
     @staticmethod

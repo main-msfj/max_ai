@@ -36,6 +36,10 @@ class Settings(BaseSettings):
         default=360, gt=0, le=600, validation_alias="HARNESS_HELPER_SECONDS",
         description="How long a helper started with spawn_agent may work; at most 10 minutes.",
     )
+    harness_parallel_helpers: int = Field(
+        default=3, ge=1, le=8, validation_alias="HARNESS_PARALLEL_HELPERS",
+        description="Helpers started in one reply that may work at once.",
+    )
 
     # -------- HARNESS ----------------------------------------------------------
     harness_max_iterations: int = Field(

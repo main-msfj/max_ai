@@ -33,7 +33,9 @@ class SpawnAgentTool(CoreTool):
     DESCRIPTION: t.ClassVar[str] = (
         "Give one task to a helper: a copy of you with the same tools and an empty "
         "conversation. It works alone and returns one final answer. Use it for work of "
-        "many steps whose details you do not need, such as a long search."
+        "many steps whose details you do not need, such as a long search. Helpers started "
+        "in the same reply work at once: give each a part that does not depend on the "
+        "others, and never the same file to change."
     )
     TASK: t.ClassVar[str] = (
         "You are a helper the main agent started for one task. Your last message is the "
@@ -52,6 +54,7 @@ class SpawnAgentTool(CoreTool):
             approval_mode=ToolApprovalMode.AUTO_APPROVED,
         )
         self.timeout = setting.harness_helper_seconds  # the helper whole, not one of its tools
+        self.parallel = setting.harness_parallel_helpers
 
     def _to_config(self) -> SpawnAgentToolConfig:
         return SpawnAgentToolConfig()
