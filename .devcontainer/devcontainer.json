@@ -19,6 +19,8 @@
         }
     },
     "runArgs": [
+        "--env-file",
+        "${localEnv:HOME}/.azure/sp-vscode-dev.env",
         "--network=llm-vnet",
         "--gpus=all",
         "--cap-add=SYS_ADMIN",
