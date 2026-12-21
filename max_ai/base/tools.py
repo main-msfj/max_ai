@@ -26,6 +26,9 @@ from ..types.tools import (
 from .component import ComponentBase
 from .sandbox import SandboxCore
 
+# the call's id, the task, where its events go -> (finish reason, last text)
+Spawn = t.Callable[[str, str, t.Callable[[t.Any], None]], t.Awaitable[tuple[str, str]]]
+
 
 class ToolContext:
     """What a tool has at hand while it runs: the conversation, the sandbox
@@ -34,7 +37,7 @@ class ToolContext:
 
     __slots__ = (
         "run_context", "sandbox", "emit_event", "deps", "cancellation", "skills", "to_background",
-        "max_result_chars",
+        "max_result_chars", "spawn",
     )
 
     def __init__(
@@ -46,6 +49,7 @@ class ToolContext:
         cancellation: CancellationToken | None = None,
         skills: t.Sequence[str] = (),
         max_result_chars: int = 8_000,
+        spawn: Spawn | None = None,
     ) -> None:
         self.run_context = run_context
         self.sandbox = sandbox  # already bound to the user
@@ -55,6 +59,7 @@ class ToolContext:
         self.skills = tuple(skills)  # the skills loaded for this agent: only these are read
         self.to_background = asyncio.Event()  # set: stop waiting, what runs goes on by itself
         self.max_result_chars = max_result_chars  # more than this is cut by the harness
+        self.spawn = spawn  # starts a subagent; None in a subagent's own turn
 
     @property
     def cancelled(self) -> bool:
@@ -90,6 +95,7 @@ class CoreTool(ComponentBase[BaseModel], ABC):
     waits_for_user: t.ClassVar[bool] = False  # The result comes from a person.
     instructions: t.ClassVar[str] = ""  # How to use it; goes to the prompt.
     timeout: float | None = None  # Seconds one call may run; None: the dispatcher's.
+    parallel: int = 0  # calls of it next to each other that may run at once; 0: one at a time
 
     def __init__(
         self,

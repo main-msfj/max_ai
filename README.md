@@ -772,6 +772,46 @@ no turn starts, and the model reads it with the next message. While a command is
 its card and the status line name the key that sends it to the background.
 `example-deploy/runner/` is an agent to see it working.
 
+### Subagents
+
+The agent can give one task to a subagent and wait for its answer:
+
+```python
+from max_ai.capabilities.tools.bash import BashTool
+from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
+
+agent = Agent(..., toolset=[BashTool(), SpawnAgentTool()])
+```
+
+The model gets `spawn_agent(description, task)`: `description` is 3 to 5
+words shown to the user, `task` is all the subagent knows. A subagent is this
+same agent with a new, empty conversation. It runs on the host, inside the
+parent's tool call, in the same session and sandbox. Only its last message
+comes back, as the tool's result.
+
+- **Its tools:** the parent's, but not `spawn_agent` (one level only) nor
+  `ask_user`.
+- **Permissions:** the parent's policy, mode and judge, never more. A call
+  that would ask a person is denied, and the subagent's turn goes on. The
+  judge reads what the user asked, not the task the model wrote.
+- **Time and count:** one works at most `HARNESS_SUBAGENT_SECONDS`; those
+  started in one reply work at once, up to `HARNESS_PARALLEL_SUBAGENTS` (see
+  [Configuration](#configuration)).
+- **Events:** what it does comes out of `run_stream_events` wrapped in a
+  `SubagentEvent`: `tool_call_id` is the parent's `spawn_agent` call, `event`
+  is the subagent's own. Its tokens are added to the turn's `usage`.
+- **Stopping:** `agent.stop_subagent(ctx, call_id)` stops one; the turn goes
+  on and the model is told. Cancelling the turn stops them all.
+
+Limits, for now:
+
+- Two subagents must not change the same file through bash. The file tools
+  refuse a write to a file that changed since it was read; bash does not.
+- A middleware such as `BudgetMiddleware` does not see what a subagent spends.
+- A subagent's conversation is thrown away when it ends.
+
+`example-deploy/scout/` is an agent to see it working.
+
 ### Skills
 
 A skill is a folder with a `SKILL.md` (frontmatter `name`, `description`) and
@@ -978,6 +1018,8 @@ ones the code uses today:
 |---|---|---|
 | `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | | client keys |
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
+| `HARNESS_SUBAGENT_SECONDS` | 360 | most a subagent started with `spawn_agent` may work; at most 600 |
+| `HARNESS_PARALLEL_SUBAGENTS` | 3 | subagents started in one reply that may work at once; at most 8 |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
 | `HARNESS_TASK_SECONDS` | 240 | how long a background task may run: then it is stopped, or sleeps with a sandbox that freezes. Also the longest `timeout` a `bash` call may ask for |

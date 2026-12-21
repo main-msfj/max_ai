@@ -9,7 +9,7 @@ import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
-from ...base.tools import CoreTool, ToolContext
+from ...base.tools import CoreTool, Spawn, ToolContext
 from ...loggers import ScopedLogger
 from ...types.tool_call import ToolCallRecord, ToolResult
 from ..cancellation import CancellationToken
@@ -37,6 +37,10 @@ Emit = Callable[[Any], None]
 
 # What the model reads. General on purpose: who denied and why is the hook's to say.
 DENIED = "The tool call was denied."
+NO_ONE = (
+    "This call needs a person's approval and a subagent has nobody to ask. Nothing ran. "
+    "Do the task in a way that does not need it, or say in your answer what you could not do."
+)
 USER_SAID_NO = (
     "The user said no to this call, so nothing ran. Do not repeat it. Go on "
     "without it, or ask the user what they want instead."
@@ -60,6 +64,7 @@ class ToolDispatcher:
     ``record.approve()`` / ``record.reject()`` and dispatches it again.
     """
 
+    READS = "\0reads"  # the batch of read-only calls: never a tool's name
     NOT_READ = (
         "the arguments of this call to {tool} are not valid JSON, so nothing ran. Either "
         "the JSON was written wrong, or your answer reached its length limit and the call "
@@ -84,11 +89,15 @@ class ToolDispatcher:
         max_parallel: int = 8,
         open_sandbox: Callable[[], Awaitable[SandboxCore]] | None = None,
         cancellation: CancellationToken | None = None,
+        spawn: Spawn | None = None,
+        alone: bool = False,
     ) -> None:
         self.registry = registry
         self.sandbox = sandbox
         self.open_sandbox = open_sandbox  # gives the sandbox when a tool first needs it and there is none yet
         self.cancellation = cancellation  # the turn's, handed to every tool
+        self.spawn = spawn  # handed to every tool: starts a subagent of the agent
+        self.alone = alone  # nobody can be asked: a subagent's turn
         self.hook = hook or ToolHook()
         self.middleware = middleware
         self.source = "tool_dispatcher"  # who the events say they come from
@@ -112,19 +121,20 @@ class ToolDispatcher:
         ctx: RunContext,
     ) -> AsyncIterator[CoreEvent | ToolMessage]:
         """Stream tool events and transcript results, preserving call order.
-        Read-only calls next to each other run at once."""
+        Calls next to each other that may (see ``_batches``) run at once."""
         # None marks the end of the stream.
         queue: asyncio.Queue[CoreEvent | ToolMessage | None] = asyncio.Queue()
-        limit = asyncio.Semaphore(self.max_parallel)
 
-        async def run(record: ToolCallRecord) -> ToolResult | None:
+        async def run(record: ToolCallRecord, limit: asyncio.Semaphore) -> ToolResult | None:
             async with limit:
                 return await self.dispatch(record, ctx, queue.put_nowait)
 
         async def produce() -> None:
             try:
                 for batch in self._batches(list(records)):
-                    results = await asyncio.gather(*(run(record) for record in batch))
+                    # One that waits its place has not started: its time is not counted yet.
+                    limit = asyncio.Semaphore(self._at_once(batch))
+                    results = await asyncio.gather(*(run(record, limit) for record in batch))
                     # Results enter the transcript in call order, whatever finished first.
                     for record, result in zip(batch, results):
                         if result is not None:
@@ -143,20 +153,31 @@ class ToolDispatcher:
             await asyncio.gather(task, return_exceptions=True)
 
     def _batches(self, records: list[ToolCallRecord]) -> list[list[ToolCallRecord]]:
-        """Consecutive read-only calls form one batch that runs at once; any
-        other call runs alone, so "write A, read A" keeps its order."""
+        """Calls next to each other run at once when all are read-only, or all are
+        of one tool that allows it (``parallel``); any other call runs alone, so
+        "write A, read A" keeps its order."""
         batches: list[list[ToolCallRecord]] = []
-        previous_read_only = False
+        previous: str | None = None  # what the last batch takes more of
         for record in records:
             self._unwrap(record)
             tool = self.registry.get(record.tool_name)
-            read_only = tool is not None and tool.read_only
-            if read_only and previous_read_only:
+            kind = None
+            if tool is not None and tool.read_only:
+                kind = self.READS
+            elif tool is not None and tool.parallel:
+                kind = tool.name
+            if kind is not None and kind == previous:
                 batches[-1].append(record)
             else:
                 batches.append([record])
-            previous_read_only = read_only
+            previous = kind
         return batches
+
+    def _at_once(self, batch: list[ToolCallRecord]) -> int:
+        """How many calls of ``batch`` run at the same time."""
+        tool = self.registry.get(batch[0].tool_name)
+        own = tool.parallel if tool is not None else 0
+        return min(self.max_parallel, own) if own else self.max_parallel
 
     # -------- THE CONVERSATION ---------------------------------------------------
     @staticmethod
@@ -282,7 +303,7 @@ class ToolDispatcher:
             return tool
         tool_ctx = ToolContext(
             ctx, self.sandbox, emit, dict(self.deps), self.cancellation, self.skills,
-            self.hook.max_result_chars,
+            self.hook.max_result_chars, self.spawn,
         )
 
         # 1. before: the hook may stop the call here.
@@ -347,7 +368,8 @@ class ToolDispatcher:
     ) -> bool | ToolResult:
         """True: run it now. False: it waits for a person. A result: denied."""
         # A person will see this call anyway: no approval on top of it.
-        if tool.waits(record, tool_ctx.run_context) and record.result is None:
+        # Alone, nobody waits: the call runs like any other.
+        if not self.alone and tool.waits(record, tool_ctx.run_context) and record.result is None:
             if not record.is_awaiting_input:
                 record.await_user_input()
             emit(
@@ -362,6 +384,10 @@ class ToolDispatcher:
         # Asked once per call: after the user approves, the record no longer waits.
         if record.is_pending_approval:
             answer = await self.hook.permission(tool, record, tool_ctx)
+            # It would ask and there is nobody: denied, and the turn goes on.
+            if answer is None and self.alone:
+                record.approval_reason = NO_ONE
+                answer = False
             if answer is None:
                 emit(
                     ToolApprovalEvent(

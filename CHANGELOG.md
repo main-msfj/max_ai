@@ -25,6 +25,16 @@ describes the code as it is now.
 - `run(..., cancellation=CancellationToken())`: `cancel()`, from any thread,
   stops the turn: the model, a compaction and every tool. It ends without an
   error (`finish_reason == "cancelled"`) and the text already shown stays.
+- Subagents: `SpawnAgentTool()` in the toolset gives the model
+  `spawn_agent(description, task)`. A subagent is the same agent with an
+  empty conversation, in the same session and sandbox; only its last message
+  comes back, as the tool's result. It has the parent's tools, policy and
+  mode, but not `spawn_agent` nor `ask_user`, and a call that would ask a
+  person is denied to it. Those started in one reply work at once
+  (`HARNESS_PARALLEL_SUBAGENTS`), each for at most `HARNESS_SUBAGENT_SECONDS`.
+  Its events arrive wrapped in `SubagentEvent`, its tokens are added to the
+  turn's usage, and `agent.stop_subagent(ctx, call_id)` stops one alone.
+  Not yet: a middleware does not see what a subagent spends.
 - Knowledge: `Agent(knowledge=[LocalKnowledge(...)])` gives the model one
   tool, `search_knowledge(knowledge, query)`, over every source. A search
   compares words and meaning together (`"hybrid"`) or words only (`"bm25"`);

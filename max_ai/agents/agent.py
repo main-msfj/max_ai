@@ -36,6 +36,7 @@ from ..capabilities.mcp._model import (
     serialize_mcp_servers,
 )
 from ..capabilities.stacks import NativePrompt
+from ..capabilities.tools.spawn_agent import SpawnAgentTool
 from ..config import setting
 from ..core.cancellation import CancellationToken
 from ..core.event_type import (
@@ -224,6 +225,7 @@ class Agent(ComponentBase[AgentSpec]):
         self._used: dict[str, float] = {}  # when each user's sandbox was last used
         # user -> session -> until when its task keeps the sandbox on
         self._kept_until: dict[str, dict[str, float]] = {}
+        self._subagents: dict[tuple[str, str, str], CancellationToken] = {}  # working now: user, session, call
         self._closed = False
 
         # 4. close() waits for the runs that are still going.
@@ -559,10 +561,12 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def _steps(
         self, ctx: RunContext, state: LoopState, stream: bool, deps: t.Mapping[str, t.Any] | None,
-        cancellation: CancellationToken,
+        cancellation: CancellationToken, parent: RunContext | None = None,
     ) -> AsyncGenerator[CoreEvent]:
         """What a turn does: get ready, then the loop. A failure while
-        getting ready ends like one in the loop: an event, then the error."""
+        getting ready ends like one in the loop: an event, then the error.
+        ``parent``: the conversation that started this subagent's turn (see ``_spawn``)."""
+        child = parent is not None
         try:
             # 1. Sandboxes idle too long are closed. This turn opens its own now only to
             #    look in it: the first photo of the skills, or the session's background tasks.
@@ -572,15 +576,20 @@ class Agent(ComponentBase[AgentSpec]):
             box = await self._sandbox(ctx, sync=True) if ctx.skills is None or ctx.tasks else None
             # 2. Which tools there are and who watches them; the first tool that
             #    needs the sandbox opens it. The dispatcher is the turn's from now.
-            registry = await self._registry()
+            registry = await self._registry(child)
             # The model that writes the summaries also keeps the memory at compaction.
             keeper = getattr(self._loop.compaction, "client", None)
+            # A subagent keeps no memory: its task is not the user's words.
             loop_hook = HarnessLoopHook(
-                memory=self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper,
+                memory=None if child else self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper,
                 policy=self.policy.policy,
             )
-            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation)
-            self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
+            dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation, parent)
+            # Esc and the turn's end look at the parent's dispatcher, never a subagent's;
+            # and only it starts subagents, from here, where the turn's own count is at hand.
+            if not child:
+                dispatcher.spawn = lambda call, task, tell: self._spawn(call, task, tell, ctx, state, deps)
+                self._dispatchers[(ctx.user_id, ctx.session_id or ctx.run_id)] = dispatcher
             # 3. The prompt, with the memory as it is now.
             if ctx.memory_index is None:
                 await loop_hook.refresh_memory(ctx)
@@ -603,7 +612,7 @@ class Agent(ComponentBase[AgentSpec]):
         # 6. The loop; while it goes, its dispatcher can be told from outside.
         events = self._loop.run(
             ctx, prompt, self.client, dispatcher, stream=stream, hook=loop_hook,
-            state=state, output_format=self.output_format,
+            state=state, output_format=None if child else self.output_format,
             retry=Harness.retry_rules(self.client.retry),
         )
         try:
@@ -699,10 +708,22 @@ class Agent(ComponentBase[AgentSpec]):
             if name in installed
         }
 
-    async def _open(self, ctx: RunContext, loop_hook: HarnessLoopHook) -> SandboxCore:
+    async def _open(
+        self, ctx: RunContext, loop_hook: HarnessLoopHook, parent: RunContext | None = None,
+    ) -> SandboxCore:
         """The user's sandbox for the first tool of the turn that needs it; the
         loop's hook gets it too, for the background tasks that tool may start."""
-        box = t.cast("SandboxCore", await self._sandbox(ctx, sync=True))  # asked only when the agent has one
+        # 1. A subagent opens it through the turn that started it: that turn's
+        #    end then looks at the files and the tasks, as for a tool of its own.
+        key = (parent.user_id, parent.session_id or parent.run_id) if parent is not None else None
+        mine = self._dispatchers.get(key) if key is not None else None
+        if mine is not None and mine.open_sandbox is not None:
+            if mine.sandbox is None:
+                mine.sandbox = await mine.open_sandbox()
+            box = mine.sandbox
+        else:
+            # 2. The turn's own first tool.
+            box = t.cast("SandboxCore", await self._sandbox(ctx, sync=True))  # asked only when the agent has one
         loop_hook.sandbox = box
         return box
 
@@ -792,9 +813,14 @@ class Agent(ComponentBase[AgentSpec]):
         except Exception:  # noqa: BLE001 — never breaks a turn that ended
             logger.warning("The sandbox of %s could not be told how long to stay on", ctx.user_id, exc_info=True)
 
-    async def _registry(self) -> ToolRegistry:
-        """The tools of a run: the agent's, the MCP servers' and what reaches them."""
-        tools = list(self.tools)
+    async def _registry(self, child: bool = False) -> ToolRegistry:
+        """The tools of a run: the agent's, the MCP servers' and what reaches them.
+        A subagent (``child``) gets no tool that starts subagents or that always
+        waits for a person."""
+        tools = [
+            tool for tool in self.tools
+            if not (child and (isinstance(tool, SpawnAgentTool) or tool.waits_for_user))
+        ]
 
         # 1. MCP servers connect once; one that is down is skipped.
         if self.mcp:
@@ -818,10 +844,12 @@ class Agent(ComponentBase[AgentSpec]):
     async def _dispatcher(
         self, registry: ToolRegistry, box: SandboxCore | None, ctx: RunContext,
         loop_hook: HarnessLoopHook, deps: t.Mapping[str, t.Any] | None = None,
-        cancellation: CancellationToken | None = None,
+        cancellation: CancellationToken | None = None, parent: RunContext | None = None,
     ) -> ToolDispatcher:
         """Who runs the tools of a run, watched by the harness's hook with the user's rules.
-        ``box`` is the sandbox when the turn opened it already; else a tool opens it."""
+        ``box`` is the sandbox when the turn opened it already; else a tool opens it.
+        With ``parent`` it is a subagent's: it has nobody to ask."""
+        child = parent is not None
         # Only the skills this agent was given count, whatever is in the folder.
         loaded = self.skills.skills if self.skills is not None else []
         # A script of theirs is trusted only where the model cannot write it:
@@ -832,13 +860,65 @@ class Agent(ComponentBase[AgentSpec]):
         hook = HarnessToolHook(
             agent=self.name, policy=self.policy, skills=skills,
             context_window=self.client.config.max_context_window,
+            # A subagent's task was written by the model: the judge reads what the user asked.
+            request=HarnessToolHook.last_request(parent) if parent is not None else None,
         )
         return ToolDispatcher(
             registry, box, deps=dict(deps or {}), hook=hook, middleware=self._chain, skills=loaded,
             timeout=setting.tool_timeout_seconds, max_parallel=setting.harness_parallel_tools,
-            open_sandbox=(lambda: self._open(ctx, loop_hook)) if sandbox is not None else None,
+            open_sandbox=(lambda: self._open(ctx, loop_hook, parent)) if sandbox is not None else None,
             cancellation=cancellation,
+            alone=child,
         )
+
+    async def _spawn(
+        self, call_id: str, task: str, tell: t.Callable[[CoreEvent], None], parent: RunContext,
+        turn: LoopState, deps: t.Mapping[str, t.Any] | None,
+    ) -> tuple[str, str]:
+        """A subagent for one task: this same agent with an empty conversation.
+        How it ended and its last text; what happens meanwhile goes to ``tell``,
+        and what it spends is added to ``turn``, the parent's. ``call_id`` is
+        the ``spawn_agent`` call it answers: ``stop_subagent`` names it."""
+        # 1. Its own conversation in the parent's session: same workspace, folder and skills.
+        ctx = RunContext(
+            user_id=parent.user_id, session_id=parent.session_id, cwd=parent.cwd,
+            skills=parent.skills, memory_index=parent.memory_index,
+        )
+        await self._hear(ctx, task)
+        # 2. Its own token: stopping it leaves the turn going.
+        own = CancellationToken()
+        key = (parent.user_id, parent.session_id or parent.run_id, call_id)
+        self._subagents[key] = own
+        state = LoopState()
+        try:
+            # 3. A turn's steps without its lock: the parent's turn holds it already.
+            with own.stopping():
+                async for event in self._steps(ctx, state, False, deps, own, parent=parent):
+                    tell(event)
+        except asyncio.CancelledError:
+            # 4. The turn was stopped, not this subagent alone: its tools hear it
+            #    and the stop goes on up.
+            if not own.is_cancelled():
+                own.cancel()
+                raise
+        finally:
+            # 5. What it left in the background is the parent's to watch, and what
+            #    it spent is the turn's, also when it was stopped or failed.
+            self._subagents.pop(key, None)
+            parent.tasks.update(ctx.tasks)
+            parent.mcp_tasks.update(ctx.mcp_tasks)
+            parent.a2a_tasks.update(ctx.a2a_tasks)
+            turn.usage = turn.usage + state.usage
+        return (SpawnAgentTool.STOPPED if own.is_cancelled() else state.finish_reason), state.text
+
+    def stop_subagent(self, ctx: RunContext, call_id: str) -> bool:
+        """Stop one subagent of the turn of ``ctx``, by its ``spawn_agent`` call. The
+        turn goes on and the model is told. Whether it was working."""
+        token = self._subagents.get((ctx.user_id, ctx.session_id or ctx.run_id, call_id))
+        if token is None:
+            return False
+        token.cancel()
+        return True
 
     async def _prompt(self, ctx: RunContext, registry: ToolRegistry) -> str:
         """The system prompt: who the agent is and the pieces it has. Which
