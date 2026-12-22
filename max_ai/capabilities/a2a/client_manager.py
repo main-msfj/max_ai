@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ...base.session_store import validate_id
 from ...errors.a2a import A2AAgentError, A2AConfigError, A2AError
 from ...types.connection import ConnectionProblem
 from ...types.run_context import RunContext
@@ -356,7 +357,13 @@ class A2AClientManager:
         if task.status.state == TaskState.TASK_STATE_AUTH_REQUIRED:
             status = f"it asks for credentials this client does not give. {status}".strip()
         text = (produced or status) if state is A2AState.DONE else (status or produced)
-        return A2AAnswer(state, text, context_id=task.context_id or None, task_id=task.id)
+        # 3. Its run, only for the trace: one that is not an id is left out.
+        given = task.metadata.fields.get(A2AAgentConfig.RUN)
+        try:
+            run_id = validate_id("run_id", given.string_value) if given is not None else None
+        except ValueError:
+            run_id = None
+        return A2AAnswer(state, text, context_id=task.context_id or None, task_id=task.id, run_id=run_id)
 
     @classmethod
     def describe(cls, card: AgentCard) -> str:

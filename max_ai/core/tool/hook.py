@@ -8,7 +8,7 @@ import re
 import typing as t
 
 from ...errors.sandbox import SandboxError
-from ...types.tool_call import ToolCallRecord, ToolFile, ToolResult
+from ...types.tool_call import ApprovedBy, ToolCallRecord, ToolFile, ToolResult
 from ...types.tools import ToolApprovalMode
 from ..inputs.image import ImagePart
 
@@ -55,7 +55,10 @@ class ToolHook:
         """True runs it, False denies it, None asks the user. As it is: what
         the tool's own ``approval_mode`` says."""
         auto = ToolApprovalMode(tool.approval_mode) == ToolApprovalMode.AUTO_APPROVED
-        return True if auto else None
+        if not auto:
+            return None
+        record.approved_by = ApprovedBy.TOOL
+        return True
 
     async def after(
         self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult

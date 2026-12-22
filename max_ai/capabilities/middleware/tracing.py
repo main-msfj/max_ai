@@ -2,7 +2,8 @@
 
     invoke_agent billing                 one trace per turn (user.id, session.id)
     ├─ chat gpt-5                        model, tokens, cost, finish reason
-    ├─ execute_tool get_weather          arguments, result, errors
+    ├─ execute_tool bash                 arguments, result, errors, who let it run
+    │  └─ judge jev-1.16                 what the judge read and its verdict
     ├─ execute_tool spawn_agent          a subagent: its model and tool calls under it
     │  ├─ chat gpt-5
     │  └─ execute_tool get_weather
@@ -14,8 +15,9 @@ agents, generations and tools. Spans go to the global tracer provider: set
 one up with ``configure_langfuse()``, ``logfire.configure()`` or any OTLP
 exporter. Without a provider, spans are no-ops and cost nothing.
 
-An agent served over A2A traces on its own: ``source_id`` is the ``run_id``
-of the agent that called it.
+An agent called over A2A is one call here: what it was told, what it answered
+and its run (``sub_agent_id``). Served, it has a whole trace of its own, where
+``source_id`` is the ``run_id`` of the agent that called it.
 
 A turn that waits for a person (approval, question) ends its trace; the
 next turn starts another with the same ``session.id``, so the backend
@@ -54,7 +56,6 @@ from ...core.event_type import (
     ReasoningCompleteEvent,
     ReasoningIterationEvent,
     ToolApprovalEvent,
-    ToolAutoApprovalEvent,
     UserInputRequestEvent,
 )
 from ...errors.middleware import StopRun
@@ -69,7 +70,7 @@ if t.TYPE_CHECKING:
     from ...core.messages import AssistantMessage
     from ...core.model.llm import ModelConfig
     from ...types.run_context import RunContext
-    from ...types.tool_call import ToolCallRecord, ToolResult
+    from ...types.tool_call import JudgeCall, ToolCallRecord, ToolResult
 
 
 class TracingConfig(MiddlewareConfig):
@@ -179,7 +180,7 @@ class TracingMiddleware(CoreMiddleware):
             }))
             raise
         except BaseException as error:
-            self._failed(span, error)
+            span.set_attributes(_clean({"langfuse.trace.output": self._failed(span, error)}))
             raise
         else:
             # 3. The answer the user got.
@@ -215,6 +216,7 @@ class TracingMiddleware(CoreMiddleware):
     ) -> AsyncGenerator[LLMChunk]:
         span, ended = self._model_span(ctx, call), False
         started, first = time.monotonic(), False
+        said: list[str] = []  # the answer so far, kept if the call is cut
         try:
             async for chunk in call_next(call):
                 # The first piece with something in it: how long the user waited to see the answer start.
@@ -225,6 +227,8 @@ class TracingMiddleware(CoreMiddleware):
                     span.set_attribute(
                         "langfuse.observation.completion_start_time", datetime.now(timezone.utc).isoformat(),
                     )
+                if chunk.content:
+                    said.append(chunk.content)
                 # The last chunk brings the whole message and what it used.
                 if chunk.is_complete and chunk.message is not None:
                     self._answered(
@@ -235,10 +239,14 @@ class TracingMiddleware(CoreMiddleware):
                 yield chunk
         except BaseException as error:
             if not ended:
-                self._failed(span, error)
+                self._failed(span, error, "".join(said))
                 span.end()
             raise
         if not ended:  # the stream stopped without its last chunk
+            span.set_attributes(_clean({
+                "langfuse.observation.output": self._content("".join(said) + "\n[ended before it was complete]"),
+                "langfuse.observation.level": "WARNING",
+            }))
             span.end()
 
     # -------- TOOLS --------------------------------------------------------------------
@@ -247,6 +255,7 @@ class TracingMiddleware(CoreMiddleware):
         decided = record.approval_decided_at
         asked_person = decided is not None and not record.was_auto_approved
         rejected = record.status is ToolCallStatus.REJECTED
+        judged = record.judged  # from an earlier turn, when a person was asked: already traced
         span = self._child(ctx, f"execute_tool {record.tool_name}", {
             "gen_ai.operation.name": "execute_tool",
             "gen_ai.tool.name": record.tool_name,
@@ -265,12 +274,17 @@ class TracingMiddleware(CoreMiddleware):
             with trace.use_span(span, record_exception=False, set_status_on_exception=False):
                 result = await call_next(record)
         except BaseException as error:
+            self._decided(ctx, span, record, judged)
             self._failed(span, error)
             span.end()
             raise
-        # 3. Why it ran, was asked or was denied, known only now: the judge's verdict is here.
-        if record.approval_reason:
-            span.set_attributes(_clean({"max_ai.approval.reason": self._content(record.approval_reason)}))
+        # 3. Who let it run and why, known only now.
+        self._decided(ctx, span, record, judged)
+        # An agent called over A2A: the run whose own trace has all it did.
+        if result is not None and (called := result.metadata.get("sub_agent_id")):
+            span.set_attributes({
+                "max_ai.sub_agent_id": called, "langfuse.observation.metadata.sub_agent_id": called,
+            })
         # 4. None: it waits for a person; the next turn traces it again.
         if result is None:
             span.set_attributes({"gen_ai.tool.call.result": "waiting for the user"})
@@ -283,8 +297,11 @@ class TracingMiddleware(CoreMiddleware):
                 "langfuse.observation.level": "WARNING",
             }))
         else:
-            span.set_status(Status(StatusCode.ERROR, result.error or "tool failed"))
-            span.set_attributes({"langfuse.observation.level": "ERROR"})
+            error = self._content(result.error)
+            span.set_status(Status(StatusCode.ERROR, error or "tool failed"))
+            span.set_attributes(_clean({
+                "gen_ai.tool.call.result": error, "langfuse.observation.level": "ERROR",
+            }))
         span.end()
         return result
 
@@ -338,10 +355,6 @@ class TracingMiddleware(CoreMiddleware):
             return "tool_approval", {
                 "gen_ai.tool.name": event.tool_name, "gen_ai.tool.call.id": event.tool_call_id,
                 "max_ai.approval.reason": self._content(event.reason_for_approval),
-            }
-        if isinstance(event, ToolAutoApprovalEvent):
-            return "tool_auto_approval", {
-                "gen_ai.tool.name": event.tool_name, "gen_ai.tool.call.id": event.tool_call_id,
             }
         if isinstance(event, UserInputRequestEvent):
             return "user_input_request", {
@@ -414,15 +427,49 @@ class TracingMiddleware(CoreMiddleware):
             span.set_status(Status(StatusCode.ERROR, "the summary could not be written"))
         span.end(end_time=ended)
 
-    @staticmethod
-    def _failed(span: Span, error: BaseException) -> None:
-        """What cut the span, on it; whoever calls ends the span."""
+    def _decided(self, ctx: RunContext, span: Span, record: ToolCallRecord, before: JudgeCall | None) -> None:
+        """Who let a call run and why, on its span; the judge as a step under it.
+        ``before``: what the judge had said when the call came in, already traced."""
+        if record.judged is not None and record.judged is not before:
+            self._judge(ctx, span, record.judged)
+        by = record.approved_by.value if record.approved_by else None
+        span.set_attributes(_clean({
+            "max_ai.approval.by": by, "langfuse.observation.metadata.approved_by": by,
+            "max_ai.approval.reason": self._content(record.approval_reason or None),
+        }))
+
+    def _judge(self, ctx: RunContext, call: Span, judged: JudgeCall) -> None:
+        """The judge under the call it read: told when it is over, with its own times."""
+        self._tracer.start_span(
+            f"judge {judged.model}",
+            context=trace.set_span_in_context(call),
+            kind=SpanKind.CLIENT,
+            start_time=int(judged.started_at.timestamp() * 1_000_000_000),
+            attributes=_clean({
+                **self._scope(ctx),
+                "gen_ai.request.model": judged.model,
+                "max_ai.judge.safe": judged.safe,
+                "langfuse.observation.type": "guardrail",
+                "langfuse.observation.input": self._content(judged.read),
+                "langfuse.observation.output": self._content(judged.said),
+                "langfuse.observation.level": "WARNING" if judged.safe is None else None,
+            }),
+        ).end(end_time=int(judged.ended_at.timestamp() * 1_000_000_000))
+
+    def _failed(self, span: Span, error: BaseException, said: str = "") -> str | None:
+        """What cut the span, on it, after what it had ``said``; whoever calls
+        ends the span. Gives back what it left as the output."""
         # Stopped from outside (esc, the host): not a failure of the agent.
         if isinstance(error, (asyncio.CancelledError, GeneratorExit)):
+            end = "cancelled"
             span.set_attributes({"max_ai.cancelled": True, "langfuse.observation.level": "WARNING"})
         else:
+            end = f"{type(error).__name__}: {error}"
             span.record_exception(error)
-            span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {error}"))
+            span.set_status(Status(StatusCode.ERROR, end))
+        output = self._content(f"{said}\n[{end}]" if said else f"[{end}]")
+        span.set_attributes(_clean({"langfuse.observation.output": output}))
+        return output
 
     @staticmethod
     def _answer(ctx: RunContext) -> t.Any:

@@ -175,6 +175,14 @@ async def test_a_task_that_already_ended_is_the_result_too():
     assert result.success and "Refund 12 created." in result.result and ctx.a2a_tasks == {}
 
 
+@pytest.mark.parametrize(("given", "kept_id"), [("r-1", "r-1"), ("../x y", None), (None, None)])
+def test_the_run_an_agent_says_is_kept_only_when_it_is_an_id(given, kept_id):
+    found = task(TaskState.TASK_STATE_COMPLETED, made="paid")
+    if given is not None:
+        found.metadata["run_id"] = given
+    assert A2AClientManager.task_answer(found).run_id == kept_id
+
+
 async def test_a_task_still_working_is_kept_and_the_model_is_told_it_will_hear_of_it():
     working = task(TaskState.TASK_STATE_WORKING)
     manager, tool = reached(FakeClient(StreamResponse(task=working)))

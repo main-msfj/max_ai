@@ -18,7 +18,14 @@ from a2a.server.events.event_queue import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandlerV2
 from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
-from a2a.types.a2a_pb2 import AgentCapabilities, AgentCard, AgentInterface, AgentSkill, Message
+from a2a.types.a2a_pb2 import (
+    AgentCapabilities,
+    AgentCard,
+    AgentInterface,
+    AgentSkill,
+    Message,
+    TaskState,
+)
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -35,6 +42,7 @@ from ...capabilities.loop import ReactLoop
 from ...capabilities.tools.ask_user import AskUserTool
 from ...capabilities.tools.todos import WriteTodosTool
 from ...config import setting
+from ...core.ids import short_id
 from ...core.inputs.message import InputMessage
 from ...core.tool.dispatcher import ToolDispatcher
 from ...errors.a2a import A2AConfigError
@@ -153,7 +161,9 @@ class A2AServer(AgentExecutor):
         if context.current_task is None:
             await event_queue.enqueue_event(new_task_from_user_message(message))
         task = TaskUpdater(event_queue, context.task_id or "", talk_id)
-        await task.start_work()
+        # Its run is told at once: who calls puts it in its trace, however this ends.
+        run_id = short_id()
+        await task.update_status(TaskState.TASK_STATE_WORKING, metadata={A2AAgentConfig.RUN: run_id})
         # 1. The turn, after any other of the same conversation.
         try:
             said = self.read(message)
@@ -162,6 +172,7 @@ class A2AServer(AgentExecutor):
                 owner = self._asked.get(talk_id)
                 asks, text = await self.turn(
                     talk_id, said, answering=owner in (None, context.task_id), source_id=self.source(message),
+                    run_id=run_id,
                 )
                 self._asked.pop(talk_id, None)
                 if asks:
@@ -211,11 +222,12 @@ class A2AServer(AgentExecutor):
 
     async def turn(
         self, talk_id: str, said: str, *, answering: bool = False, source_id: str | None = None,
+        run_id: str | None = None,
     ) -> tuple[bool, str]:
         """One turn of the conversation, saved however it ends. Whether it
         asks something, and its question or its answer. ``answering``: it was
         said to a task that waits, so it may be the answer to its question.
-        ``source_id``: the run of the agent that calls."""
+        ``source_id``: the run of the agent that calls; ``run_id``: this one's."""
         # 1. The conversation: the one saved, or a new one.
         try:
             validate_id("context_id", talk_id)
@@ -223,7 +235,7 @@ class A2AServer(AgentExecutor):
             raise NotHeard(str(error)) from error
         ctx = await self.store.load(self.user_id, talk_id)
         ctx = ctx or RunContext(user_id=self.user_id, session_id=talk_id)
-        ctx.source_id = source_id
+        ctx.source_id, ctx.run_id = source_id, run_id or ctx.run_id
         if ctx.compaction.compactions >= setting.harness_session_compactions:
             raise NotHeard(AgentServer.FULL)
         await self.hear(ctx, said, answering)

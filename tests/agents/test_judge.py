@@ -17,7 +17,7 @@ from max_ai.core.messages import HARNESS_SOURCE, UserMessage
 from max_ai.interface.cli.app import MaxAIApp
 from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
-from max_ai.types.tool_call import ToolCallRecord
+from max_ai.types.tool_call import ApprovedBy, ToolCallRecord
 from max_ai.types.tools import ToolApprovalMode
 
 
@@ -79,6 +79,10 @@ async def test_a_command_the_judge_is_sure_about_runs_without_asking():
     assert "run the tests" in sent["state"] and "[harness]" not in sent["state"]
     assert f"(its own claim):\nbash: {BashTool.DESCRIPTION}" in sent["state"]
     assert sent["state"].endswith('The call:\n{"command": "make test", "description": "Run the tests"}')
+    # Kept for the trace: exactly what it read. It never goes into the saved session.
+    assert record.approved_by is ApprovedBy.JUDGE and record.judged is not None
+    assert (record.judged.read, record.judged.safe) == (sent["state"], 0.97)
+    assert "judged" not in record.model_dump()
 
 
 async def test_a_command_the_judge_is_not_sure_about_asks_and_says_so():
@@ -114,8 +118,10 @@ async def test_an_answer_of_another_shape_is_no_verdict():
 async def test_the_judge_is_not_called_when_a_rule_decides(rules, command, expected):
     server = Server(0.99)
     hook = judged(server, **rules)
-    assert await ask(hook, bash(command)) is expected
-    assert server.calls == []
+    record = bash(command)
+    assert await ask(hook, record) is expected
+    assert server.calls == [] and record.judged is None
+    assert record.approved_by is (ApprovedBy.RULES if expected else None)
 
 
 @pytest.mark.parametrize(

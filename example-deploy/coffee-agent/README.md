@@ -38,9 +38,9 @@ on (the agent starts in the mode `auto`); the Langfuse variables, the traces.
 expected; `questions.py 4 9` asks only those. Nobody is there to answer the
 judge's questions, so it approves them: the sandbox has no network.
 
-In Langfuse each served agent has a trace of its own. Its `source_id` is the
-`run_id` of the agent, or subagent, that called it: search for it to go from one
-to the other.
+In Langfuse a call to a served agent is one step: what it was told, what it
+answered and its `sub_agent_id`. Search for that id to find the agent's own
+trace, with all it did; its `source_id` is the `run_id` of who called it.
 
 What a run leaves behind (`sessions/`) is ignored by git; the sandbox is the
 container and the volume `docker-sandbox-demo`.

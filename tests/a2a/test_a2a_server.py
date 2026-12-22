@@ -26,10 +26,12 @@ from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.config import setting
+from max_ai.core.harness.permission import AgentPolicy, UserPermissions
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.errors.a2a import A2AAgentError, A2AConfigError
 from max_ai.interface.a2a import A2AServer
 from max_ai.interface.a2a.server import NotHeard
+from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
 from tests.middleware.fakes import RAN, FakeClient, call, say, weather_agent
@@ -308,6 +310,35 @@ async def test_its_trace_says_which_run_called_it(serve):
     turns = [s.attributes for s in exporter.get_finished_spans() if s.name == "invoke_agent Travel"]
     assert [a.get("max_ai.source_id") for a in turns] == [ctx.run_id, None, None]
     assert turns[0]["langfuse.trace.metadata.source_id"] == ctx.run_id != turns[0]["max_ai.run_id"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_who_calls_shows_only_the_run_of_the_agent_and_what_it_said(serve, fails):
+    def traced() -> tuple[InMemorySpanExporter, TracingMiddleware]:
+        exporter, provider = InMemorySpanExporter(), TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        return exporter, TracingMiddleware(tracer_provider=provider)
+
+    # 1. An agent of ours calls another one of ours, each with its own traces.
+    (theirs, serving), (ours, calling) = traced(), traced()
+    _, manager = serve(Agent("Travel", "Knows trips.", "i", FakeClient(say("Madrid."), fail=9 * fails),
+                             middlewares=[serving]))
+    (tool,) = await manager.get_tools()
+    client = FakeClient(asks(tool.name, message="where?"), say("Go to Madrid."))
+    policy = AgentPolicy(permission=UserPermissions(mode=PermissionMode.ALWAYS_APPROVE))
+    ctx = RunContext(user_id="ana", session_id="s")
+    await Agent("Main", "Asks.", "i", client, toolset=[tool], policy=policy, middlewares=[calling]).run("go", ctx)
+    # 2. The served one has the whole record; its run and the one that called it are on it.
+    turn = next(s for s in theirs.get_finished_spans() if s.name == "invoke_agent Travel").attributes
+    assert any(s.name.startswith("chat") for s in theirs.get_finished_spans())
+    assert turn["max_ai.source_id"] == ctx.run_id
+    # 3. Who calls has one step: both runs and the answer, and nothing of what the other did.
+    spans = ours.get_finished_spans()
+    assert sorted(s.name.split()[0] for s in spans) == ["chat", "chat", "execute_tool", "invoke_agent"]
+    called = next(s for s in spans if s.name.startswith("execute_tool")).attributes
+    assert called["max_ai.run_id"] == ctx.run_id
+    assert called["langfuse.observation.metadata.sub_agent_id"] == turn["max_ai.run_id"] != ctx.run_id
+    assert (A2AServer.FAILED if fails else "Madrid.") in called["gen_ai.tool.call.result"]
 
 
 @pytest.mark.parametrize(("given", "traces"), [(None, "False"), ("true", "True")])
