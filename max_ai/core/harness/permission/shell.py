@@ -21,6 +21,7 @@ class Reading:
     parts: list[str] = field(default_factory=list[str])  # joined by ; & | or a new line, as written
     nested: list[str] = field(default_factory=list[str])  # written inside what is built while it runs
     guesses: list[str] = field(default_factory=list[str])  # the parts that may name a hidden file without writing it
+    texts: list[str] = field(default_factory=list[str])  # given to a command on its input: heredocs and <<<
     plain: str = ""  # the command without quotes: .e''nv is .env
     odd: bool = False  # it has something the parts do not tell: never allowed by them
     loose: bool = False  # it may hold a command that was not seen
@@ -72,13 +73,22 @@ class ShellReader:
         parts: list[str] = []
         part: list[str] = []
         waiting: list[Heredoc] = []  # their text starts at the next line
+        gives = False  # the word is the text of a <<<
         fresh = True  # a word may start here: only there a # is a comment
         word = ""  # the word so far, without its quotes
         guess = False
         depth = 0
 
+        def given_text() -> None:
+            nonlocal gives
+            if gives and word:
+                found.texts.append(word)
+                gives = False
+
         def end() -> None:
-            nonlocal guess, word
+            nonlocal guess, word, gives
+            given_text()
+            gives = False
             if whole := "".join(part).strip():
                 parts.append(whole)
                 if guess:
@@ -146,7 +156,7 @@ class ShellReader:
                 self.at += 3
                 part.append("<<<")
                 self.plain.append("<<<")
-                fresh, word = True, ""
+                fresh, word, gives = True, "", True
                 # Whether a # right after it is a comment is not ours to say.
                 if text[self.at:self.at + 1] == "#":
                     found.odd = found.loose = True
@@ -154,6 +164,7 @@ class ShellReader:
 
             # 5. A blank ends a word.
             if char in " \t":
+                given_text()
                 self.at += 1
                 part.append(char)
                 self.plain.append(char)
@@ -312,7 +323,8 @@ class ShellReader:
         self.expand(text[start:], heredoc)
 
     def expand(self, body: str, heredoc: Heredoc) -> None:
-        """What is built inside the text of a heredoc runs too, unless its name was quoted."""
+        """Keep the text of a heredoc. What is built inside it runs too, unless its name was quoted."""
+        self.found.texts.append(re.sub(r"(?m)^\t+", "", body) if heredoc.tabs else body)
         if heredoc.quoted:
             return
         inner = ShellReader(body, self.found)

@@ -70,6 +70,24 @@ def test_a_hidden_name_that_is_not_written_whole_is_asked(command):
     assert Permissions(rules={"allow": ["bash(cat:*)"]}).decide("bash", {"command": command}).action is Action.NONE
 
 
+@pytest.mark.parametrize("command", [
+    "bash <<'X'\nls\nsudo x\nX", "sh <<X\nsudo x\nX", "bash <<-X\n\tsudo x\n\tX", "bash <<<'sudo x'", 'bash <<< "ls; sudo x"',
+    "cat <<X | bash\nsudo x\nX", "echo 'sudo x' | sh", "printf 'ls\\nsudo x' | bash", "echo -e 'ls\\nsudo x' | bash",
+    "source /dev/stdin <<<'sudo x'", "eval 'ls; sudo x'", "eval sudo x", "timeout 5 bash <<X\nsudo x\nX",
+    "$NONE sudo x", "${NONE} sudo x", "$(true) sudo x", "`true` sudo x", "A=1 $NONE $NONE sudo x",
+])
+def test_the_policy_reads_what_is_given_to_a_shell_and_what_follows_a_word_that_may_be_nothing(command):
+    assert Permissions().decide("bash", {"command": command}).action is Action.DENY
+
+
+@pytest.mark.parametrize("command", [
+    "cat <<'X' > notes.md\nsudo x\nX", "git commit -F - <<'X'\nsudo is asked now\nX", "grep x <<<'sudo x'",
+    "echo 'sudo x'", "echo 'use sudo x' | wc -l", "bash <<'X'\necho sudo\nX", "$PYTHON app.py", "bash build.sh",
+])
+def test_the_same_text_is_not_denied_when_no_shell_runs_it(command):
+    assert Permissions().decide("bash", {"command": command}).action is not Action.DENY
+
+
 def test_an_exact_rule_still_allows_what_the_user_saw():
     command = "(cd x && make) # <<X"
     assert Permissions(rules={"allow": [f"bash({command})"]}).decide("bash", {"command": command}).action is Action.ALLOW

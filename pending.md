@@ -30,9 +30,9 @@ Last updated: 2026-12-19.
   - [ ] Denied though harmless: `.key` in `jq '.key' f.json` or `item.key`
     in inline code looks like a file of keys. Asking for a name before the
     dot was tried and taken back: `cat /work/.key` then ran.
-  - [ ] The policy does not look inside a script given to a shell on its input
-    (`bash <<'X'`), nor at a word that is empty when it runs (`$NONE sudo x`).
-    Neither runs without asking, except in `always-approve`.
+  - [ ] The deny reads what is written, so a command put together while it runs
+    is not seen: `a=su; ${a}do x`, `base64 -d x | bash`, a script. In `ask` they are
+    asked; in `always-approve` only the sandbox stops them.
   - [ ] Known, not fixed: a text file named like an interpreter and run after
     a `cd` (`cd tools && ./python3 -c '…'`) is not read for the judge.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,

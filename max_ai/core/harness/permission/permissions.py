@@ -60,6 +60,8 @@ class Permissions:
     WORDS_MAX: t.ClassVar[int] = 500  # words of a command the sandbox is asked about; more: the user is asked
     WORD_CHARS: t.ClassVar[int] = 300  # a longer word is not asked about
     MOVES: t.ClassVar[frozenset[str]] = frozenset({"cd", "pushd", "popd"})  # after one, a relative path is elsewhere
+    READS: t.ClassVar[frozenset[str]] = frozenset({"source", ".", "eval"})  # with the shells: what they are given is a command
+    SAYS: t.ClassVar[frozenset[str]] = frozenset({"echo", "printf"})  # what they print may be piped to a shell
     INTO: t.ClassVar[str] = r"^(\d*(<<<|[<>]+[&|]?)\s*[^\s<>]+\s+)+"  # files named before the program: >out ls
     SHELL_TEXT: t.ClassVar[str] = r"-[a-zA-Z]*c[a-zA-Z]*"  # the flag a shell is given its text with: -c, -lc
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
@@ -202,11 +204,25 @@ class Permissions:
         if tool_name == self.BASH:
             read = ShellReader.read(target)
             commands = [command for part in read.commands(target) for command in self.bare(part)]
+            commands += self.given(commands, read.texts)
             names.append(read.plain)  # quotes in the middle of a name do not hide it
         # 2. One command alone that only shows names may name a protected file.
         listed = self.lists(tool_name, target)
         why = next((why for name in names if (why := self.policy.forbids(name, commands, listed))), None)
         return self.WHY_POLICY.format(why=why) if why else None
+
+    def given(self, commands: list[str], texts: list[str]) -> list[str]:
+        """The commands in the texts a call gives to a shell: a heredoc, a ``<<<``,
+        or what ``echo`` prints. None when no shell is in it: there they are only text."""
+        names = {command.split()[0] for command in commands}
+        if not names & (self.SHELLS | self.READS):
+            return []
+        said = [command.partition(" ")[2] for command in commands if command.split()[0] in self.SAYS]
+        said = [re.sub(r"^(-\w+\s+)+", "", text).replace("\\n", "\n") for text in said]
+        return [
+            command for text in [*texts, *said]
+            for part in ShellReader.read(text).commands(text) for command in self.bare(part)
+        ]
 
     def lists(self, tool_name: str, target: str) -> bool:
         """The call is one command alone that only shows names: ``ls .env``."""
@@ -309,8 +325,13 @@ class Permissions:
             inner = words[flag + 1]
             pieces = ShellReader.read(inner).commands(inner)
             found += [command for piece in pieces for command in self.bare(piece)]
-        # 4. A command that only runs another: every word after it may be that one.
-        elif words[0] in self.policy.wrappers:
+        # 4. eval joins its words and runs them.
+        elif words[0] == "eval":
+            inner = " ".join(words[1:])
+            found += [command for piece in ShellReader.read(inner).commands(inner) for command in self.bare(piece)]
+        # 5. A command that only runs another, or a word that may be nothing when it
+        #    runs ($NONE sudo x): every word after it may be that one.
+        elif words[0] in self.policy.wrappers or words[0].startswith(("$", "`")):
             for start in range(1, len(words)):
                 rest = words[start:]
                 rest[0] = rest[0].rpartition("/")[2]
