@@ -6,6 +6,7 @@ against a real MongoDB when MONGODB_URI is set.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import os
 import uuid
@@ -287,3 +288,32 @@ async def test_a_save_cut_at_any_moment_leaves_a_whole_conversation(change):
         # A session is small whatever its messages weigh: MongoDB takes 16 MB in a document.
         assert all("hecho" not in str(doc) for doc in store._collection.docs)
     assert done  # the last ones were not cut: every write was tried
+
+
+@pytest.mark.parametrize("change", [blocked, compacted, grown])
+async def test_a_conversation_read_during_a_save_is_whole(change):
+    store, _ = connected_store()
+    ctx = grown(conversation())
+    await store.save(ctx)
+    seen = [[m.text() for m in ctx.messages]]
+
+    # A save goes one step on at each thing the reader or the save itself asks.
+    for collection in (store._collection, store._messages):
+        for name in ("find_one", "replace_one", "bulk_write", "delete_many"):
+            def slow(real=getattr(collection, name)):
+                async def step(*args, **kwargs):
+                    await asyncio.sleep(0)
+                    return await real(*args, **kwargs)
+                return step
+            setattr(collection, name, slow())
+
+    ctx = change(ctx)
+    seen.append([m.text() for m in ctx.messages])
+    for start in range(16):
+        saving = asyncio.create_task(store.save(ctx))
+        for _ in range(start):
+            await asyncio.sleep(0)
+        assert [m.text() for m in (await store.load("alice", "s1")).messages] in seen, start
+        await saving
+        ctx = change(ctx) if change is grown else ctx
+        seen.append([m.text() for m in ctx.messages])

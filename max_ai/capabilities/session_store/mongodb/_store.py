@@ -36,6 +36,8 @@ class MongoDBSessionStore(CoreSessionStore):
     # how many and from where. Those wait in places of their own: -1, -2, -3...
     PLACES: t.ClassVar[dict[str, int]] = {"message_count": 1, "changing": 1, "changing_from": 1}
 
+    READS: t.ClassVar[int] = 10  # times a session that is being saved is read before giving up
+
     component_schema = MongoDBSessionStoreConfig
     component_provider_override = "max_ai.capabilities.session_store.mongodb.MongoDBSessionStore"
 
@@ -140,21 +142,33 @@ class MongoDBSessionStore(CoreSessionStore):
                 for seq, message in zip(count(start, step), messages)
             ])
 
+    async def _whole(
+        self, key: dict[str, str], whole: bool = False
+    ) -> tuple[dict[str, t.Any], list[Message]] | None:
+        """The session and its messages, those of its window or, with ``whole``, all. Read
+        again when a save changed it meanwhile: half of each would be neither."""
+        fields = {"_id": 0, "state": 1, "window_from": 1, "updated_at": 1, **self.PLACES}
+        doc = await self._collection.find_one(key, fields)
+        for _ in range(self.READS):
+            if doc is None:
+                return None
+            messages = await self._read(key, 0 if whole else doc["window_from"], doc)
+            before, doc = doc, await self._collection.find_one(key, fields)
+            if doc == before:
+                return before, messages
+        raise RuntimeError(f"Session {key['session_id']!r} is being saved again and again; try later")
+
     async def _load(self, user_id: str, session_id: str) -> RunContext | None:
-        key = {"user_id": user_id, "session_id": session_id}
-        # 1. The state.
-        doc = await self._collection.find_one(key, {"_id": 0, "state": 1, **self.PLACES})
-        if doc is None:
+        found = await self._whole({"user_id": user_id, "session_id": session_id})
+        if found is None:
             return None
-        ctx = RunContext.model_validate_json(doc["state"])
-        # 2. The messages of its window. One past the count is of a save that was cut.
-        ctx.messages = await self._read(key, ctx.window_from, doc)
+        ctx = RunContext.model_validate_json(found[0]["state"])
+        ctx.messages = found[1]
         return ctx
 
     async def _history(self, user_id: str, session_id: str) -> list[Message]:
-        key = {"user_id": user_id, "session_id": session_id}
-        doc = await self._collection.find_one(key, {"_id": 0, **self.PLACES})
-        return [] if doc is None else await self._read(key, 0, doc)
+        found = await self._whole({"user_id": user_id, "session_id": session_id}, whole=True)
+        return found[1] if found is not None else []
 
     async def _save(self, ctx: RunContext, info: SessionInfo, removed: t.Sequence[Message]) -> None:
         key = {"user_id": info.user_id, "session_id": info.session_id}
