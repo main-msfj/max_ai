@@ -3,6 +3,9 @@
     invoke_agent billing                 one trace per turn (user.id, session.id)
     ├─ chat gpt-5                        model, tokens, cost, finish reason
     ├─ execute_tool get_weather          arguments, result, errors
+    ├─ execute_tool spawn_agent          a subagent: its model and tool calls under it
+    │  ├─ chat gpt-5
+    │  └─ execute_tool get_weather
     └─ chat gpt-5
 
 Attributes follow the OpenTelemetry GenAI conventions (``gen_ai.*``), so any
@@ -250,13 +253,16 @@ class TracingMiddleware(CoreMiddleware):
             "max_ai.approval.reason": self._content(record.approval_reason) if asked_person else None,
             "langfuse.observation.type": "tool",
         })
+        # 2. The call runs with its span as the current one: a subagent it starts
+        #    has no turn here, so its spans hang under this call (see ``_child``).
         try:
-            result = await call_next(record)
+            with trace.use_span(span, record_exception=False, set_status_on_exception=False):
+                result = await call_next(record)
         except BaseException as error:
             self._failed(span, error)
             span.end()
             raise
-        # 2. None: it waits for a person; the next turn traces it again.
+        # 3. None: it waits for a person; the next turn traces it again.
         if result is None:
             span.set_attributes({"gen_ai.tool.call.result": "waiting for the user"})
         elif result.success:
@@ -286,7 +292,8 @@ class TracingMiddleware(CoreMiddleware):
 
     def _child(self, ctx: RunContext, name: str, attributes: dict[str, t.Any]) -> Span:
         """A span under the turn's; on every span the user and the session, so
-        per-observation filters find them, and the step of the loop it belongs to."""
+        per-observation filters find them, and the step of the loop it belongs to.
+        A subagent's run has no turn: its spans go under the current span, its call."""
         parent = self._turns.get(ctx.run_id)
         context = trace.set_span_in_context(parent) if parent is not None else None
         return self._tracer.start_span(

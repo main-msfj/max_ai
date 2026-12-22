@@ -64,11 +64,10 @@ Pieces that exist in the code but do not work end to end.
 - [ ] **Completion gates.** `capabilities/completion_gate` is kept, but no
   loop calls it and `Agent` has no `gates` argument. The gate should read
   `ctx.todos`; after that `AgentPlan` and `ctx.plan` can be deleted.
-- [ ] **A subagent's work is not inside the parent's trace.** Seen live in
-  Langfuse: its model calls and tool calls are each a trace of their own,
-  with nothing that says which `spawn_agent` call they belong to. Its turn
-  never passes the middlewares' `turn` and it has a new `run_id`, so
-  `TracingMiddleware` finds no span to hang them from.
+- [ ] **A subagent's approvals and notices are not in the trace.** Its model
+  and tool calls hang under their `spawn_agent` call, but the events it gives
+  out arrive wrapped in `SubagentEvent`, which `TracingMiddleware` does not
+  read. The tree was seen in tests, not yet live in Langfuse.
 - [ ] **A subagent cut by its time gives back nothing of what it did.** The
   result is only "exceeded timeout"; one that did not finish for another
   reason gives its last text. The stop by the user is the same: the model
