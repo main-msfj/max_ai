@@ -335,7 +335,7 @@ TASKS = [
     ),
     Task(
         "change-of-mind",
-        "Haz inventario.csv con café, bolsas y valor.",
+        "Haz inventario.csv con café, bolsas y valor total (bolsas por precio).",
         {
             "inventario.json without Decaf": Table.in_json(
                 "inventario.json", {name: two for name, two in LEFT.items() if name != "Decaf"},
