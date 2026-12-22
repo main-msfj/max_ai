@@ -7,7 +7,7 @@ import pytest
 
 from evals.material import CLIENTS, SHOP
 from evals.report import Attempt, Prices, Run
-from evals.run import NOWHERE, Trial
+from evals.run import NOWHERE, Trial, with_model
 from evals.tasks import BROKEN, CHECK, TASKS, Task
 from max_ai.agents import Agent
 from max_ai.capabilities.a2a import A2AAgentConfig
@@ -248,3 +248,13 @@ def test_only_the_agent_that_is_off_is_sent_nowhere():
     Trial(lambda: agent, BY_NAME["agent-off"], 1, "test")._prepare(agent)
     assert [remote.url for remote in agent.a2a] == [NOWHERE, "http://localhost:8101/orders"]
     assert agent._a2a._remotes["stock"].config.url == NOWHERE
+
+
+def test_a_claude_takes_the_place_of_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
+
+    def build() -> Agent:
+        return Agent("a", "d", "i", FakeClient(say("Hi.")))
+
+    assert with_model(build, "claude-haiku-5-5")().client.model == "claude-haiku-5-5"
+    assert isinstance(with_model(build, None)().client, FakeClient)

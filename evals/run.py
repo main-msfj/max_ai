@@ -4,6 +4,7 @@ money and needs Docker, ``OPENROUTER_API_KEY`` and the shops:
     python example-deploy/coffee-agent/shops.py      # first, in another terminal
     python -m evals.run                              # every task, 3 times
     python -m evals.run --times 1 sales unknown      # some, once
+    python -m evals.run --model claude-haiku-5-5     # with a Claude (ANTHROPIC_API_KEY)
     python -m evals.run --read evals/results/X.json  # read what waits for a person
 """
 
@@ -14,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,6 +30,7 @@ from dotenv import load_dotenv
 from max_ai.agents import Agent
 from max_ai.base.loop import LoopState
 from max_ai.base.sandbox import SandboxCore
+from max_ai.capabilities.clients.anthropic import AnthropicClient
 from max_ai.capabilities.middleware import configure_langfuse
 from max_ai.capabilities.tools.ask_user import AskUserTool
 from max_ai.config import setting
@@ -205,8 +208,24 @@ class Person:
         return {"y": True, "n": False}.get(input(f"{question} [y/n, empty: later] ").strip().lower())
 
 
+def with_model(build: t.Callable[[], Agent], model: str | None) -> t.Callable[[], Agent]:
+    """The same agent with a Claude; its own model when none is given."""
+    if model is None:
+        return build
+
+    def built() -> Agent:
+        agent = build()
+        agent.client = AnthropicClient(model=model)
+        return agent
+
+    return built
+
+
 def prices(model: str) -> Prices | None:
-    """What the model costs today; None when it is not listed."""
+    """What the model costs today; None when it is not listed. A Claude costs
+    the same there: claude-haiku-5-5 is listed as anthropic/claude-haiku-5.5."""
+    if model.startswith("claude-"):
+        model = "anthropic/" + re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", model)
     try:
         with urllib.request.urlopen(MODELS, timeout=20) as answer:
             listed = json.load(answer)["data"]
@@ -248,6 +267,7 @@ def main() -> None:
     parser.add_argument("tasks", nargs="*", help=f"some of: {', '.join(names)}")
     parser.add_argument("--times", type=int, default=3)
     parser.add_argument("--at-once", type=int, default=3)
+    parser.add_argument("--model", help="a Claude in place of the agent's own model")
     parser.add_argument("--read", type=Path, help="a file of results with answers to read")
     given = parser.parse_args()
     if unknown := set(given.tasks) - set(names):
@@ -265,7 +285,8 @@ def main() -> None:
         if not shops_open(SHOPS):
             sys.exit(f"Nobody answers at {SHOPS}: start example-deploy/coffee-agent/shops.py first")
         tracing = configure_langfuse() if os.getenv("LANGFUSE_PUBLIC_KEY") else None
-        model = build(traced=False).client.model
+        make = with_model(lambda: build(traced=tracing is not None), given.model)
+        model = make().client.model
         now = datetime.now()
         commit = subprocess.run(
             ["git", "describe", "--always", "--dirty"], cwd=ROOT, capture_output=True, text=True, check=False,
@@ -276,7 +297,7 @@ def main() -> None:
         )
         chosen = [task for task in TASKS if not given.tasks or task.name in given.tasks]
         try:
-            asyncio.run(give(lambda: build(traced=tracing is not None), chosen, given.times, given.at_once, run))
+            asyncio.run(give(make, chosen, given.times, given.at_once, run))
         finally:
             if tracing:
                 tracing.shutdown()

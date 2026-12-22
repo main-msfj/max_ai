@@ -17,6 +17,7 @@ It uses a real model, so it costs money. It needs Docker and `OPENROUTER_API_KEY
 | `sales unknown` | only those tasks |
 | `--times 1` | tries of each task (3) |
 | `--at-once 3` | tries at the same time (3) |
+| `--model claude-haiku-5-5` | a Claude in place of the agent's model, with `ANTHROPIC_API_KEY`; the judge and the shops stay as they are |
 | `--read FILE` | asks you what a program cannot check, of a run already made |
 
 ## The tasks
