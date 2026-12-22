@@ -56,7 +56,7 @@ class Harness:
         "Write a skill with the details instead: it is read only when it is needed."
     )
     WINDOW_OVERWRITTEN: t.ClassVar[str] = (
-        "The harness sets the model's limits: context window %s (was %s), output %s (was %s)."
+        "The harness lowers the model's limits: context window %s (was %s), output %s (was %s)."
     )
     BASH_NEEDS_SANDBOX: t.ClassVar[str] = (
         "bash runs its commands in a sandbox: pass sandbox=... to the agent."
@@ -290,13 +290,11 @@ class Harness:
 
     @classmethod
     def model_rules(cls, config: ModelConfig) -> None:
-        """The window and the output are the harness's: what was given is replaced."""
+        """The window and the output are at most the harness's: more is lowered. Less
+        stays: a small model is compacted before it is full, not after it refuses."""
         ours = ModelConfig()
         given = (config.max_context_window, config.max_output_tokens)
-        if given != (ours.max_context_window, ours.max_output_tokens):
-            logger.warning(
-                cls.WINDOW_OVERWRITTEN,
-                ours.max_context_window, given[0], ours.max_output_tokens, given[1],
-            )
-            config.max_context_window = ours.max_context_window
-            config.max_output_tokens = ours.max_output_tokens
+        kept = (min(given[0], ours.max_context_window), min(given[1], ours.max_output_tokens))
+        if given != kept:
+            logger.warning(cls.WINDOW_OVERWRITTEN, kept[0], given[0], kept[1], given[1])
+            config.max_context_window, config.max_output_tokens = kept

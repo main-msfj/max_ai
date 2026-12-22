@@ -310,8 +310,9 @@ sandbox, and the harness token limits below.
 at most about 100 tokens each, each tool description at most 100, your prompt
 layers at most 1,500 together; at run time all loaded tools at most 20,000 and
 the system prompt at most 10% of the window (a prompt under 2,000 tokens only
-logs a warning). The harness also sets the model limits: `max_context_window`
-and `max_output_tokens` you pass are replaced by its own defaults, with a warning.
+logs a warning). The harness also limits the model: a `max_context_window` over
+128,000 or a `max_output_tokens` over 12,800 is lowered to that, with a warning.
+A smaller one stays: set it for a model with a small window.
 
 **Tools it adds** (`Harness.tool_combination`):
 
@@ -1076,19 +1077,24 @@ max_ai/
     clients/        OpenAI, OpenRouter, Anthropic
     loop/react/     ReactLoop
     compaction/     SummaryCompaction, SlidingWindowCompaction
-    sandbox/        local, docker, e2b
+    sandbox/        local, docker, e2b, aca
     skills/         local, github
-    memory/         LocalMemory (Markdown files on the host)
+    memory/         LocalMemory (Markdown files on the host), AzureBlobMemory
     tools/          bash, tasks, files, memory, ask_user, todos, worktree, search/call_tool, read_skill
     stacks/         prompt layers
     mcp/            MCP client
+    a2a/            client of other agents
     middleware/     logging, budget, tracing
-    session_store/  local, mongodb
+    session_store/  local, sqlite, mongodb
     quota_store/    local, mongodb (used by BudgetMiddleware)
     knowledge/      LocalKnowledge (one SQLite file)
     completion_gate/  not used by the current loop
-  cli/              Textual terminal UI
-  web/              browser UI
+  background/       watches the tasks left running
+  interface/
+    cli/            Textual terminal UI
+    server/         the agent over HTTP, and the server of the page
+    webui/          the page, for the browser
+    a2a/            the agent for other agents
   types/            RunContext and other runtime types
 examples/           one idea per file: basic/ and advance/
 example-deploy/     whole agents to run from the CLI, one per folder

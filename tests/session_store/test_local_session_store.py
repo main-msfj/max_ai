@@ -39,6 +39,16 @@ def compacted(ctx: RunContext) -> RunContext:
     return ctx
 
 
+def blocked(ctx: RunContext) -> RunContext:
+    """``ctx`` after a turn that took out a message already saved (the provider
+    blocked it), changed another and answered."""
+    ctx.messages = [
+        ctx.messages[0], ctx.messages[1].model_copy(update={"content": "[removed]"}),
+        AssistantMessage(source="harness", content="blocked"),
+    ]
+    return ctx
+
+
 def compacted_in_its_turn(ctx: RunContext) -> tuple[RunContext, list]:
     """``ctx`` (three messages saved) after a long turn: four messages more, then
     a compaction that kept the last two. What it took out is given apart, as
@@ -80,7 +90,7 @@ async def test_users_never_see_each_other(tmp_path):
         await store.load("bob", "s2")
 
 
-@pytest.mark.parametrize("bad", ["../etc", "a/b", "", "x" * 129, "sp ace"])
+@pytest.mark.parametrize("bad", ["../etc", "a/b", "", "x" * 129, "sp ace", "s1\n"])
 async def test_unsafe_ids_are_rejected(tmp_path, bad):
     store = LocalSessionStore(tmp_path)
     with pytest.raises(ValueError, match="Invalid"):

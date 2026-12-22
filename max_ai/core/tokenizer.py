@@ -49,16 +49,19 @@ class TokenCounter(BaseModel):
     tokenizer_base: str = Field(default_factory=lambda: setting.default_tokenizer)
     message_overhead_tokens: int = Field(default=5, ge=0)
 
-    _encoder: tiktoken.Encoding = PrivateAttr()
     # Messages are immutable: each one is counted once per counter. Keyed by
     # id(), dropped when the message is garbage-collected.
     _counts: dict[int, int] = PrivateAttr(default_factory=lambda: dict[int, int]())
 
-    def model_post_init(self, __context: t.Any) -> None:
-        self._encoder = _encoding(self.tokenizer_base)
+    @property
+    def _encoder(self) -> tiktoken.Encoding:
+        """Read at the first count, not before: tiktoken downloads it once, and
+        importing the package or building an agent needs no network."""
+        return _encoding(self.tokenizer_base)
 
     def encode(self, text: str) -> list[int]:
-        return self._encoder.encode(text) if text else []
+        # Ordinary: a text that names a special token (<|endoftext|>) is only a text.
+        return self._encoder.encode_ordinary(text) if text else []
 
     def decode(self, tokens: list[int]) -> str:
         return self._encoder.decode(tokens)
@@ -66,7 +69,7 @@ class TokenCounter(BaseModel):
     def count_text(self, text: str) -> int:
         if not text:
             return 0
-        return len(self._encoder.encode(text))
+        return len(self.encode(text))
 
     @staticmethod
     def estimate(text: str, counter: TokenCounter | None = None) -> int:

@@ -10,6 +10,7 @@ import pytest
 from max_ai.capabilities.session_store import SQLiteSessionStore
 from max_ai.types.run_context import RunContext
 from tests.session_store.test_local_session_store import (
+    blocked,
     compacted,
     compacted_in_its_turn,
     conversation,
@@ -180,3 +181,17 @@ def test_store_is_a_serializable_component(tmp_path):
     assert component.provider == "max_ai.capabilities.session_store.sqlite.SQLiteSessionStore"
     assert component.config == {"path": str(tmp_path / "sessions.db")}
     assert SQLiteSessionStore.deserialize(component).path == Path(tmp_path / "sessions.db")
+
+
+async def test_a_message_taken_out_after_it_was_saved_does_not_come_back(tmp_path):
+    store = SQLiteSessionStore(tmp_path / "sessions.db")
+    ctx = grown(conversation())
+    await store.save(ctx)
+    info = await store.save(blocked(ctx))
+    said = ["max iterations reached", "[removed]", "blocked"]
+    assert info.message_count == 3
+    assert [m.text() for m in (await store.load("alice", "s1")).messages] == said
+    assert [m.text() for m in await store.history("alice", "s1")] == said
+    # The conversation goes on after it.
+    await store.save(grown(ctx))
+    assert [m.text() for m in (await store.load("alice", "s1")).messages] == [*said, "y ahora", "hecho"]

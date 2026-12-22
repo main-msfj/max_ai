@@ -85,11 +85,19 @@ async def test_a_call_whose_arguments_were_cut_is_told_to_send_less():
     # The model's answer reached its limit in the middle of the call: what arrived is not JSON.
     record = ToolCallRecord(tool_name="add", parameters=ToolCall.unreadable('{"a": 2, "b'))
     result = await ToolDispatcher(registry()).dispatch(record, RunContext())
-    assert not result.success and "not valid JSON" in result.error
+    assert not result.success and "not a valid JSON object" in result.error
     assert "several smaller calls" in result.error and "required property" not in result.error
     # A tool's own parameter with that name is not the mark: the call is checked as any other.
     assert not ToolCall.is_unreadable({"parsing_error": True})
     assert not ToolCall.is_unreadable({"parsing_error": True, "raw_error_content": "x", "a": 1})
+
+
+def test_arguments_that_are_json_but_no_object_are_told_and_break_nothing():
+    for nothing in ("", "null", "{}"):
+        assert ToolCall.read(nothing) == {}
+    assert ToolCall.read('{"a": 2}') == {"a": 2}
+    for wrong in ("[]", '"a"', "3", "true", "{not json", "[" * 100_000):
+        assert ToolCall.is_unreadable(ToolCall.read(wrong)), wrong[:10]
 
 
 async def test_a_sandbox_tool_without_a_sandbox_says_so_and_does_not_run():

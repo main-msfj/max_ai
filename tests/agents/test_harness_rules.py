@@ -138,6 +138,15 @@ def test_the_harness_sets_the_models_window_and_output(caplog):
     assert "was 1000000" in caplog.text
 
 
+def test_a_model_smaller_than_the_harness_keeps_its_own_limits(caplog):
+    config = ModelConfig(max_context_window=32_000, max_output_tokens=4_000)
+    client = OpenRouterChatCompletionClient("openai/gpt-test", api_key="sk-test", config=config)
+    with caplog.at_level(logging.WARNING):
+        Agent("helper", "Answers questions.", "Be brief.", client)
+    assert (client.config.max_context_window, client.config.max_output_tokens) == (32_000, 4_000)
+    assert "limits" not in caplog.text
+
+
 def test_the_most_of_the_prompt_can_be_changed_from_the_environment(monkeypatch):
     monkeypatch.setenv("HARNESS_PROMPT_MAX_SHARE", "0.2")
     assert Settings().harness_prompt_max_share == 0.2

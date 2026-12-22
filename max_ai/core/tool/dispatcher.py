@@ -66,7 +66,7 @@ class ToolDispatcher:
 
     READS = "\0reads"  # the batch of read-only calls: never a tool's name
     NOT_READ = (
-        "the arguments of this call to {tool} are not valid JSON, so nothing ran. Either "
+        "the arguments of this call to {tool} are not a valid JSON object, so nothing ran. Either "
         "the JSON was written wrong, or your answer reached its length limit and the call "
         "was cut. Call {tool} again with valid JSON. If the arguments were long, send less "
         "in each call and do the work in several smaller calls."

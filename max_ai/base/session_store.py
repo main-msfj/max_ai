@@ -38,7 +38,7 @@ def validate_id(kind: str, value: str) -> str:
     str
         The resulting text value.
     """
-    if not isinstance(value, str) or not _SAFE_ID.match(value):
+    if not isinstance(value, str) or not _SAFE_ID.fullmatch(value):
         raise ValueError(f"Invalid {kind} {value!r}: use 1-128 of [A-Za-z0-9_-]")
     return value
 
@@ -119,6 +119,15 @@ class CoreSessionStore(CoreLifecycleComponent[BaseModel], ABC):
         ``count`` already kept and where the window begins now."""
         missing = ctx.window_from - count
         return list(removed)[len(removed) - missing :] if 0 < missing <= len(removed) else []
+
+    @staticmethod
+    def unchanged(saved: t.Sequence[str], messages: t.Sequence[Message]) -> int:
+        """How many of the first ``messages`` are as they were ``saved``. A turn may
+        take out or change some that were saved: what a provider blocked."""
+        for n, (old, message) in enumerate(zip(saved, messages)):
+            if old != message.model_dump_json():
+                return n
+        return min(len(saved), len(messages))
 
     # -------- BACKEND HOOKS -----------------------------------------------------------
     async def _history(self, user_id: str, session_id: str) -> list[Message]:
