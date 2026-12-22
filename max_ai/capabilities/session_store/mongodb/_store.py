@@ -101,12 +101,17 @@ class MongoDBSessionStore(CoreSessionStore):
     # -------- BACKEND HOOKS -----------------------------------------------------------
     async def _read(self, key: dict[str, str], start: int, end: int) -> list[Message]:
         """The messages of the conversation from ``start`` to before ``end``, in order."""
+        return [
+            t.cast("Message", CoreMessage.parse_msg(json.loads(message)))
+            for message in await self._raw(key, start, end)
+        ]
+
+    async def _raw(self, key: dict[str, str], start: int, end: int) -> list[str]:
+        """The same messages as they are stored."""
         cursor = self._messages.find(
             {**key, "seq": {"$gte": start, "$lt": end}}, {"_id": 0, "message": 1}
         ).sort("seq", 1)
-        return [
-            t.cast("Message", CoreMessage.parse_msg(json.loads(doc["message"]))) async for doc in cursor
-        ]
+        return [doc["message"] async for doc in cursor]
 
     async def _load(self, user_id: str, session_id: str) -> RunContext | None:
         key = {"user_id": user_id, "session_id": session_id}
@@ -131,12 +136,12 @@ class MongoDBSessionStore(CoreSessionStore):
         # 1. At the last save: where the window began, and how many messages there were.
         was = await self._collection.find_one(key, {"_id": 0, "window_from": 1, "message_count": 1})
         count = was["message_count"] if was is not None else 0
-        # 2. Only the new messages are added. A compaction moved the window: the few
+        # 2. Only the messages that are new or changed are written. A compaction moved the window: the few
         #    it kept are written again (a provider's signed thinking left them), after
         #    the ones it took out before they were ever saved.
         first = ctx.window_from
         if was is not None and was["window_from"] == ctx.window_from:
-            first = count
+            first += self.unchanged(await self._raw(key, first, count), ctx.messages)
         lost = self.unsaved(ctx, removed, count)
         start = first - len(lost)
         new = [

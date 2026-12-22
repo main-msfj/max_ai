@@ -120,6 +120,15 @@ class CoreSessionStore(CoreLifecycleComponent[BaseModel], ABC):
         missing = ctx.window_from - count
         return list(removed)[len(removed) - missing :] if 0 < missing <= len(removed) else []
 
+    @staticmethod
+    def unchanged(saved: t.Sequence[str], messages: t.Sequence[Message]) -> int:
+        """How many of the first ``messages`` are as they were ``saved``. A turn may
+        take out or change some that were saved: what a provider blocked."""
+        for n, (old, message) in enumerate(zip(saved, messages)):
+            if old != message.model_dump_json():
+                return n
+        return min(len(saved), len(messages))
+
     # -------- BACKEND HOOKS -----------------------------------------------------------
     async def _history(self, user_id: str, session_id: str) -> list[Message]:
         """A store that keeps only the window gives the window."""

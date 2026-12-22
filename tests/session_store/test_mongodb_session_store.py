@@ -16,7 +16,7 @@ import pytest
 from max_ai.capabilities.session_store import MongoDBSessionStore
 from max_ai.core.messages import AssistantMessage, ToolCall
 
-from .test_local_session_store import compacted, compacted_in_its_turn, conversation, grown
+from .test_local_session_store import blocked, compacted, compacted_in_its_turn, conversation, grown
 
 
 class FakeCollection:
@@ -227,3 +227,17 @@ async def test_against_a_real_mongodb():
         finally:
             await first._collection.drop()
             await first._messages.drop()
+
+
+async def test_a_message_taken_out_after_it_was_saved_does_not_come_back():
+    store, _ = connected_store()
+    ctx = grown(conversation())
+    await store.save(ctx)
+    info = await store.save(blocked(ctx))
+    said = ["max iterations reached", "[removed]", "blocked"]
+    assert info.message_count == 3
+    assert [m.text() for m in (await store.load("alice", "s1")).messages] == said
+    assert [m.text() for m in await store.history("alice", "s1")] == said
+    # The conversation goes on after it.
+    await store.save(grown(ctx))
+    assert [m.text() for m in (await store.load("alice", "s1")).messages] == [*said, "y ahora", "hecho"]

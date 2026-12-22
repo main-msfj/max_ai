@@ -140,10 +140,13 @@ class SQLiteSessionStore(CoreSessionStore):
                 f"SELECT json_extract(state, '$.window_from'), message_count FROM sessions {self.OF}", key
             ).fetchone()
             count = was[1] if was is not None else 0
-            # 2. Only the new messages are added. A compaction moved the window: the few
+            # 2. Only the messages that are new or changed are written. A compaction moved the window: the few
             #    it kept are written again (a provider's signed thinking left them), after
             #    the ones it took out before they were ever saved.
-            first = count if was is not None and was[0] == ctx.window_from else ctx.window_from
+            first = ctx.window_from
+            if was is not None and was[0] == ctx.window_from:
+                saved = db.execute(f"SELECT message FROM messages {self.OF} AND seq >= ? ORDER BY seq", (*key, first))
+                first += self.unchanged([row["message"] for row in saved], ctx.messages)
             lost = self.unsaved(ctx, removed, count)
             start = first - len(lost)
             db.execute(f"DELETE FROM messages {self.OF} AND seq >= ?", (*key, start))

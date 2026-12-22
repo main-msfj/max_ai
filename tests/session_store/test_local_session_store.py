@@ -39,6 +39,16 @@ def compacted(ctx: RunContext) -> RunContext:
     return ctx
 
 
+def blocked(ctx: RunContext) -> RunContext:
+    """``ctx`` after a turn that took out a message already saved (the provider
+    blocked it), changed another and answered."""
+    ctx.messages = [
+        ctx.messages[0], ctx.messages[1].model_copy(update={"content": "[removed]"}),
+        AssistantMessage(source="harness", content="blocked"),
+    ]
+    return ctx
+
+
 def compacted_in_its_turn(ctx: RunContext) -> tuple[RunContext, list]:
     """``ctx`` (three messages saved) after a long turn: four messages more, then
     a compaction that kept the last two. What it took out is given apart, as
