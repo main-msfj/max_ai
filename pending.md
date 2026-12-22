@@ -43,6 +43,20 @@ Last updated: 2026-12-19.
     background task printed, but not a key the harness never had.
   - [ ] Measure again with more and harder cases
     (`scripts/measure_judge.py`).
+- [ ] **Traces easier to read.** Seen in Langfuse on 2026-12-22 with
+  `example-deploy/everything`:
+  - [ ] The judge is not seen. Its verdict is only in the metadata of the tool
+    call (`max_ai.approval.reason`). It should be a step of its own under the
+    call: what it read, its answer (`safe 1.00`), its model and how long it took.
+  - [ ] Every call that runs without asking shows twice: the call, and an event
+    with the same name and no input or output (83 in an hour). It is
+    `tool_auto_approval`, and Langfuse names it as the tool. Say in its output
+    who let it run (the policy, the tool, the judge), or put that on the call
+    and drop the event.
+  - [ ] What has steps inside always shows how it ended: a `spawn_agent` that was
+    stopped or failed has no output, nor has a model call that was cut.
+  - [ ] An agent called over A2A has a trace of its own, found by `source_id`.
+    Decide if it should hang under the call that made it.
 - [>] **Sandbox in Azure Container Apps (ACA)**: `AcaSandbox` is built and
   seen live (2026-12-18). Left:
   - [ ] Its SDK is a beta, pinned at `azure-containerapps-sandbox` 0.1.0b4.
