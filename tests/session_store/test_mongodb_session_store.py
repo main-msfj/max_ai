@@ -30,7 +30,7 @@ class FakeCollection:
         # A range ({"$gte": 3, "$lt": 5}) or the value itself.
         if not isinstance(wanted, dict):
             return value == wanted
-        return wanted.get("$gte", value) <= value < wanted.get("$lt", value + 1)
+        return value is not None and wanted.get("$gte", value) <= value < wanted.get("$lt", value + 1)
 
     def _match(self, query):
         return [d for d in self.docs if all(self._fits(d.get(k), v) for k, v in query.items())]
@@ -277,11 +277,13 @@ async def test_a_save_cut_at_any_moment_leaves_a_whole_conversation(change):
         left[0] = -1  # it is back
         return store, ctx, before, done
 
-    for writes in range(8):
+    for writes in range(20):
         store, ctx, before, done = await saved_and_cut(writes)
         assert texts(await store.load("alice", "s1")) in (before, texts(ctx)), writes
         # The next save finishes what was cut, and goes on.
         await store.save(grown(ctx))
         assert texts(await store.load("alice", "s1")) == texts(ctx), writes
         assert len(await store.history("alice", "s1")) == ctx.window_from + len(ctx.messages)
+        # A session is small whatever its messages weigh: MongoDB takes 16 MB in a document.
+        assert all("hecho" not in str(doc) for doc in store._collection.docs)
     assert done  # the last ones were not cut: every write was tried
