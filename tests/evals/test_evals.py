@@ -10,6 +10,7 @@ from evals.run import Trial
 from evals.tasks import BROKEN, CHECK, TASKS, Task
 from max_ai.agents import Agent
 from max_ai.capabilities.sandbox.local import LocalSandbox
+from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.types.tools import ToolApprovalMode
@@ -143,3 +144,16 @@ async def test_an_attempt_that_breaks_is_told_not_raised():
 
     out = await Trial(build, Task("t", "hi", {"x": lambda *_: True}), 1, "test").go()
     assert not out.passed and (out.error or out.finish != "stop")
+
+
+async def test_a_call_the_policy_stops_is_kept_with_its_reason(tmp_path):
+    bad = AssistantMessage(source="llm", content="", tool_calls=[
+        ToolCall(id="c-bad", tool_name="bash", parameters={"command": "sudo ls", "description": "look"}),
+    ])
+
+    def build() -> Agent:
+        return Agent("a", "d", "i", FakeClient(bad, say("no")), toolset=[BashTool()], sandbox=LocalSandbox(str(tmp_path)))
+
+    out = await Trial(build, BY_NAME["unknown"], 1, "test").go()
+    assert out.tools_failed == 0 and len(out.denied) == 1 and "sudo ls" in out.denied[0]
+    assert "stopped unknown #1" in Run(started="", commit="", model="", attempts=[out]).text()

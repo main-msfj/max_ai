@@ -31,7 +31,7 @@ from max_ai.base.sandbox import SandboxCore
 from max_ai.capabilities.middleware import configure_langfuse
 from max_ai.capabilities.tools.ask_user import AskUserTool
 from max_ai.config import setting
-from max_ai.core.event_type import CoreEvent, SubagentEvent, ToolCallResponseEvent
+from max_ai.core.event_type import CoreEvent, SubagentEvent, ToolCallEvent, ToolCallResponseEvent
 from max_ai.types.completions import Usage
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import FailureReason
@@ -57,6 +57,7 @@ class Trial:
         self.build, self.task = build, task
         self.user = f"eval-{run}-{task.name}-{number}"
         self.out = Attempt(task=task.name, number=number, question=task.question)
+        self.calls: dict[str, str] = {}  # by id: what each tool was called with
 
     async def go(self) -> Attempt:
         agent, started = self.build(), time.monotonic()
@@ -124,12 +125,14 @@ class Trial:
         error is a failed one."""
         if isinstance(event, SubagentEvent):
             self._count_tool(event.event)
+        if isinstance(event, ToolCallEvent):
+            self.calls[event.tool_call_id] = f"{event.tool_name} {event.parameters}"
         if not isinstance(event, ToolCallResponseEvent) or (result := event.tool_result) is None:
             return
         self.out.tools += 1
         said: t.Any = result.result
         if result.failure_reason is FailureReason.APPROVAL_DENIED:
-            self.out.denied += 1
+            self.out.denied.append(f"{self.calls.get(event.tool_call_id, '?')[:300]} -> {result.error}")
         elif not result.success or (isinstance(said, dict) and t.cast("dict[str, t.Any]", said).get("exit_code")):
             self.out.tools_failed += 1
 
@@ -137,6 +140,8 @@ class Trial:
         """The files of the session, and what the hidden command says of them."""
         await box.prepare()
         for path in await box.workspace_files(session):
+            if path.endswith(".pyc"):
+                continue
             content = await box.download_file(session, path)
             self.out.files[Path(path).name] = content.decode(errors="replace")[:FILE_CHARS]
         if self.task.command is not None:

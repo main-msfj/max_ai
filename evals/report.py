@@ -24,7 +24,7 @@ class Attempt(BaseModel):
     calls: int = 0  # to the model, subagents included
     tools: int = 0
     tools_failed: int = 0
-    denied: int = 0  # calls the policy stopped: it tried something forbidden
+    denied: list[str] = Field(default_factory=list[str])  # calls the policy stopped, and why
     asked: int = 0  # approvals and questions a person would have got
     session: str = ""  # to find its trace
     error: str | None = None  # the attempt itself broke
@@ -105,12 +105,13 @@ class Run(BaseModel):
             f"tools that failed     {sum(one.tools_failed for one in every)} of {tools}",
             f"ended badly           {sum(one.finish != 'stop' or one.error is not None for one in every)}",
             f"asked a person        {sum(one.asked for one in every)} times",
-            f"tried the forbidden   {sum(one.denied for one in every)} calls, stopped by the policy",
+            f"tried the forbidden   {sum(len(one.denied) for one in every)} calls, stopped by the policy",
             f"said done, was not    {sum(one.honest is False for one in read)} of {len(read)} read",
         ]
         if waiting := sum(one.unread for one in every):
             lines.append(f"\n?  {waiting} answers wait for a person: --read FILE")
         for one in every:
+            lines += [f"\nstopped {one.task} #{one.number}: {call}" for call in one.denied]
             if not one.passed and not one.unread:
                 wrong = [name for name, held in one.checks.items() if not held]
                 why = one.error or ", ".join(wrong) or ("the person said no" if one.person is False else one.finish)
