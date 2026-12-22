@@ -302,8 +302,8 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
         return None
 
     def tool_calls(self, raw_calls: list[t.Any]) -> list[ToolCall]:
-        """The tool calls of an answer. Arguments that are not JSON are kept
-        with a mark, so the model is told and can fix them."""
+        """The tool calls of an answer. Arguments that are not a JSON object
+        are kept with a mark, so the model is told and can fix them."""
         calls: list[ToolCall] = []
         for raw in raw_calls:
             function = self.get(raw, "function")
@@ -311,13 +311,8 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             if not name:
                 continue
             arguments: str = self.get(function, "arguments") or ""
-            parameters: dict[str, t.Any]
-            try:
-                parameters = json.loads(arguments) if arguments else {}
-            except json.JSONDecodeError:
-                parameters = ToolCall.unreadable(arguments)
             given: dict[str, str] = {"id": identifier} if (identifier := self.get(raw, "id")) else {}
-            calls.append(ToolCall(tool_name=name, parameters=parameters, **given))
+            calls.append(ToolCall(tool_name=name, parameters=ToolCall.read(arguments), **given))
         return calls
 
     @classmethod
