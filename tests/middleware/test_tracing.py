@@ -490,6 +490,22 @@ async def test_what_the_judge_said_is_on_the_call(exporter, monkeypatch, sure, v
         assert by_name(exporter)["execute_tool get_weather"][-1].attributes["max_ai.approval.by"] == "user"
 
 
+async def cut_after(pieces: int, text: str, exporter: InMemorySpanExporter, **options):
+    """What is on the span of a streamed answer that is cut after so many pieces."""
+    exporter.clear()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    client = FakeClient(say(text))
+    asked = ModelCall(messages=[], tools=[], output_format=None, model="fake-model")
+    stream = TracingMiddleware(tracer_provider=provider, **options).stream(
+        RunContext(user_id="ana", session_id="chat-1"), asked, lambda given: client.complete_stream([], [], None),
+    )
+    for _ in range(pieces):
+        await anext(stream)
+    await stream.aclose()
+    return by_name(exporter)["chat fake-model"][0].attributes
+
+
 async def test_what_was_cut_says_how_it_ended_and_what_it_had_said(exporter):
     # 1. A tool that failed: its error is the output too.
     await run(traced_agent(FakeClient(call("Atlantis"), say("no sé")), exporter))
@@ -497,17 +513,14 @@ async def test_what_was_cut_says_how_it_ended_and_what_it_had_said(exporter):
 
     # 2. A streamed answer cut after its first piece.
     exporter.clear()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    client = FakeClient(say("24 grados"))
-    asked = ModelCall(messages=[], tools=[], output_format=None, model="fake-model")
-    pieces = TracingMiddleware(tracer_provider=provider).stream(
-        RunContext(user_id="ana", session_id="chat-1"), asked, lambda given: client.complete_stream([], [], None),
-    )
-    await anext(pieces)
-    await pieces.aclose()
-    cut = by_name(exporter)["chat fake-model"][0].attributes
+    cut = await cut_after(1, "24 grados", exporter)
     assert cut["langfuse.observation.output"] == "24 \n[cancelled]" and cut["max_ai.cancelled"]
+    # A long one is shortened, and still says how it ended.
+    cut = await cut_after(60, "a" * 300, exporter, max_content_chars=100)
+    assert cut["langfuse.observation.output"] == "a" * 100 + "…\n[cancelled]"
+    # With no content kept, only that it was cancelled.
+    cut = await cut_after(1, "24 grados", exporter, capture_content=False)
+    assert "langfuse.observation.output" not in cut and cut["max_ai.cancelled"]
 
     # 3. A tool stopped while it ran.
     exporter.clear()

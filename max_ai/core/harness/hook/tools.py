@@ -97,6 +97,7 @@ class HarnessToolHook(ToolHook):
         call = (asked, record.tool_name, tool.description, record.parameters, files)
         started = datetime.now(timezone.utc)
         safe = await self.judge.safe(*call)
+        ended = datetime.now(timezone.utc)
         said = record.approval_reason = self.judge.note(safe, record.parameters)
         logger.info("%s: %s", said, record.id)
         # 7. What it read and said, for the trace; one too long was never sent to it.
@@ -105,7 +106,7 @@ class HarnessToolHook(ToolHook):
             record.judged = JudgeCall(
                 model=self.judge.model, said=said, safe=safe,
                 read=self.permissions.policy.hide(read, box.environment()) if box else read,
-                started_at=started, ended_at=datetime.now(timezone.utc),
+                started_at=started, ended_at=ended,
             )
         if not self.judge.passes(safe):
             return None

@@ -219,7 +219,7 @@ class TracingMiddleware(CoreMiddleware):
     ) -> AsyncGenerator[LLMChunk]:
         span, ended = self._model_span(ctx, call), False
         started, first = time.monotonic(), False
-        said: list[str] = []  # the answer so far, kept if the call is cut
+        said = ""  # the answer so far, for a call that is cut: no more of it than is shown
         try:
             async for chunk in call_next(call):
                 # The first piece with something in it: how long the user waited to see the answer start.
@@ -230,8 +230,8 @@ class TracingMiddleware(CoreMiddleware):
                     span.set_attribute(
                         "langfuse.observation.completion_start_time", datetime.now(timezone.utc).isoformat(),
                     )
-                if chunk.content:
-                    said.append(chunk.content)
+                if self.capture_content and chunk.content and len(said) <= self.max_content_chars:
+                    said += chunk.content
                 # The last chunk brings the whole message and what it used.
                 if chunk.is_complete and chunk.message is not None:
                     self._answered(
@@ -242,12 +242,12 @@ class TracingMiddleware(CoreMiddleware):
                 yield chunk
         except BaseException as error:
             if not ended:
-                self._failed(span, error, "".join(said))
+                self._failed(span, error, said)
                 span.end()
             raise
         if not ended:  # the stream stopped without its last chunk
             span.set_attributes(_clean({
-                "langfuse.observation.output": self._content("".join(said) + "\n[ended before it was complete]"),
+                "langfuse.observation.output": self._cut(said, "ended before it was complete"),
                 "langfuse.observation.level": "WARNING",
             }))
             span.end()
@@ -462,6 +462,11 @@ class TracingMiddleware(CoreMiddleware):
             }),
         ).end(end_time=int(judged.ended_at.timestamp() * 1_000_000_000))
 
+    def _cut(self, said: str, end: str) -> str | None:
+        """What was said and how it ended: a long text is shortened, never its end."""
+        shown, how = self._content(said), self._content(f"[{end}]")
+        return f"{shown}\n{how}" if shown else how
+
     def _failed(self, span: Span, error: BaseException, said: str = "") -> str | None:
         """What cut the span, on it, after what it had ``said``; whoever calls
         ends the span. Gives back what it left as the output."""
@@ -473,7 +478,7 @@ class TracingMiddleware(CoreMiddleware):
             end = f"{type(error).__name__}: {error}"
             span.record_exception(error)
             span.set_status(Status(StatusCode.ERROR, end))
-        output = self._content(f"{said}\n[{end}]" if said else f"[{end}]")
+        output = self._cut(said, end)
         span.set_attributes(_clean({"langfuse.observation.output": output}))
         return output
 
