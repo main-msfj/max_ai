@@ -34,6 +34,12 @@ describes the code as it is now.
 - `import max_ai` and building an agent need no network.
 - A model with a window or an output smaller than the harness's keeps its own.
 - An id that ends in a new line is refused.
+- Traces: the judge is a step of its own under the call it read, with what it
+  read, its verdict and its time. Each call says who let it run
+  (`max_ai.approval.by`: `user`, `rules`, `tool`, `mode` or `judge`), in place of
+  a separate `tool_auto_approval` event. What failed or was cut says how it ended
+  and what it had said. A call to an agent over A2A has the run of that agent
+  (`sub_agent_id`), to find its own trace.
 - The model and tool calls of a subagent are in the trace of its parent, under
   their `spawn_agent` call.
 - A subagent that is cut, stopped or fails tells the parent what it had done.

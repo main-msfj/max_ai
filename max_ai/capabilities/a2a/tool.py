@@ -111,6 +111,8 @@ class A2ATool(CoreTool):
         agent_id = self.config.agent_id
         said = self.FROM.format(id=agent_id, text=answer.text.strip() or self.SILENT)
         metadata = {"agent_id": agent_id, "tool_type": "a2a", "state": answer.state.value}
+        if answer.run_id:
+            metadata["sub_agent_id"] = answer.run_id  # the trace shows it: the rest is in the agent's own
         # 1. It answered.
         if answer.state is A2AState.DONE:
             return ToolResult.success_result(tool_request.id, said, metadata=metadata)
@@ -124,6 +126,6 @@ class A2ATool(CoreTool):
                 tool_request.id, self.STARTED.format(id=answer.task_id), metadata=metadata,
             )
         # 4. It failed, refused or was cancelled: said as an error, with its own words.
-        return ToolResult.execution_error(
-            tool_request.id, f"The agent did not finish ({answer.state.value}).\n{said}",
+        return ToolResult.tool_failure(
+            tool_request.id, f"The agent did not finish ({answer.state.value}).\n{said}", metadata=metadata,
         )

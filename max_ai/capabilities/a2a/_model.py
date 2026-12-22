@@ -30,6 +30,7 @@ class A2AAgentConfig(BaseModel):
     ID_PATTERN: t.ClassVar[str] = r"[a-z][a-z0-9_]{0,57}"  # agent_<id> is the tool's name: 64 at most
     LOCAL: t.ClassVar[tuple[str, ...]] = ("localhost", "127.0.0.1", "::1")  # the only hosts reached without https
     SOURCE: t.ClassVar[str] = "source_id"  # in the metadata of a message: the run_id of who sends it
+    RUN: t.ClassVar[str] = "run_id"  # in the metadata of a task: the run of the agent that works on it
     PORTS: t.ClassVar[dict[str, int]] = {"http": 80, "https": 443}
 
     agent_id: str  # names the tool: agent_<agent_id>
@@ -113,6 +114,7 @@ class A2AAnswer:
     text: str  # the answer, the question, or why it did not finish
     context_id: str | None = None  # the conversation, to go on with it
     task_id: str | None = None  # None: it answered with a message, there is no task
+    run_id: str | None = None  # its own run, when it says one: where its trace is found
 
 
 class A2ATask(BaseModel):

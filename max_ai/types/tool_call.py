@@ -31,6 +31,27 @@ class ToolCallStatus(str, Enum):
     CONSUMED = "consumed"
 
 
+class ApprovedBy(str, Enum):
+    """Who let a call run."""
+
+    USER = "user"  # a person said yes
+    RULES = "rules"  # the policy's or the user's allow rules
+    TOOL = "tool"  # the tool runs without asking
+    MODE = "mode"  # always-approve
+    JUDGE = "judge"
+
+
+class JudgeCall(BaseModel):
+    """What the judge was asked about a call and what it said, for the trace."""
+
+    model: str
+    read: str  # what the model was given
+    said: str  # the verdict in one line
+    safe: float | None  # None: it gave no answer
+    started_at: datetime
+    ended_at: datetime
+
+
 # -------- TOOL RESULT -----------------------------------------------------------
 class ToolFile(BaseModel):
     """A file a tool returned: an image, a PDF, anything that is not text."""
@@ -227,6 +248,9 @@ class ToolCallRecord(BaseModel):
         default=False,
         description="True if approval was granted automatically (tool didn't require user action).",
     )
+    approved_by: ApprovedBy | None = Field(default=None, description="Who let the call run.")
+    # Never saved with the session: it holds the files the judge read.
+    judged: JudgeCall | None = Field(default=None, exclude=True)
 
     # -------- ELICITATION (ask-the-user) -----------------------------------------------------------
 
@@ -292,6 +316,7 @@ class ToolCallRecord(BaseModel):
                 f"Tool call {self.id} cannot be approved from status {self.status}."
             )
         self.status = ToolCallStatus.APPROVED
+        self.approved_by = ApprovedBy.USER
         self.approval_reason = reason
         self.approval_decided_at = datetime.now(timezone.utc)
         return self

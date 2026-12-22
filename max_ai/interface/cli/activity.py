@@ -112,6 +112,8 @@ class Activity:
             said.append("rejected")
         if (waited := found.get("max_ai.approval.waited_ms")) is not None:
             said.append(f"decided in {cls.took(waited * 1_000_000)}")
+        if by := found.get("max_ai.approval.by"):
+            said.append(f"by {by}")
         if "max_ai.compaction.tokens_before" in found:
             said.append(f"{found['max_ai.compaction.tokens_before']:,} → {found.get('max_ai.compaction.tokens_after', 0):,} tokens")
         for key in ("max_ai.retry.reason", "max_ai.notice.kind", "max_ai.approval.reason"):

@@ -12,6 +12,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from max_ai.agents import Agent
+from max_ai.base.middleware import ModelCall
 from max_ai.capabilities.middleware import TracingMiddleware, configure_langfuse
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
@@ -141,12 +142,8 @@ async def test_every_model_and_tool_span_says_the_step_of_the_loop_it_belongs_to
     spans = sorted(exporter.get_finished_spans(), key=lambda span: span.start_time)
     steps = [(span.name.split()[0], span.attributes.get("max_ai.step")) for span in spans]
     # A tool is of the step of the model call that asked for it; the turn has none.
-    assert [step for step in steps if step[0] != "tool_auto_approval"] == [
+    assert steps == [
         ("invoke_agent", None), ("chat", 1), ("execute_tool", 1), ("chat", 2), ("execute_tool", 2), ("chat", 3),
-    ]
-    # So is the moment each tool was approved by itself.
-    assert [step for step in steps if step[0] == "tool_auto_approval"] == [
-        ("tool_auto_approval", 1), ("tool_auto_approval", 2),
     ]
 
 
@@ -267,7 +264,7 @@ async def test_what_happens_at_one_moment_of_a_turn_is_a_span_with_no_length_sho
             source="t", tool_call_id="c1", tool_name="bash", parameters={"command": "ls"},
             reason_for_approval="asks",
         )
-        yield ToolAutoApprovalEvent(source="t", tool_call_id="c2", tool_name="read_file")
+        yield ToolAutoApprovalEvent(source="t", tool_call_id="c2", tool_name="read_file")  # said on the call
         yield UserInputRequestEvent(source="t", tool_name="ask_user", tool_call_id="c3")
         yield ModelStreamChunkEvent(source="loop", chunk="hola")  # not a moment to keep
 
@@ -276,7 +273,7 @@ async def test_what_happens_at_one_moment_of_a_turn_is_a_span_with_no_length_sho
     spans = by_name(exporter)
     root = spans.pop("invoke_agent agent")[0]
     assert set(spans) == {
-        "model_retry", "loop_notice", "tool_approval", "tool_auto_approval", "user_input_request",
+        "model_retry", "loop_notice", "tool_approval", "user_input_request",
     }
     for (moment,) in spans.values():
         assert moment.parent.span_id == root.context.span_id and moment.start_time == moment.end_time
@@ -329,6 +326,7 @@ async def test_what_the_person_decided_is_on_the_tool_span_and_a_no_is_not_an_er
     waiting, ran = by_name(exporter)["execute_tool get_weather"]
     assert "max_ai.approval.waited_ms" not in waiting.attributes  # nobody had decided yet
     assert ran.attributes["max_ai.tool.status"] == "approved"
+    assert ran.attributes["max_ai.approval.by"] == "user" and "max_ai.approval.by" not in waiting.attributes
     assert 200 <= ran.attributes["max_ai.approval.waited_ms"] < 5000
 
     # 2. Rejected: said with the person's reason, as a warning and not as a failed tool.
@@ -350,6 +348,7 @@ async def test_what_the_person_decided_is_on_the_tool_span_and_a_no_is_not_an_er
     await run(traced_agent(FakeClient(call("Lima"), say("24 grados")), exporter))
     auto = by_name(exporter)["execute_tool get_weather"][0].attributes
     assert "max_ai.approval.waited_ms" not in auto and "max_ai.approval.reason" not in auto
+    assert auto["max_ai.approval.by"] == "tool"
 
 
 async def test_the_spans_of_a_turn_are_kept_in_a_file_and_read_back_by_conversation(tmp_path):
@@ -371,7 +370,7 @@ async def test_the_spans_of_a_turn_are_kept_in_a_file_and_read_back_by_conversat
     spans = kept.spans(turn.trace_id)
     names = [span.name for span in spans]
     assert names[0] == "invoke_agent weather" and names.count("chat fake-model") == 2
-    assert "execute_tool get_weather" in names and "tool_auto_approval" in names
+    assert "execute_tool get_weather" in names and "tool_auto_approval" not in names
     assert all(span.parent_id == turn.span_id for span in spans[1:])
     tool = next(span for span in spans if span.name.startswith("execute_tool"))
     assert tool.attributes["max_ai.step"] == 1 and tool.ended_ns >= tool.started_ns
@@ -424,7 +423,6 @@ async def test_a_subagent_s_calls_hang_under_the_call_that_started_it(exporter):
         "invoke_agent weather",
         "  chat fake-model",
         "  execute_tool spawn_agent",
-        "  tool_auto_approval",
         "    chat fake-model",
         "    execute_tool get_weather",
         "    chat fake-model",
@@ -470,8 +468,89 @@ async def test_what_the_judge_said_is_on_the_call(exporter, monkeypatch, sure, v
     agent = Agent("weather", "Tells the weather.", "Be brief.", client, policy=policy,
                   toolset=[FunctionAsTool(get_weather), SpawnAgentTool()],
                   middlewares=[TracingMiddleware(tracer_provider=provider)])
-    await run(agent)
+    ctx = RunContext(user_id="ana", session_id="chat-1")
+    await agent.run("clima en Lima", ctx)
     of_subagent, of_parent = by_name(exporter)["execute_tool get_weather"]
     assert of_parent.attributes["max_ai.approval.reason"] == verdict
     # Not sure: the user is asked; a subagent has nobody to ask, and is told so instead.
     assert of_subagent.attributes["max_ai.approval.reason"] == (verdict if sure > 0.9 else NO_ONE)
+    assert of_parent.attributes.get("max_ai.approval.by") == ("judge" if sure > 0.9 else None)
+    # The judge is a step of its own under each call: what it read, what it said, how long it took.
+    judges = by_name(exporter)["judge m"]
+    assert [j.parent.span_id for j in judges] == [of_subagent.context.span_id, of_parent.context.span_id]
+    for judge in judges:
+        assert "Lima" in judge.attributes["langfuse.observation.input"]
+        assert judge.attributes["langfuse.observation.output"] == verdict
+        assert judge.attributes["max_ai.judge.safe"] == sure and judge.end_time >= judge.start_time
+    # A person says yes later: the judge is not asked, nor traced, again.
+    if sure < 0.9:
+        await agent.approve(ctx, "c-Lima")
+        await agent.run(None, ctx)
+        assert len(by_name(exporter)["judge m"]) == 2
+        assert by_name(exporter)["execute_tool get_weather"][-1].attributes["max_ai.approval.by"] == "user"
+
+
+async def cut_after(pieces: int, text: str, exporter: InMemorySpanExporter, **options):
+    """What is on the span of a streamed answer that is cut after so many pieces."""
+    exporter.clear()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    client = FakeClient(say(text))
+    asked = ModelCall(messages=[], tools=[], output_format=None, model="fake-model")
+    stream = TracingMiddleware(tracer_provider=provider, **options).stream(
+        RunContext(user_id="ana", session_id="chat-1"), asked, lambda given: client.complete_stream([], [], None),
+    )
+    for _ in range(pieces):
+        await anext(stream)
+    await stream.aclose()
+    return by_name(exporter)["chat fake-model"][0].attributes
+
+
+async def test_what_was_cut_says_how_it_ended_and_what_it_had_said(exporter):
+    # 1. A tool that failed: its error is the output too.
+    await run(traced_agent(FakeClient(call("Atlantis"), say("no sé")), exporter))
+    assert "unknown city" in by_name(exporter)["execute_tool get_weather"][0].attributes["gen_ai.tool.call.result"]
+
+    # 2. A streamed answer cut after its first piece.
+    exporter.clear()
+    cut = await cut_after(1, "24 grados", exporter)
+    assert cut["langfuse.observation.output"] == "24 \n[cancelled]" and cut["max_ai.cancelled"]
+    # A long one is shortened, and still says how it ended.
+    cut = await cut_after(60, "a" * 300, exporter, max_content_chars=100)
+    assert cut["langfuse.observation.output"] == "a" * 100 + "…\n[cancelled]"
+    # With no content kept, only that it was cancelled.
+    cut = await cut_after(1, "24 grados", exporter, capture_content=False)
+    assert "langfuse.observation.output" not in cut and cut["max_ai.cancelled"]
+
+    # 3. A tool stopped while it ran.
+    exporter.clear()
+
+    async def slow(city: str) -> str:
+        """Takes long."""
+        await asyncio.sleep(30)
+        return city
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    asks = AssistantMessage(source="llm", content="", tool_calls=[
+        ToolCall(id="s-1", tool_name="slow", parameters={"city": "Lima"})
+    ])
+    agent = Agent("weather", "Tells the weather.", "Be brief.", FakeClient(asks),
+                  toolset=[FunctionAsTool(slow, approval_mode=ToolApprovalMode.AUTO_APPROVED)],
+                  middlewares=[TracingMiddleware(tracer_provider=provider)])
+    task = asyncio.create_task(run(agent))
+    await asyncio.sleep(0.3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    (span,) = by_name(exporter)["execute_tool slow"]
+    stopped = span.attributes
+    assert stopped["langfuse.observation.output"] == "[cancelled]" and stopped["max_ai.approval.by"] == "tool"
+    # Stopped is not failed, also when the tool answers the cancel with a result (Python 3.12).
+    assert stopped["max_ai.cancelled"] and span.status.status_code is not StatusCode.ERROR
+
+
+async def test_the_error_of_a_tool_is_left_out_when_content_is(exporter):
+    await run(traced_agent(FakeClient(call("Atlantis"), say("no sé")), exporter, capture_content=False))
+    tool = by_name(exporter)["execute_tool get_weather"][0]
+    assert tool.status.status_code == StatusCode.ERROR and tool.status.description == "tool failed"
+    assert "gen_ai.tool.call.result" not in tool.attributes

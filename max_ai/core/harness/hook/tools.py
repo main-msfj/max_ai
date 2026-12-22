@@ -3,13 +3,14 @@
 import json
 import logging
 import typing as t
+from datetime import datetime, timezone
 
 from ....base.tools import CoreTool, ToolContext
 from ....config import setting
 from ....errors.sandbox import SandboxError
 from ....types.permission import PermissionMode
 from ....types.run_context import RunContext
-from ....types.tool_call import ToolCallRecord, ToolResult
+from ....types.tool_call import ApprovedBy, JudgeCall, ToolCallRecord, ToolResult
 from ...messages import HARNESS_SOURCE, UserMessage
 from ...tool.hook import ToolHook
 from ..permission import Action, AgentPolicy, Judge, Permissions
@@ -69,10 +70,12 @@ class HarnessToolHook(ToolHook):
         # 2. What the user's own rules ask: asked, but not in always-approve.
         if verdict.action is Action.ASK:
             if always:
+                record.approved_by = ApprovedBy.MODE
                 return True
             record.approval_reason = verdict.reason  # said to the user with the question
             return None
         if verdict.action is Action.ALLOW:
+            record.approved_by = ApprovedBy.RULES
             return True
         # 3. Without a rule, the tool's own approval mode: an auto-approved one runs.
         answer = await super().permission(tool, record, tool_ctx)
@@ -80,6 +83,7 @@ class HarnessToolHook(ToolHook):
             return answer
         # 4. The call would ask: always-approve runs it, ask asks it.
         if always:
+            record.approved_by = ApprovedBy.MODE
             return True
         if self.mode is PermissionMode.ASK or self.judge is None:
             return None
@@ -90,10 +94,24 @@ class HarnessToolHook(ToolHook):
             return None
         # 6. The judge reads the call whole and may take the question away, never add one.
         asked = self.last_request(tool_ctx.run_context) if self.request is None else self.request
-        safe = await self.judge.safe(asked, record.tool_name, tool.description, record.parameters, files)
-        record.approval_reason = self.judge.note(safe, record.parameters)
-        logger.info("%s: %s", record.approval_reason, record.id)
-        return True if self.judge.passes(safe) else None
+        call = (asked, record.tool_name, tool.description, record.parameters, files)
+        started = datetime.now(timezone.utc)
+        safe = await self.judge.safe(*call)
+        ended = datetime.now(timezone.utc)
+        said = record.approval_reason = self.judge.note(safe, record.parameters)
+        logger.info("%s: %s", said, record.id)
+        # 7. What it read and said, for the trace; one too long was never sent to it.
+        if not self.judge.too_long(record.parameters):
+            box, read = tool_ctx.sandbox, self.judge.state(*call)
+            record.judged = JudgeCall(
+                model=self.judge.model, said=said, safe=safe,
+                read=self.permissions.policy.hide(read, box.environment()) if box else read,
+                started_at=started, ended_at=ended,
+            )
+        if not self.judge.passes(safe):
+            return None
+        record.approved_by = ApprovedBy.JUDGE
+        return True
 
     async def after(
         self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext, result: ToolResult
