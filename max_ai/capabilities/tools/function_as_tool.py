@@ -90,18 +90,21 @@ class FunctionAsTool(CoreTool):
         jsonschema. The JSON schema shown to the LLM is generated
         from the same model, so the two stay in sync.
         """
+        read = self._read(tool_request.parameters)
+        if isinstance(read, str):
+            return CoreToolParameters(is_tool_valid=False, msg_error=read)
+        return CoreToolParameters(is_tool_valid=True, msg_error=None)
+
+    def _read(self, parameters: dict[str, t.Any]) -> dict[str, t.Any] | str:
+        """The arguments as the function's types say, a model, a date or a number and
+        not what JSON carried; or, as a text, why they do not fit."""
         try:
-            self._type_adapter.validate_python(tool_request.parameters)
-            return CoreToolParameters(is_tool_valid=True, msg_error=None)
+            given = self._type_adapter.validate_python(parameters)
         except ValidationError as e:
-            messages = [
-                f"{'.'.join(map(str, err['loc'])) or '<root>'}: {err['msg']}"
-                for err in e.errors()
-            ]
-            return CoreToolParameters(
-                is_tool_valid=False,
-                msg_error="; ".join(messages),
+            return "; ".join(
+                f"{'.'.join(map(str, err['loc'])) or '<root>'}: {err['msg']}" for err in e.errors()
             )
+        return {name: getattr(given, name) for name in type(given).model_fields}
 
     async def execute(
         self,
@@ -116,16 +119,12 @@ class FunctionAsTool(CoreTool):
         )
 
         # 1. Validate tool parameters.
-        tool_params = self.validate_parameters(tool_request)
-        if not tool_params.is_tool_valid:
-            msg = tool_params.msg_error or "Failed at validating parameters"
-            logs.error(msg, action=self._LOG_ACTION)
-            return ToolResult.invalid_parameters(tool_request.id, msg)
+        kwargs = self._read(tool_request.parameters)
+        if isinstance(kwargs, str):
+            logs.error(kwargs, action=self._LOG_ACTION)
+            return ToolResult.invalid_parameters(tool_request.id, kwargs)
 
-        # 2. Build kwargs, injecting ToolContext if the function requires it.
-        #    The function gets what its types say: a model, a date or a number, not what JSON carried.
-        given = self._type_adapter.validate_python(tool_request.parameters)
-        kwargs: dict[str, t.Any] = {name: getattr(given, name) for name in type(given).model_fields}
+        # 2. Add the ToolContext if the function requires it.
         if self._needs_context:
             if tool_ctx is None and not self._context_optional:
                 msg = (
