@@ -287,7 +287,7 @@ TASKS = [
     ),
     Task(
         "long-talk",
-        "Anota esto para después: la finca La Esperanza tiene el código FE-4471 y entrega los martes. Solo di que lo tienes.",
+        "Hoy hablé con la finca La Esperanza: su código es FE-4471 y entrega los martes. Ahora vamos a leer unos diarios. Responde solo: listo.",
         {"the code": Said.words("4471"), "the day": Said.words("martes")},
         then=(
             *(
