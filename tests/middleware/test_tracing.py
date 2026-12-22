@@ -15,8 +15,11 @@ from max_ai.agents import Agent
 from max_ai.capabilities.middleware import TracingMiddleware, configure_langfuse
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
+from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.core.model.llm import ModelConfig
+from max_ai.core.tool.dispatcher import NO_ONE
+from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
 from max_ai.types.tools import ToolApprovalMode
 
@@ -451,3 +454,24 @@ async def test_no_text_of_a_subagent_is_kept_when_content_is_left_out(exporter):
     # The task, the prompts, the arguments, the results and the answers: none of them.
     for span in exporter.get_finished_spans():
         assert not any("secret" in str(value) for value in span.attributes.values())
+
+
+@pytest.mark.parametrize(("sure", "verdict"), [(0.97, "judge: safe (0.97)"), (0.4, "judge: not sure (0.40)")])
+async def test_what_the_judge_said_is_on_the_call(exporter, monkeypatch, sure, verdict):
+    class Fixed(Judge):
+        async def safe(self, request, tool, description, parameters, files=None):  # type: ignore[override]
+            return sure
+
+    monkeypatch.setattr(Judge, "configured", classmethod(lambda cls: Fixed("m")))
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    client = FakeClient(spawns("weather in Lima"), call("Lima"), say("24"), call("Lima"), say("24 grados"))
+    policy = AgentPolicy(permission=UserPermissions(mode=PermissionMode.AUTO))
+    agent = Agent("weather", "Tells the weather.", "Be brief.", client, policy=policy,
+                  toolset=[FunctionAsTool(get_weather), SpawnAgentTool()],
+                  middlewares=[TracingMiddleware(tracer_provider=provider)])
+    await run(agent)
+    of_subagent, of_parent = by_name(exporter)["execute_tool get_weather"]
+    assert of_parent.attributes["max_ai.approval.reason"] == verdict
+    # Not sure: the user is asked; a subagent has nobody to ask, and is told so instead.
+    assert of_subagent.attributes["max_ai.approval.reason"] == (verdict if sure > 0.9 else NO_ONE)

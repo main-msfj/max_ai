@@ -80,7 +80,7 @@ Pieces that exist in the code but do not work end to end.
 - [ ] **A subagent's approvals and notices are not in the trace.** Its model
   and tool calls hang under their `spawn_agent` call, but the events it gives
   out arrive wrapped in `SubagentEvent`, which `TracingMiddleware` does not
-  read. The tree was seen in tests, not yet live in Langfuse.
+  read. The tree was seen live in Langfuse on 2026-12-22.
 - [ ] **The tool call a stopped subagent was in gets no closing event.** A
   host closes it when the `spawn_agent` result arrives (the CLI does).
 - [ ] **A middleware does not see what a spawned agent spends.** Each one

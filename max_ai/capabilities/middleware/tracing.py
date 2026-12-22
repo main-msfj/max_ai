@@ -262,7 +262,10 @@ class TracingMiddleware(CoreMiddleware):
             self._failed(span, error)
             span.end()
             raise
-        # 3. None: it waits for a person; the next turn traces it again.
+        # 3. Why it ran, was asked or was denied, known only now: the judge's verdict is here.
+        if record.approval_reason:
+            span.set_attributes(_clean({"max_ai.approval.reason": self._content(record.approval_reason)}))
+        # 4. None: it waits for a person; the next turn traces it again.
         if result is None:
             span.set_attributes({"gen_ai.tool.call.result": "waiting for the user"})
         elif result.success:

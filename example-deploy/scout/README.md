@@ -8,6 +8,8 @@ uv run python example-deploy/scout/agent.py
 ```
 
 It needs `OPENROUTER_API_KEY` (the model is `deepseek/deepseek-v4.1-flash-1214`).
+With `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` each turn
+is a trace in Langfuse, with the work of each subagent under its `spawn_agent`.
 
 | Write this | What you see |
 |---|---|
