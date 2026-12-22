@@ -51,10 +51,24 @@ Last updated: 2026-12-22.
   - [ ] Azure's own delete time is not exact: 120 s asked gave ~300 s.
   - [ ] Two programs that create a user's sandbox at once keep one and delete
     the other; in the instant between, a command may run in the one deleted.
-  - [ ] The dev container gets the Azure variables from a file
-    (`--env-file`) and its network (`--network=llm-vnet`), not from `.env`.
   - [ ] Its live tests need the Azure variables and `TEST_USER_ID`, whose
     container must exist: they do not run in CI.
+
+- [ ] **Talking to a subagent that works.** The user tells the main agent
+  "tell the docs one I want markdown" and it passes it on; one that already
+  ended is for later. Talked through on 2026-12-22, nothing built. Today the
+  main agent waits for its subagents, so it reads the user only when they end.
+  - Idea: when the user writes, the waiting `spawn_agent` calls go on in the
+    background by themselves, on the host (as `send_to_background` does for
+    bash), and the main agent reads the message. No `background` parameter for
+    the model. To decide: this, or in the background from the start.
+  - There already: the subagent's inbox, read before each model call;
+    `background` and `tell_background`, for bash, MCP and A2A.
+  - Missing: a subagent that lives on the host after its call, its type in
+    `BackgroundType`, and a tool `message_subagent(id, message)`.
+  - Proposed, not decided: Esc stops the main agent only; they die with the
+    program; what they spend goes to the turn that tells their end; the
+    sandbox is not closed as idle while one uses it.
 
 ## 2. Gaps
 
