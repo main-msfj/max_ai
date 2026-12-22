@@ -123,7 +123,9 @@ class FunctionAsTool(CoreTool):
             return ToolResult.invalid_parameters(tool_request.id, msg)
 
         # 2. Build kwargs, injecting ToolContext if the function requires it.
-        kwargs: dict[str, t.Any] = dict(tool_request.parameters)
+        #    The function gets what its types say: a model, a date or a number, not what JSON carried.
+        given = self._type_adapter.validate_python(tool_request.parameters)
+        kwargs: dict[str, t.Any] = {name: getattr(given, name) for name in type(given).model_fields}
         if self._needs_context:
             if tool_ctx is None and not self._context_optional:
                 msg = (
