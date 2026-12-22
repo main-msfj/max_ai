@@ -1,4 +1,0 @@
-Support summary, March and April.
-41 tickets about the checkout page in March: most say the card form appears twice.
-After April 9 the checkout tickets dropped to 3.
-Password reset emails arrive late for Outlook addresses: 12 tickets, still open.

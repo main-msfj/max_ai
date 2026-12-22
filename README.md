@@ -777,7 +777,6 @@ the tasks that run, and `/tasks` lists the ones still running, bash's and
 the MCP servers', to stop one from there (`agent.stop_background(ctx, task)`):
 no turn starts, and the model reads it with the next message. While a command is waited for,
 its card and the status line name the key that sends it to the background.
-`example-deploy/runner/` is an agent to see it working.
 
 ### Subagents
 
@@ -817,7 +816,7 @@ Limits, for now:
 - A middleware such as `BudgetMiddleware` does not see what a subagent spends.
 - A subagent's conversation is thrown away when it ends.
 
-`example-deploy/scout/` is an agent to see it working.
+`example-deploy/coffee-agent/` is an agent to see it working.
 
 ### Skills
 

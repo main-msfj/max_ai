@@ -1,4 +1,4 @@
-# Everything
+# Coffee Agent
 
 One agent with most of the framework at once. It helps the owner of a small
 coffee shop; what the shop has, sells and sends is known only by three other
@@ -7,7 +7,7 @@ agents, reached over A2A.
 ```
         you (CLI)
            |
-     [ everything ]
+     [ Coffee Agent ]
       |     |     |
       |     |     +-- A2A --> /stock     what is left and its price
       |     |     +-- A2A --> /orders    who bought what
@@ -19,8 +19,8 @@ agents, reached over A2A.
 Two terminals, from the root of the repository:
 
 ```sh
-uv run python example-deploy/everything/shops.py   # the three agents, on port 8101
-uv run python example-deploy/everything/agent.py   # the one you talk to
+uv run python example-deploy/coffee-agent/shops.py   # the three agents, on port 8101
+uv run python example-deploy/coffee-agent/agent.py   # the one you talk to
 ```
 
 It needs Docker and `OPENROUTER_API_KEY`. `HARNESS_JUDGE_MODEL` turns the judge

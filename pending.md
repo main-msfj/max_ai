@@ -44,7 +44,7 @@ Last updated: 2026-12-22.
   - [ ] Measure again with more and harder cases
     (`scripts/measure_judge.py`).
 - [ ] **Traces easier to read.** Seen in Langfuse on 2026-12-22 with
-  `example-deploy/everything`:
+  `example-deploy/coffee-agent`:
   - [ ] The judge is not seen. Its verdict is only in the metadata of the tool
     call (`max_ai.approval.reason`). It should be a step of its own under the
     call: what it read, its answer (`safe 1.00`), its model and how long it took.
@@ -206,10 +206,6 @@ Done last.
 
 - [ ] `examples/basic/12_skills.py` has never run: GitHub's rate limit stops
   it without a `GITHUB_TOKEN`.
-- [ ] The bookkeeper in the real CLI, by a person, and its workbook opened in
-  Excel itself.
-- [ ] The runner example has no `memory=`; its `box/.agent/memory` is a
-  leftover of the old design.
 - [ ] The examples are tied to OpenAI (`gpt-5.4-nano`): decide the default.
 - [ ] The website still documents old names (`maxai.*`).
 - [ ] `REVIEW.md`: how a change to this repository is reviewed.

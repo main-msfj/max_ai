@@ -1,5 +1,5 @@
-"""One agent with everything: a Docker sandbox, subagents, three agents reached
-over A2A, the judge and Langfuse. Start shops.py first, in another terminal."""
+"""The Coffee Agent: a Docker sandbox, subagents, three agents reached over
+A2A, the judge and Langfuse. Start shops.py first, in another terminal."""
 
 import asyncio
 import os
@@ -31,10 +31,10 @@ language of the user."""
 
 def build(*, traced: bool) -> Agent:
     return Agent(
-        name="Everything",
+        name="Coffee Agent",
         description="Helps with a coffee shop: asks its agents, runs code and sends subagents.",
         instructions=INSTRUCTIONS,
-        client=OpenRouterChatCompletionClient(model="deepseek/deepseek-v4.1-flash-1214", app_name="everything"),
+        client=OpenRouterChatCompletionClient(model="deepseek/deepseek-v4.1-flash-1214", app_name="coffee-agent"),
         toolset=[BashTool(), SpawnAgentTool()],
         a2a=[
             A2AAgentConfig(
