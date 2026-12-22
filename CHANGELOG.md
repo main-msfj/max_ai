@@ -10,6 +10,13 @@ the API.
 First public version. The core was rewritten in November 2026; this entry
 describes the code as it is now.
 
+### Security
+- A bash command is read as bash reads it (`permission/shell.py`). Before, a
+  command could hide from the permissions behind a comment, a quote, a `<<<`, a
+  heredoc or a function (`cat <<<X`, then any line) and ran without asking, also
+  one the policy denies. What the reader is not sure of is now asked, and
+  `cat .e*`, which may read `.env`, too.
+
 ### Added
 - `Agent(name, description, instructions, client, *, toolset, mcp, a2a, memory,
   knowledge, skills, middlewares, output_format, prompt_layers, sandbox,
