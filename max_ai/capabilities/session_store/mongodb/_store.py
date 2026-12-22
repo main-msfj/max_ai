@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import typing as t
+from itertools import count
 
 from ....base.session_store import CoreSessionStore
 from ....core.messages import CoreMessage, Message
@@ -30,6 +31,12 @@ class MongoDBSessionStore(CoreSessionStore):
     """
 
     NOT_STATE: t.ClassVar[set[str]] = {"messages", "run_id", "context"}  # documents of their own, or of one run
+
+    # Of a session: how many messages it has; and, of a save that was changing some,
+    # how many and from where. Those wait in places of their own: -1, -2, -3...
+    PLACES: t.ClassVar[dict[str, int]] = {"message_count": 1, "changing": 1, "changing_from": 1}
+
+    READS: t.ClassVar[int] = 10  # times a session that is being saved is read before giving up
 
     component_schema = MongoDBSessionStoreConfig
     component_provider_override = "max_ai.capabilities.session_store.mongodb.MongoDBSessionStore"
@@ -99,62 +106,109 @@ class MongoDBSessionStore(CoreSessionStore):
                 await client.close()
 
     # -------- BACKEND HOOKS -----------------------------------------------------------
-    async def _read(self, key: dict[str, str], start: int, end: int) -> list[Message]:
-        """The messages of the conversation from ``start`` to before ``end``, in order."""
+    async def _read(self, key: dict[str, str], start: int, doc: dict[str, t.Any]) -> list[Message]:
+        """The messages of the conversation from ``start`` on, in order; ``doc`` is its session."""
+        return [
+            t.cast("Message", CoreMessage.parse_msg(json.loads(message)))
+            for message in await self._raw(key, start, doc)
+        ]
+
+    async def _raw(self, key: dict[str, str], start: int, doc: dict[str, t.Any]) -> list[str]:
+        """The same messages as they are stored."""
+        if doc.get("changing") is None:
+            return await self._between(key, start, doc["message_count"])
+        # A save was cut while it changed the last ones: those are the ones that wait.
+        end = doc["changing_from"]
+        return [*await self._between(key, start, end), *(await self._waiting(key, doc))[max(0, start - end):]]
+
+    async def _between(self, key: dict[str, str], start: int, end: int) -> list[str]:
+        """What is stored from the place ``start`` to before ``end``, in order."""
         cursor = self._messages.find(
             {**key, "seq": {"$gte": start, "$lt": end}}, {"_id": 0, "message": 1}
         ).sort("seq", 1)
-        return [
-            t.cast("Message", CoreMessage.parse_msg(json.loads(doc["message"]))) async for doc in cursor
-        ]
+        return [stored["message"] async for stored in cursor]
+
+    async def _waiting(self, key: dict[str, str], doc: dict[str, t.Any]) -> list[str]:
+        """The messages a save that was cut left waiting for their places."""
+        return (await self._between(key, -doc["changing"], 0))[::-1]
+
+    async def _put(self, key: dict[str, str], start: int, messages: t.Sequence[str], step: int = 1) -> None:
+        """Write ``messages`` in their places from ``start``. None is deleted first."""
+        from pymongo import ReplaceOne
+
+        if messages:
+            await self._messages.bulk_write([
+                ReplaceOne({**key, "seq": seq}, {**key, "seq": seq, "message": message}, upsert=True)
+                for seq, message in zip(count(start, step), messages)
+            ])
+
+    async def _whole(
+        self, key: dict[str, str], whole: bool = False
+    ) -> tuple[dict[str, t.Any], list[Message]] | None:
+        """The session and its messages, those of its window or, with ``whole``, all. Read
+        again when a save changed it meanwhile: half of each would be neither."""
+        fields = {"_id": 0, "state": 1, "window_from": 1, "updated_at": 1, **self.PLACES}
+        doc = await self._collection.find_one(key, fields)
+        for _ in range(self.READS):
+            if doc is None:
+                return None
+            messages = await self._read(key, 0 if whole else doc["window_from"], doc)
+            before, doc = doc, await self._collection.find_one(key, fields)
+            if doc == before:
+                return before, messages
+        raise RuntimeError(f"Session {key['session_id']!r} is being saved again and again; try later")
 
     async def _load(self, user_id: str, session_id: str) -> RunContext | None:
-        key = {"user_id": user_id, "session_id": session_id}
-        # 1. The state.
-        doc = await self._collection.find_one(key, {"_id": 0, "state": 1, "message_count": 1})
-        if doc is None:
+        found = await self._whole({"user_id": user_id, "session_id": session_id})
+        if found is None:
             return None
-        ctx = RunContext.model_validate_json(doc["state"])
-        # 2. The messages of its window. One past the count is of a save that was cut.
-        ctx.messages = await self._read(key, ctx.window_from, doc["message_count"])
+        ctx = RunContext.model_validate_json(found[0]["state"])
+        ctx.messages = found[1]
         return ctx
 
     async def _history(self, user_id: str, session_id: str) -> list[Message]:
-        key = {"user_id": user_id, "session_id": session_id}
-        doc = await self._collection.find_one(key, {"_id": 0, "message_count": 1})
-        return [] if doc is None else await self._read(key, 0, doc["message_count"])
+        found = await self._whole({"user_id": user_id, "session_id": session_id}, whole=True)
+        return found[1] if found is not None else []
 
     async def _save(self, ctx: RunContext, info: SessionInfo, removed: t.Sequence[Message]) -> None:
-        from pymongo import ReplaceOne
-
         key = {"user_id": info.user_id, "session_id": info.session_id}
         # 1. At the last save: where the window began, and how many messages there were.
-        was = await self._collection.find_one(key, {"_id": 0, "window_from": 1, "message_count": 1})
-        count = was["message_count"] if was is not None else 0
-        # 2. Only the new messages are added. A compaction moved the window: the few
+        was = await self._collection.find_one(key, {"_id": 0, "window_from": 1, **self.PLACES})
+        saved_count = was["message_count"] if was is not None else 0
+        #    One that was cut while it changed messages is finished first: the places
+        #    where those wait are needed again.
+        if was is not None and was.get("changing") is not None:
+            await self._put(key, was["changing_from"], await self._waiting(key, was))
+            kept = await self._collection.find_one(key, {**_INFO_FIELDS, "window_from": 1, "state": 1})
+            await self._collection.replace_one(key, kept, upsert=True)
+            was = {"window_from": was["window_from"], "message_count": saved_count}
+        # 2. Only the messages that are new or changed are written. A compaction moved the window: the few
         #    it kept are written again (a provider's signed thinking left them), after
         #    the ones it took out before they were ever saved.
         first = ctx.window_from
         if was is not None and was["window_from"] == ctx.window_from:
-            first = count
-        lost = self.unsaved(ctx, removed, count)
+            first += self.unchanged(await self._raw(key, first, was), ctx.messages)
+        lost = self.unsaved(ctx, removed, saved_count)
         start = first - len(lost)
-        new = [
-            {**key, "seq": start + n, "message": message.model_dump_json()}
-            for n, message in enumerate([*lost, *ctx.messages[first - ctx.window_from :]])
-        ]
-        # Each takes its place, none is deleted first: a save cut here loses nothing.
-        if new:
-            await self._messages.bulk_write(
-                [ReplaceOne({**key, "seq": doc["seq"]}, doc, upsert=True) for doc in new]
+        new = [message.model_dump_json() for message in [*lost, *ctx.messages[first - ctx.window_from :]]]
+        session = {
+            **info.model_dump(), "window_from": ctx.window_from,
+            "state": ctx.model_dump_json(exclude=self.NOT_STATE),
+        }
+        # 3. Some that were saved change: they are written apart, and then the session
+        #    says so in one write. A save cut before or after it leaves a whole conversation.
+        if start < saved_count:
+            await self._put(key, -1, new, step=-1)
+            await self._collection.replace_one(
+                key, {**session, "changing": len(new), "changing_from": start}, upsert=True,
             )
-        # 3. The state, whole: from here the new messages are the conversation.
-        state = ctx.model_dump_json(exclude=self.NOT_STATE)
-        await self._collection.replace_one(
-            key, {**info.model_dump(), "window_from": ctx.window_from, "state": state}, upsert=True,
-        )
-        # 4. Past the count: of an earlier save that was cut. Nobody reads them.
+        # 4. Each message in its place, then the state, whole: from here they are the conversation.
+        await self._put(key, start, new)
+        await self._collection.replace_one(key, session, upsert=True)
+        # 5. Past the count: taken out, or of an earlier save that was cut. Nobody reads them.
         await self._messages.delete_many({**key, "seq": {"$gte": info.message_count}})
+        if start < saved_count:
+            await self._messages.delete_many({**key, "seq": {"$lt": 0}})
 
     async def _list(self, user_id: str) -> t.Iterable[SessionInfo]:
         cursor = self._collection.find({"user_id": user_id}, _INFO_FIELDS)

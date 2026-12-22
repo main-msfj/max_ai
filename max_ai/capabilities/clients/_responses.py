@@ -261,16 +261,11 @@ class ResponsesClient(OpenAISDKClient[ConfigT]):
         }
 
     def tool_call(self, item: t.Any) -> ToolCall:
-        """A tool call of an answer. Arguments that are not JSON are kept
-        with a mark, so the model is told and can fix them."""
+        """A tool call of an answer. Arguments that are not a JSON object
+        are kept with a mark, so the model is told and can fix them."""
         arguments: str = self.get(item, "arguments") or ""
-        parameters: dict[str, t.Any]
-        try:
-            parameters = json.loads(arguments) if arguments else {}
-        except json.JSONDecodeError:
-            parameters = ToolCall.unreadable(arguments)
         given: dict[str, str] = {"id": identifier} if (identifier := self.get(item, "call_id")) else {}
-        return ToolCall(tool_name=self.get(item, "name"), parameters=parameters, **given)
+        return ToolCall(tool_name=self.get(item, "name"), parameters=ToolCall.read(arguments), **given)
 
     def failed(self, code: t.Any, message: t.Any) -> ClientError:
         """The error inside an answer or a stream, as one raised by the call."""

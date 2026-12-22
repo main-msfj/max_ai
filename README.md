@@ -310,8 +310,9 @@ sandbox, and the harness token limits below.
 at most about 100 tokens each, each tool description at most 100, your prompt
 layers at most 1,500 together; at run time all loaded tools at most 20,000 and
 the system prompt at most 10% of the window (a prompt under 2,000 tokens only
-logs a warning). The harness also sets the model limits: `max_context_window`
-and `max_output_tokens` you pass are replaced by its own defaults, with a warning.
+logs a warning). The harness also limits the model: a `max_context_window` over
+128,000 or a `max_output_tokens` over 12,800 is lowered to that, with a warning.
+A smaller one stays: set it for a model with a small window.
 
 **Tools it adds** (`Harness.tool_combination`):
 
@@ -371,7 +372,8 @@ each with its `why`:
 | `variables` | printing the environment: `env`, `printenv`, `export -p`, `set`, `/proc/…/environ`, `echo $…KEY`, `$…TOKEN`, `$…SECRET`, `$…PASSWORD` |
 | `staying` | editing the `crontab`, `authorized_keys` |
 
-A command is read part by part, behind what hides it (`timeout`, `env X=1`,
+A command is read as bash reads it (quotes, comments, heredocs; `permission/shell.py`),
+part by part, behind what hides it (`timeout`, `env X=1`,
 `sh -c '…'`, `$(…)`). The groups that go by a name (`harness`, `key_files`) are
 for every tool, `read_file(".env")` too; one command alone that only shows names
 (`ls .env`, `stat`, `test -f`) may still name them. A name is only what is
@@ -392,7 +394,8 @@ run in every mode with no question and no judge. Ours has what only reads
 (`ls`, `cat`, `grep`, `git status`, `git diff`…), tests and checks (`pytest`,
 `python3 -m pytest`, `ruff`, `pyright`, `mypy`), `git add`, `git commit`,
 `mkdir` and `touch`. It counts only for a command as written: one that writes
-to a file (`>`) or has a part built while it runs (`$(…)`) is not in it, and
+to a file (`>`), has a part built while it runs (`$(…)`), brackets, or a hidden
+name with a wildcard (`cat .e*` may be `.env`) is not in it, and
 joined commands (`|`, `&&`) need every one of them there. Nobody looks at what
 is in this list: `pytest` runs the tests the model wrote, and adding an
 interpreter (`python3`) would turn the judge off for almost everything. Deny
@@ -1074,19 +1077,24 @@ max_ai/
     clients/        OpenAI, OpenRouter, Anthropic
     loop/react/     ReactLoop
     compaction/     SummaryCompaction, SlidingWindowCompaction
-    sandbox/        local, docker, e2b
+    sandbox/        local, docker, e2b, aca
     skills/         local, github
-    memory/         LocalMemory (Markdown files on the host)
+    memory/         LocalMemory (Markdown files on the host), AzureBlobMemory
     tools/          bash, tasks, files, memory, ask_user, todos, worktree, search/call_tool, read_skill
     stacks/         prompt layers
     mcp/            MCP client
+    a2a/            client of other agents
     middleware/     logging, budget, tracing
-    session_store/  local, mongodb
+    session_store/  local, sqlite, mongodb
     quota_store/    local, mongodb (used by BudgetMiddleware)
     knowledge/      LocalKnowledge (one SQLite file)
     completion_gate/  not used by the current loop
-  cli/              Textual terminal UI
-  web/              browser UI
+  background/       watches the tasks left running
+  interface/
+    cli/            Textual terminal UI
+    server/         the agent over HTTP, and the server of the page
+    webui/          the page, for the browser
+    a2a/            the agent for other agents
   types/            RunContext and other runtime types
 examples/           one idea per file: basic/ and advance/
 example-deploy/     whole agents to run from the CLI, one per folder

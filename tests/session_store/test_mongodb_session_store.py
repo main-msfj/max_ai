@@ -6,6 +6,7 @@ against a real MongoDB when MONGODB_URI is set.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import os
 import uuid
@@ -16,7 +17,7 @@ import pytest
 from max_ai.capabilities.session_store import MongoDBSessionStore
 from max_ai.core.messages import AssistantMessage, ToolCall
 
-from .test_local_session_store import compacted, compacted_in_its_turn, conversation, grown
+from .test_local_session_store import blocked, compacted, compacted_in_its_turn, conversation, grown
 
 
 class FakeCollection:
@@ -30,7 +31,7 @@ class FakeCollection:
         # A range ({"$gte": 3, "$lt": 5}) or the value itself.
         if not isinstance(wanted, dict):
             return value == wanted
-        return wanted.get("$gte", value) <= value < wanted.get("$lt", value + 1)
+        return value is not None and wanted.get("$gte", value) <= value < wanted.get("$lt", value + 1)
 
     def _match(self, query):
         return [d for d in self.docs if all(self._fits(d.get(k), v) for k, v in query.items())]
@@ -227,3 +228,92 @@ async def test_against_a_real_mongodb():
         finally:
             await first._collection.drop()
             await first._messages.drop()
+
+
+async def test_a_message_taken_out_after_it_was_saved_does_not_come_back():
+    store, _ = connected_store()
+    ctx = grown(conversation())
+    await store.save(ctx)
+    info = await store.save(blocked(ctx))
+    said = ["max iterations reached", "[removed]", "blocked"]
+    assert info.message_count == 3
+    assert [m.text() for m in (await store.load("alice", "s1")).messages] == said
+    assert [m.text() for m in await store.history("alice", "s1")] == said
+    # The conversation goes on after it.
+    await store.save(grown(ctx))
+    assert [m.text() for m in (await store.load("alice", "s1")).messages] == [*said, "y ahora", "hecho"]
+
+
+class Cut(Exception):
+    """The connection is lost."""
+
+
+@pytest.mark.parametrize("change", [blocked, compacted, grown])
+async def test_a_save_cut_at_any_moment_leaves_a_whole_conversation(change):
+    def texts(ctx) -> list[str]:
+        return [m.text() for m in ctx.messages]
+
+    async def saved_and_cut(writes: int):
+        """The store after a save that lost its connection when ``writes`` were done."""
+        store, _ = connected_store()
+        ctx = grown(conversation())
+        await store.save(ctx)
+        before, left = texts(ctx), [writes]
+        for collection in (store._collection, store._messages):
+            for name in ("replace_one", "bulk_write", "delete_many"):
+                def cut(real=getattr(collection, name)):
+                    async def write(*args, **kwargs):
+                        if left[0] == 0:
+                            raise Cut
+                        left[0] -= 1
+                        return await real(*args, **kwargs)
+                    return write
+                setattr(collection, name, cut())
+        ctx = change(ctx)
+        done = True
+        try:
+            await store.save(ctx)
+        except Cut:
+            done = False
+        left[0] = -1  # it is back
+        return store, ctx, before, done
+
+    for writes in range(20):
+        store, ctx, before, done = await saved_and_cut(writes)
+        assert texts(await store.load("alice", "s1")) in (before, texts(ctx)), writes
+        # The next save finishes what was cut, and goes on.
+        await store.save(grown(ctx))
+        assert texts(await store.load("alice", "s1")) == texts(ctx), writes
+        assert len(await store.history("alice", "s1")) == ctx.window_from + len(ctx.messages)
+        # A session is small whatever its messages weigh: MongoDB takes 16 MB in a document.
+        assert all("hecho" not in str(doc) for doc in store._collection.docs)
+    assert done  # the last ones were not cut: every write was tried
+
+
+@pytest.mark.parametrize("change", [blocked, compacted, grown])
+async def test_a_conversation_read_during_a_save_is_whole(change):
+    store, _ = connected_store()
+    ctx = grown(conversation())
+    await store.save(ctx)
+    seen = [[m.text() for m in ctx.messages]]
+
+    # A save goes one step on at each thing the reader or the save itself asks.
+    for collection in (store._collection, store._messages):
+        for name in ("find_one", "replace_one", "bulk_write", "delete_many"):
+            def slow(real=getattr(collection, name)):
+                async def step(*args, **kwargs):
+                    await asyncio.sleep(0)
+                    return await real(*args, **kwargs)
+                return step
+            setattr(collection, name, slow())
+
+    ctx = change(ctx)
+    seen.append([m.text() for m in ctx.messages])
+    for start in range(16):
+        saving = asyncio.create_task(store.save(ctx))
+        for _ in range(start):
+            await asyncio.sleep(0)
+        assert [m.text() for m in (await store.load("alice", "s1")).messages] in seen, start
+        await saving
+        ctx = change(ctx) if change is grown else ctx
+        seen.append([m.text() for m in ctx.messages])

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import subprocess
+import sys
 
 import pytest
 
@@ -17,7 +19,7 @@ class CountingEncoding:
     def __init__(self):
         self.calls = 0
 
-    def encode(self, text):
+    def encode_ordinary(self, text):
         self.calls += 1
         return text.split()
 
@@ -56,3 +58,23 @@ def test_thinking_is_not_counted(encoding):
     assert counter.count_message(thinking) == counter.count_message(plain)
     assert (counter.count_message(thinking.model_copy(update={"tool_calls": []}))
             == counter.count_message(plain.model_copy(update={"tool_calls": []})))
+
+
+def test_a_text_that_names_a_special_token_is_counted_as_text():
+    counter = TokenCounter()
+    for text in ("what is <|endoftext|>?", "<|endofprompt|>"):
+        assert counter.count_text(text) > 1
+        assert counter.decode(counter.encode(text)) == text
+
+
+def test_importing_and_building_an_agent_reads_no_tokenizer():
+    # In a process of its own: this one has it loaded. Any use of it would fail here.
+    code = """
+import tiktoken
+def none(name): raise RuntimeError("the tokenizer was read")
+tiktoken.get_encoding = none
+from max_ai import Agent, OpenAIChatCompletionClient
+Agent("a", "Helps.", "Be brief.", OpenAIChatCompletionClient("m", api_key="k"))
+"""
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr[-500:]

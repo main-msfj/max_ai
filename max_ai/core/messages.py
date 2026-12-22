@@ -18,6 +18,7 @@ Design principles:
 from __future__ import annotations
 
 import importlib
+import json
 import typing as t
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Union
@@ -112,6 +113,19 @@ class ToolCall(BaseModel):
         how they began. A call cut at the model's limit is long: kept whole, it
         would fill the conversation each time the model tries again."""
         return {cls.UNREADABLE: True, "raw_error_content": arguments[: cls.UNREADABLE_KEPT]}
+
+    @classmethod
+    def read(cls, arguments: str) -> dict[str, t.Any]:
+        """The arguments of a call as the model wrote them. Nothing, or ``null``, is
+        a call without any; what is not a JSON object keeps the mark, so the model
+        is told and can fix it."""
+        try:
+            given: t.Any = json.loads(arguments) if arguments else None
+        except (ValueError, RecursionError):
+            return cls.unreadable(arguments)
+        if given is None:
+            return {}
+        return t.cast("dict[str, t.Any]", given) if isinstance(given, dict) else cls.unreadable(arguments)
 
     @classmethod
     def is_unreadable(cls, parameters: dict[str, t.Any]) -> bool:
