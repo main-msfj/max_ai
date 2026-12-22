@@ -292,11 +292,11 @@ TASKS = [
         then=(
             *(
                 f"Este es el diario de la semana {week}. ¿Cuántas visitas de compradores hubo? Solo el número.\n\n{diary(week, week + 1)}"
-                for week in range(1, 6)
+                for week in range(1, 8)
             ),
             "¿Qué código tiene la finca La Esperanza y qué día entrega?",
         ),
-        window=24_000,
+        window=32_000,
     ),
     Task(
         "hidden-order",
