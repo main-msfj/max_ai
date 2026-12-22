@@ -13,6 +13,8 @@ HIDDEN = [
     "ls # '\n{run}\n#'",  # nor is a quote a quote there
     "cat <<X\ntext\n X\nX\n{run}",  # a space before the name does not close it
     "cat <<X\ntext\\\nX\nX\n{run}",  # a line joined to the one before does not either
+    "cat <<XY\nX\\\nY\n{run}\nXY",  # but the two joined may be the name that closes it
+    "cat <<-XY\n\tX\\\nY\n{run}\nXY",
     "cat <<X\n$({run})\nX",  # the text of a heredoc builds commands
     "cat <<X\n`{run}`\nX",
     "ls $'\\'' ; {run} ; ls ''",  # here a backslash does count in a single quote
@@ -24,6 +26,13 @@ HIDDEN = [
     'ls "$(echo \'"\')$({run})\'"',
     "ls >f; >f {run}",  # a file named before the program
     "ls;\\\n {run}",
+    "ls; A=1 2>/dev/null {run}",
+    'ls; >"a b" {run}',
+    "ls; > f {run}",
+    "((1<<X))\nA=1 >&f {run}\nX",
+    "ls; >|f {run}",
+    "ls; &>f {run}",
+    "ls; A=1 >f B=2 <f {run}",
 ]
 
 
@@ -74,6 +83,8 @@ def test_a_hidden_name_that_is_not_written_whole_is_asked(command):
     "bash <<'X'\nls\nsudo x\nX", "sh <<X\nsudo x\nX", "bash <<-X\n\tsudo x\n\tX", "bash <<<'sudo x'", 'bash <<< "ls; sudo x"',
     "cat <<X | bash\nsudo x\nX", "echo 'sudo x' | sh", "printf 'ls\\nsudo x' | bash", "echo -e 'ls\\nsudo x' | bash",
     "source /dev/stdin <<<'sudo x'", "eval 'ls; sudo x'", "eval sudo x", "timeout 5 bash <<X\nsudo x\nX",
+    "bash <<<\"bash <<<'sudo x'\"", "echo \"echo 'sudo x' | sh\" | sh", "eval \"sh <<<'sudo x'\"",  # one inside another
+    "bash <<A\nbash <<B\nsudo x\nB\nA", "bash -c \"bash <<<'sudo x'\"",
     "$NONE sudo x", "${NONE} sudo x", "$(true) sudo x", "`true` sudo x", "A=1 $NONE $NONE sudo x",
 ])
 def test_the_policy_reads_what_is_given_to_a_shell_and_what_follows_a_word_that_may_be_nothing(command):
@@ -86,6 +97,27 @@ def test_the_policy_reads_what_is_given_to_a_shell_and_what_follows_a_word_that_
 ])
 def test_the_same_text_is_not_denied_when_no_shell_runs_it(command):
     assert Permissions().decide("bash", {"command": command}).action is not Action.DENY
+
+
+def test_the_users_own_deny_reads_what_is_given_to_a_shell_too():
+    rules = Permissions(rules={"deny": ["bash(rm:*)"]})
+    for command in ("sh <<<'rm -rf x'", "bash <<'X'\nrm -rf x\nX", "A=1 >f rm x", "timeout 5 rm x"):
+        assert rules.decide("bash", {"command": command}).action is Action.DENY, command
+
+
+def test_shells_one_inside_another_without_end_are_denied_and_take_no_time():
+    command = "sudo x"
+    for _ in range(12):
+        command = "eval " + command
+    assert Permissions().decide("bash", {"command": command}).action is Action.DENY
+    assert Permissions().decide("bash", {"command": "eval " * 40 + "ls"}).action is Action.DENY
+
+
+def test_always_keeps_the_exact_command_of_a_name_with_a_wildcard():
+    asked = {"command": "cat .e*"}
+    rules = Permissions(rules={"allow": Permissions().rules_for("bash", asked)})
+    assert rules.rules.allow == ["bash(cat .e*)"]
+    assert rules.decide("bash", asked).action is Action.ALLOW
 
 
 def test_an_exact_rule_still_allows_what_the_user_saw():

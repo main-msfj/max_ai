@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 class Reading:
     """What a command holds."""
 
+    MARKS: t.ClassVar[re.Pattern[str]] = re.compile(r"[;\n()`]|(?<!>)\||(?<![<>])&(?!>)")  # what joins commands; >& and >| do not
+
     parts: list[str] = field(default_factory=list[str])  # joined by ; & | or a new line, as written
     nested: list[str] = field(default_factory=list[str])  # written inside what is built while it runs
     guesses: list[str] = field(default_factory=list[str])  # the parts that may name a hidden file without writing it
@@ -28,7 +30,7 @@ class Reading:
 
     def commands(self, text: str) -> list[str]:
         """Every command it may run. ``text`` is the command that was read."""
-        split = [piece.strip() for piece in re.split(r"[;&|\n()`]+", text)] if self.loose else []
+        split = [piece.strip() for piece in self.MARKS.split(text)] if self.loose else []
         return [*self.parts, *self.nested, *(piece for piece in split if piece)]
 
 
@@ -107,7 +109,8 @@ class ShellReader:
                 continue
 
             # 2. Between commands. The text of the heredocs starts at a new line.
-            if char == "\n" or char in ";|" or (
+            # >| writes over a file: it joins nothing.
+            if char in "\n;" or (char == "|" and text[start - 1:start] != ">") or (
                 char == "&" and text[start - 1:start] not in ("<", ">") and two != "&>"
             ):
                 self.at += 1
@@ -309,16 +312,17 @@ class ShellReader:
         """Pass the text of a heredoc, to the line that closes it. Bash asks
         for that line exactly: one with a space before it is text."""
         text, start = self.text, self.at
-        joined = False  # the line before ended with a backslash: this one goes on with it
+        before = ""  # lines that ended with a backslash: bash joins them to the next, also to find the end
         while self.at < len(text):
             stop = text.find("\n", self.at)
             line = text[self.at:] if stop < 0 else text[self.at:stop]
             body_end, self.at = self.at, len(text) if stop < 0 else stop + 1
-            if not joined and (line.lstrip("\t") if heredoc.tabs else line) == heredoc.end:
+            whole = before + line
+            if (whole.lstrip("\t") if heredoc.tabs else whole) == heredoc.end:
                 self.expand(text[start:body_end], heredoc)
                 return
             tail = len(line) - len(line.rstrip("\\"))
-            joined = not heredoc.quoted and tail % 2 == 1
+            before = whole[:-1] if not heredoc.quoted and tail % 2 == 1 else ""
         self.found.odd = self.found.loose = True
         self.expand(text[start:], heredoc)
 

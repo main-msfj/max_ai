@@ -62,7 +62,10 @@ class Permissions:
     MOVES: t.ClassVar[frozenset[str]] = frozenset({"cd", "pushd", "popd"})  # after one, a relative path is elsewhere
     READS: t.ClassVar[frozenset[str]] = frozenset({"source", ".", "eval"})  # with the shells: what they are given is a command
     SAYS: t.ClassVar[frozenset[str]] = frozenset({"echo", "printf"})  # what they print may be piped to a shell
-    INTO: t.ClassVar[str] = r"^(\d*(<<<|[<>]+[&|]?)\s*[^\s<>]+\s+)+"  # files named before the program: >out ls
+    INTO: t.ClassVar[str] = r"(?s)(\d*|\{?\w+\})(<<<|&>>|&>|<>|>>|>\||>&|<&|>|<)(.*)"  # a word that names a file it uses: >out
+    DEPTH: t.ClassVar[int] = 10  # shells inside shells that are read; one more is denied as unread
+    UNREAD: t.ClassVar[str] = "\0unread"  # stands for them: never the name of a program
+    WHY_DEEP: t.ClassVar[str] = "it hides a command in too many shells, one inside another"
     SHELL_TEXT: t.ClassVar[str] = r"-[a-zA-Z]*c[a-zA-Z]*"  # the flag a shell is given its text with: -c, -lc
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
@@ -96,7 +99,7 @@ class Permissions:
         target = self.target(parameters)
         read = ShellReader.read(target) if tool_name == self.BASH else None
         parts = read.parts if read else [target]
-        whole = [target, *(read.commands(target) if read else parts)]
+        whole = [target, *([*read.commands(target), *self.runs(target)] if read else parts)]
         # 1. What the policy never runs, then the user's own deny list.
         if forbidden := self.forbidden(tool_name, target):
             return Verdict(action=Action.DENY, reason=forbidden, source=Source.POLICY)
@@ -203,26 +206,32 @@ class Permissions:
         names = [target]
         if tool_name == self.BASH:
             read = ShellReader.read(target)
-            commands = [command for part in read.commands(target) for command in self.bare(part)]
-            commands += self.given(commands, read.texts)
+            commands = self.runs(target)
+            if self.UNREAD in commands:
+                return self.WHY_POLICY.format(why=self.WHY_DEEP)
             names.append(read.plain)  # quotes in the middle of a name do not hide it
         # 2. One command alone that only shows names may name a protected file.
         listed = self.lists(tool_name, target)
         why = next((why for name in names if (why := self.policy.forbids(name, commands, listed))), None)
         return self.WHY_POLICY.format(why=why) if why else None
 
-    def given(self, commands: list[str], texts: list[str]) -> list[str]:
-        """The commands in the texts a call gives to a shell: a heredoc, a ``<<<``,
-        or what ``echo`` prints. None when no shell is in it: there they are only text."""
-        names = {command.split()[0] for command in commands}
-        if not names & (self.SHELLS | self.READS):
-            return []
+    def runs(self, text: str, depth: int = 0) -> list[str]:
+        """Every command that ``text`` really runs, also the ones in what it gives to
+        a shell: a heredoc, a ``<<<``, or what ``echo`` prints; a shell in there too."""
+        # 1. Too many shells one inside another: nobody writes that, and it is not read.
+        if depth > self.DEPTH:
+            return [self.UNREAD]
+        # 2. The commands written in it.
+        read = ShellReader.read(text)
+        commands = [command for part in read.commands(text) for command in self.bare(part, depth)]
+        # 3. With no shell among them, a text is only a text.
+        if not {command.split()[0] for command in commands} & (self.SHELLS | self.READS):
+            return commands
         said = [command.partition(" ")[2] for command in commands if command.split()[0] in self.SAYS]
-        said = [re.sub(r"^(-\w+\s+)+", "", text).replace("\\n", "\n") for text in said]
-        return [
-            command for text in [*texts, *said]
-            for part in ShellReader.read(text).commands(text) for command in self.bare(part)
-        ]
+        said = [re.sub(r"^(-\w+\s+)+", "", one).replace("\\n", "\n") for one in said]
+        for one in dict.fromkeys([*read.texts, *said]):
+            commands += self.runs(one, depth + 1)
+        return list(dict.fromkeys(commands))
 
     def lists(self, tool_name: str, target: str) -> bool:
         """The call is one command alone that only shows names: ``ls .env``."""
@@ -301,19 +310,22 @@ class Permissions:
             words = words[1:]
         return words[0] if words else ""
 
-    def bare(self, part: str) -> list[str]:
+    def bare(self, part: str, depth: int = 0) -> list[str]:
         """The commands one part of a command really runs, without what
         hides them: brackets, variables set before it, the path of the
         program, a command that only runs another, a shell given its text."""
-        # 1. Brackets around it, a file it reads or writes, and the variables set before the program.
+        # 1. Brackets around it, and what comes before the program: variables and the files it uses.
         text = part.strip().lstrip("({! \t").rstrip(")} \t")
-        text = re.sub(self.INTO, "", text)
         try:
             words = shlex.split(text)
         except ValueError:
             return [text]
-        while words and re.fullmatch(r"\w+=.*", words[0], flags=re.S):
-            words = words[1:]
+        while words:
+            file = re.fullmatch(self.INTO, words[0])
+            if file is None and not re.fullmatch(r"\w+=.*", words[0], flags=re.S):
+                break
+            # The file may be the next word: > out ls.
+            words = words[2:] if file is not None and not file.group(3) else words[1:]
         if not words:
             return []
         # 2. The program by its name, not its path: /bin/rm is rm.
@@ -322,13 +334,10 @@ class Permissions:
         # 3. A shell given its text with -c (or -lc): the text is a command of its own.
         flag = next((at for at, word in enumerate(words[1:-1], 1) if re.fullmatch(self.SHELL_TEXT, word)), None)
         if words[0] in self.SHELLS and flag is not None:
-            inner = words[flag + 1]
-            pieces = ShellReader.read(inner).commands(inner)
-            found += [command for piece in pieces for command in self.bare(piece)]
+            found += self.runs(words[flag + 1], depth + 1)
         # 4. eval joins its words and runs them.
         elif words[0] == "eval":
-            inner = " ".join(words[1:])
-            found += [command for piece in ShellReader.read(inner).commands(inner) for command in self.bare(piece)]
+            found += self.runs(" ".join(words[1:]), depth + 1)
         # 5. A command that only runs another, or a word that may be nothing when it
         #    runs ($NONE sudo x): every word after it may be that one.
         elif words[0] in self.policy.wrappers or words[0].startswith(("$", "`")):
@@ -396,7 +405,8 @@ class Permissions:
         if not parts:
             return []
         # 1. One command that only reads and writes nowhere: its prefix.
-        if len(parts) == 1 and not self.redirects(parts[0]):
+        #    Not of a name with a wildcard that may be a hidden file: a prefix does not allow it.
+        if len(parts) == 1 and not self.redirects(parts[0]) and not ShellReader.read(command).guesses:
             for reader in self.policy.readers:
                 if parts[0] == reader or parts[0].startswith(reader + " "):
                     return [f"{tool_name}({reader}{self.PREFIX})"]
