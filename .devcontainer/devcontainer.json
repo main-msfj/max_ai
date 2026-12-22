@@ -36,7 +36,6 @@
     },
     "mounts": [
         "source=/var/run/docker.sock,target=/var/run/docker.sock,type=bind",
-        "source=max_ai_volume,target=/root/.codex,type=volume,volume-subpath=max_ai_codex_config",
         "source=max_ai_volume,target=/root/.claude,type=volume,volume-subpath=max_ai_claude_config",
         "source=${localEnv:HOME}${localEnv:USERPROFILE}/.ssh,target=/root/.ssh-host,type=bind,consistency=cached,readonly",
         "source=${localWorkspaceFolder}/../max_ai_website,target=/workspaces/max_ai_website,type=bind,consistency=cached",
@@ -55,6 +54,7 @@
     "customizations": {
         "vscode": {
             "extensions": [
+                "anthropic.claude-code",
                 "ms-python.python",
                 "ms-python.vscode-pylance",
                 "ms-python.debugpy",

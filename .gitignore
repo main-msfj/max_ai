@@ -8,7 +8,6 @@ var/
 # Local model weights
 .vscode/
 max_ai.code-workspace
-.codex/
 .claude/
 .ruff_cache/
 .agents/
