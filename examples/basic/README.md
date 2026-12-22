@@ -10,7 +10,7 @@
 | `06_structured_output.py` | an answer that follows a Pydantic model | |
 | `07_streaming.py` | the answer as it is written | |
 | `08_middleware_and_tracing.py` | logging and OpenTelemetry traces | |
-| `09_concurrent_runs.py` | one agent, two users at once | |
+| `09_concurrent_runs.py` | one agent, two conversations of its user at once | |
 | `10_local_sandbox.py` | a sandbox, its files and `BashTool` | |
 | `11_memory.py` | facts about the user kept between sessions | |
 | `12_skills.py` | a skill installed from GitHub | `GITHUB_TOKEN` if GitHub answers 403 |

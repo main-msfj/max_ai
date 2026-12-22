@@ -1077,19 +1077,24 @@ max_ai/
     clients/        OpenAI, OpenRouter, Anthropic
     loop/react/     ReactLoop
     compaction/     SummaryCompaction, SlidingWindowCompaction
-    sandbox/        local, docker, e2b
+    sandbox/        local, docker, e2b, aca
     skills/         local, github
-    memory/         LocalMemory (Markdown files on the host)
+    memory/         LocalMemory (Markdown files on the host), AzureBlobMemory
     tools/          bash, tasks, files, memory, ask_user, todos, worktree, search/call_tool, read_skill
     stacks/         prompt layers
     mcp/            MCP client
+    a2a/            client of other agents
     middleware/     logging, budget, tracing
-    session_store/  local, mongodb
+    session_store/  local, sqlite, mongodb
     quota_store/    local, mongodb (used by BudgetMiddleware)
     knowledge/      LocalKnowledge (one SQLite file)
     completion_gate/  not used by the current loop
-  cli/              Textual terminal UI
-  web/              browser UI
+  background/       watches the tasks left running
+  interface/
+    cli/            Textual terminal UI
+    server/         the agent over HTTP, and the server of the page
+    webui/          the page, for the browser
+    a2a/            the agent for other agents
   types/            RunContext and other runtime types
 examples/           one idea per file: basic/ and advance/
 example-deploy/     whole agents to run from the CLI, one per folder
