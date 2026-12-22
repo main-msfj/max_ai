@@ -160,7 +160,9 @@ class A2AServer(AgentExecutor):
             async with self._locks.setdefault(talk_id, asyncio.Lock()):
                 # Only the task that asked is answered; after a restart nobody knows which one it was.
                 owner = self._asked.get(talk_id)
-                asks, text = await self.turn(talk_id, said, answering=owner in (None, context.task_id))
+                asks, text = await self.turn(
+                    talk_id, said, answering=owner in (None, context.task_id), source_id=self.source(message),
+                )
                 self._asked.pop(talk_id, None)
                 if asks:
                     self._asked[talk_id] = context.task_id or ""
@@ -197,10 +199,23 @@ class A2AServer(AgentExecutor):
                 raise NotHeard(cls.ONLY)
         return "\n".join(said)
 
-    async def turn(self, talk_id: str, said: str, *, answering: bool = False) -> tuple[bool, str]:
+    @staticmethod
+    def source(message: Message) -> str | None:
+        """The run that calls, when it says one. It is only for the trace: one
+        that is not an id is left out, and the message is still heard."""
+        given = message.metadata.fields.get(A2AAgentConfig.SOURCE)
+        try:
+            return validate_id("source_id", given.string_value) if given is not None else None
+        except ValueError:
+            return None
+
+    async def turn(
+        self, talk_id: str, said: str, *, answering: bool = False, source_id: str | None = None,
+    ) -> tuple[bool, str]:
         """One turn of the conversation, saved however it ends. Whether it
         asks something, and its question or its answer. ``answering``: it was
-        said to a task that waits, so it may be the answer to its question."""
+        said to a task that waits, so it may be the answer to its question.
+        ``source_id``: the run of the agent that calls."""
         # 1. The conversation: the one saved, or a new one.
         try:
             validate_id("context_id", talk_id)
@@ -208,6 +223,7 @@ class A2AServer(AgentExecutor):
             raise NotHeard(str(error)) from error
         ctx = await self.store.load(self.user_id, talk_id)
         ctx = ctx or RunContext(user_id=self.user_id, session_id=talk_id)
+        ctx.source_id = source_id
         if ctx.compaction.compactions >= setting.harness_session_compactions:
             raise NotHeard(AgentServer.FULL)
         await self.hear(ctx, said, answering)

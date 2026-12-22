@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 
 import httpx
 import pytest
 from a2a.helpers.proto_helpers import new_data_part, new_raw_part, new_text_part, new_url_part
 from a2a.types.a2a_pb2 import Message
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from max_ai.agents import Agent
 from max_ai.base import A2ASecret
+from max_ai.base.tools import ToolContext
 from max_ai.capabilities.a2a import A2AAgentConfig, A2AClientManager, A2AState
+from max_ai.capabilities.middleware import TracingMiddleware
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.tools.bash import BashTool
@@ -23,6 +31,7 @@ from max_ai.errors.a2a import A2AAgentError, A2AConfigError
 from max_ai.interface.a2a import A2AServer
 from max_ai.interface.a2a.server import NotHeard
 from max_ai.types.run_context import RunContext
+from max_ai.types.tool_call import ToolCallRecord
 from tests.middleware.fakes import RAN, FakeClient, call, say, weather_agent
 
 URL = "http://localhost:9000/travel"
@@ -280,3 +289,32 @@ async def test_a_reply_to_an_old_task_never_answers_the_question_of_a_newer_one(
     await tell(manager, "May", task_id=old.task_id)
     saved = await server.store.load("a2a", old.context_id)
     assert not any("May" in m.text() for m in saved.messages if m.role == "tool")
+
+
+async def test_its_trace_says_which_run_called_it(serve):
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    served = Agent("Travel", "Knows trips.", "i", FakeClient(say("Madrid."), say("May."), say("Ok.")),
+                   middlewares=[TracingMiddleware(tracer_provider=provider)])
+    _, manager = serve(served)
+    (tool,) = await manager.get_tools()
+    # 1. Called by the tool: the run of whoever calls is on the served agent's turn.
+    ctx = RunContext(user_id="ana", session_id="s")
+    asked = ToolCallRecord(id="c1", tool_name=tool.name, parameters={"message": "where?"})
+    assert (await tool.execute(asked, ToolContext(run_context=ctx))).success
+    # 2. Who says nothing, or something that is not an id, is heard all the same.
+    for odd in (None, "../x y"):
+        assert (await tell(manager, "when?", source_id=odd)).state is A2AState.DONE
+    turns = [s.attributes for s in exporter.get_finished_spans() if s.name == "invoke_agent Travel"]
+    assert [a.get("max_ai.source_id") for a in turns] == [ctx.run_id, None, None]
+    assert turns[0]["langfuse.trace.metadata.source_id"] == ctx.run_id != turns[0]["max_ai.run_id"]
+
+
+@pytest.mark.parametrize(("given", "traces"), [(None, "False"), ("true", "True")])
+def test_the_sdk_does_not_trace_its_own_steps_unless_asked(given, traces):
+    name = "OTEL_INSTRUMENTATION_A2A_SDK_ENABLED"
+    env = {key: value for key, value in os.environ.items() if key != name} | ({name: given} if given else {})
+    # Read once, when the SDK is imported: a new process.
+    code = "import max_ai.interface.a2a; from a2a.utils import telemetry; print(telemetry.otel_enabled)"
+    done = subprocess.run([sys.executable, "-W", "ignore", "-c", code], env=env, capture_output=True, text=True)
+    assert done.stdout.strip() == traces, done.stderr

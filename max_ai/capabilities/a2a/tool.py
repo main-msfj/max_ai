@@ -73,6 +73,7 @@ class A2ATool(CoreTool):
             answer = await self.client_manager.send(
                 agent_id, message, task_id=task_id,
                 context_id=None if task_id else ctx.a2a_talks.get(agent_id),
+                source_id=ctx.run_id,
             )
         except asyncio.CancelledError:
             return ToolResult.cancelled_during_execution(tool_request.id)

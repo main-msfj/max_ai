@@ -29,6 +29,7 @@ class A2AAgentConfig(BaseModel):
 
     ID_PATTERN: t.ClassVar[str] = r"[a-z][a-z0-9_]{0,57}"  # agent_<id> is the tool's name: 64 at most
     LOCAL: t.ClassVar[tuple[str, ...]] = ("localhost", "127.0.0.1", "::1")  # the only hosts reached without https
+    SOURCE: t.ClassVar[str] = "source_id"  # in the metadata of a message: the run_id of who sends it
     PORTS: t.ClassVar[dict[str, int]] = {"http": 80, "https": 443}
 
     agent_id: str  # names the tool: agent_<agent_id>

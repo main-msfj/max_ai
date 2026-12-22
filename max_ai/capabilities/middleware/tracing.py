@@ -14,6 +14,9 @@ agents, generations and tools. Spans go to the global tracer provider: set
 one up with ``configure_langfuse()``, ``logfire.configure()`` or any OTLP
 exporter. Without a provider, spans are no-ops and cost nothing.
 
+An agent served over A2A traces on its own: ``source_id`` is the ``run_id``
+of the agent that called it.
+
 A turn that waits for a person (approval, question) ends its trace; the
 next turn starts another with the same ``session.id``, so the backend
 groups them.
@@ -130,6 +133,9 @@ class TracingMiddleware(CoreMiddleware):
                 "user.id": ctx.user_id,
                 "session.id": ctx.session_id,
                 "max_ai.run_id": ctx.run_id,
+                "max_ai.source_id": ctx.source_id,
+                "langfuse.trace.metadata.run_id": ctx.run_id,
+                "langfuse.trace.metadata.source_id": ctx.source_id,
                 "max_ai.resumed": task is None,
                 "langfuse.trace.name": self.agent,
                 "langfuse.observation.type": "agent",
@@ -305,11 +311,12 @@ class TracingMiddleware(CoreMiddleware):
         )
 
     def _scope(self, ctx: RunContext) -> dict[str, t.Any]:
-        """On every span under the turn's: whose it is and the step of the loop
-        it belongs to, also where Langfuse can filter by it."""
+        """On every span under the turn's: whose it is, its run (a subagent has
+        its own) and the step of the loop, also where Langfuse can filter by them."""
         step = self._steps.get(ctx.run_id)
         return {
             "user.id": ctx.user_id, "session.id": ctx.session_id,
+            "max_ai.run_id": ctx.run_id, "langfuse.observation.metadata.run_id": ctx.run_id,
             "max_ai.step": step, "langfuse.observation.metadata.step": step,
         }
 
