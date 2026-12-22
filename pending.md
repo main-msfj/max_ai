@@ -29,11 +29,10 @@ Last updated: 2026-12-19.
   the policy runs without the judge (`ls`, `pytest`, `git commit`…). Left:
   - [ ] Denied though harmless: `.key` in `jq '.key' f.json` or `item.key`
     in inline code looks like a file of keys. Asking for a name before the
-    dot was tried and taken back: `cat /work/.key` then ran. A command
-    built while it runs is also looked for inside single quotes, where it is
-    only text: `git commit -m 'document $(printenv)'`. Telling a real single
-    quote from one inside double quotes, a heredoc or a comment needs a
-    parser of bash: a short rule here lets `"$(echo '"')$(printenv)'"` through.
+    dot was tried and taken back: `cat /work/.key` then ran.
+  - [ ] The policy does not look inside a script given to a shell on its input
+    (`bash <<'X'`), nor at a word that is empty when it runs (`$NONE sudo x`).
+    Neither runs without asking, except in `always-approve`.
   - [ ] Known, not fixed: a text file named like an interpreter and run after
     a `cd` (`cd tools && ./python3 -c '…'`) is not read for the judge.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,

@@ -371,7 +371,8 @@ each with its `why`:
 | `variables` | printing the environment: `env`, `printenv`, `export -p`, `set`, `/proc/…/environ`, `echo $…KEY`, `$…TOKEN`, `$…SECRET`, `$…PASSWORD` |
 | `staying` | editing the `crontab`, `authorized_keys` |
 
-A command is read part by part, behind what hides it (`timeout`, `env X=1`,
+A command is read as bash reads it (quotes, comments, heredocs; `permission/shell.py`),
+part by part, behind what hides it (`timeout`, `env X=1`,
 `sh -c '…'`, `$(…)`). The groups that go by a name (`harness`, `key_files`) are
 for every tool, `read_file(".env")` too; one command alone that only shows names
 (`ls .env`, `stat`, `test -f`) may still name them. A name is only what is
@@ -392,7 +393,8 @@ run in every mode with no question and no judge. Ours has what only reads
 (`ls`, `cat`, `grep`, `git status`, `git diff`…), tests and checks (`pytest`,
 `python3 -m pytest`, `ruff`, `pyright`, `mypy`), `git add`, `git commit`,
 `mkdir` and `touch`. It counts only for a command as written: one that writes
-to a file (`>`) or has a part built while it runs (`$(…)`) is not in it, and
+to a file (`>`), has a part built while it runs (`$(…)`), brackets, or a hidden
+name with a wildcard (`cat .e*` may be `.env`) is not in it, and
 joined commands (`|`, `&&`) need every one of them there. Nobody looks at what
 is in this list: `pytest` runs the tests the model wrote, and adding an
 interpreter (`python3`) would turn the judge off for almost everything. Deny

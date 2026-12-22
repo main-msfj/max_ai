@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from .agent_policy import UserPermissions
 from .policy import PermissionPolicy
+from .shell import ShellReader
 
 
 class Action(enum.StrEnum):
@@ -59,6 +60,7 @@ class Permissions:
     WORDS_MAX: t.ClassVar[int] = 500  # words of a command the sandbox is asked about; more: the user is asked
     WORD_CHARS: t.ClassVar[int] = 300  # a longer word is not asked about
     MOVES: t.ClassVar[frozenset[str]] = frozenset({"cd", "pushd", "popd"})  # after one, a relative path is elsewhere
+    INTO: t.ClassVar[str] = r"^(\d*(<<<|[<>]+[&|]?)\s*[^\s<>]+\s+)+"  # files named before the program: >out ls
     SHELL_TEXT: t.ClassVar[str] = r"-[a-zA-Z]*c[a-zA-Z]*"  # the flag a shell is given its text with: -c, -lc
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
@@ -74,12 +76,6 @@ class Permissions:
     })
     # A command built while it runs: what it will be cannot be read beforehand.
     UNREADABLE: t.ClassVar[tuple[str, ...]] = ("$(", "`", "<(")
-    # Where such a command starts and ends: what is inside is a command too.
-    INNER: t.ClassVar[str] = r"\$\(|<\(|`|\)"
-    # Separators split commands only outside quotes: ``python3 -c "a\nb"`` is one.
-    PIECES: t.ClassVar[str] = r"""(?P<text>'[^']*'|"(?:\\.|[^"\\])*"|\\.)|(?P<sep>&&|\|\||;|\||\n|(?<![>&])&(?![>&]))"""
-    # The text a heredoc feeds a command is data, not commands.
-    HEREDOC: t.ClassVar[str] = r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1[ \t]*(?=\n|$)"
 
     def __init__(
         self,
@@ -96,8 +92,9 @@ class Permissions:
         """What the rules say of this call; the strictest one that matches wins. A command is
         judged part by part: ``cd x && pytest`` needs pytest allowed."""
         target = self.target(parameters)
-        parts = self.parts(target) if tool_name == self.BASH else [target]
-        whole = [target, *parts]
+        read = ShellReader.read(target) if tool_name == self.BASH else None
+        parts = read.parts if read else [target]
+        whole = [target, *(read.commands(target) if read else parts)]
         # 1. What the policy never runs, then the user's own deny list.
         if forbidden := self.forbidden(tool_name, target):
             return Verdict(action=Action.DENY, reason=forbidden, source=Source.POLICY)
@@ -109,9 +106,14 @@ class Permissions:
         # 3. The command as the user approved it, or every part of it allowed; a lone cd, a
         #    script of the skills and what the policy allows always are. A prefix rule speaks for one command only:
         #    ``git status:*`` does not allow what is joined after it.
-        #    A wide rule is not followed: it would turn the judge off.
+        #    A wide rule is not followed: it would turn the judge off. What the parts do
+        #    not tell (``odd``) is allowed only as a whole and exact command.
         allow = [rule for rule in self.rules.allow if not self.wide(rule)]
-        if self.matches(allow, tool_name, target, prefix=len(parts) < 2) or all(
+        if self.matches(allow, tool_name, target, prefix=read is None):
+            return Verdict(action=Action.ALLOW, source=Source.USER)
+        if read is not None and (read.odd or any(self.guesses(part) for part in read.guesses)):
+            return Verdict(action=Action.NONE)
+        if all(
             self.harmless(tool_name, part)
             or self.trusted(tool_name, part)
             or self.allowed(tool_name, part)
@@ -164,15 +166,12 @@ class Permissions:
     @staticmethod
     def parts(command: str) -> list[str]:
         """The commands joined in ``command``, without the text of its heredocs."""
-        code = re.sub(Permissions.HEREDOC, "", command, flags=re.S)
-        parts: list[str] = []
-        start = 0
-        for found in re.finditer(Permissions.PIECES, code, flags=re.S):
-            if found.group("sep"):
-                parts.append(code[start:found.start()])
-                start = found.end()
-        parts.append(code[start:])
-        return [part.strip() for part in parts if part.strip()]
+        return ShellReader.read(command).parts
+
+    def guesses(self, part: str) -> bool:
+        """A command that may read a hidden file it does not write whole:
+        ``cat .e*`` reads ``.env``. One that only shows names is fine."""
+        return not any(command.split()[0] in self.policy.listers for command in self.bare(part)[:1])
 
     def harmless(self, tool_name: str, part: str) -> bool:
         """A command that is fine on its own, like changing folder."""
@@ -199,12 +198,14 @@ class Permissions:
             return self.WHY_TOOL.format(tool=tool_name)
         # 1. What a bash call really runs, also inside a command built while it runs.
         commands: list[str] = []
+        names = [target]
         if tool_name == self.BASH:
-            for piece in [re.sub(self.INNER, ";", target), *self.inner(target)]:
-                for part in self.parts(piece):
-                    commands += self.bare(part)
+            read = ShellReader.read(target)
+            commands = [command for part in read.commands(target) for command in self.bare(part)]
+            names.append(read.plain)  # quotes in the middle of a name do not hide it
         # 2. One command alone that only shows names may name a protected file.
-        why = self.policy.forbids(target, commands, self.lists(tool_name, target))
+        listed = self.lists(tool_name, target)
+        why = next((why for name in names if (why := self.policy.forbids(name, commands, listed))), None)
         return self.WHY_POLICY.format(why=why) if why else None
 
     def lists(self, tool_name: str, target: str) -> bool:
@@ -216,20 +217,6 @@ class Permissions:
         if len(parts) != 1 or not (commands := self.bare(parts[0])):
             return False
         return commands[0].split()[0] in self.policy.listers
-
-    @classmethod
-    def inner(cls, target: str) -> list[str]:
-        """What is written inside each command built while it runs, also the ones
-        inside quotes: ``echo "$(printenv)"`` holds ``printenv``."""
-        found: list[str] = []
-        pieces = re.split(f"({cls.INNER})", target)
-        open_tick = False
-        for mark, piece in zip(pieces[1::2], pieces[2::2]):
-            # A backtick opens and closes: only what follows an opening one is inside.
-            open_tick = mark == "`" and not open_tick
-            if mark in ("$(", "<(") or open_tick:
-                found.append(piece)
-        return found
 
     @classmethod
     def hidden(cls, target: str) -> bool:
@@ -302,8 +289,9 @@ class Permissions:
         """The commands one part of a command really runs, without what
         hides them: brackets, variables set before it, the path of the
         program, a command that only runs another, a shell given its text."""
-        # 1. Brackets around it, and the variables set before the program.
+        # 1. Brackets around it, a file it reads or writes, and the variables set before the program.
         text = part.strip().lstrip("({! \t").rstrip(")} \t")
+        text = re.sub(self.INTO, "", text)
         try:
             words = shlex.split(text)
         except ValueError:
@@ -319,7 +307,8 @@ class Permissions:
         flag = next((at for at, word in enumerate(words[1:-1], 1) if re.fullmatch(self.SHELL_TEXT, word)), None)
         if words[0] in self.SHELLS and flag is not None:
             inner = words[flag + 1]
-            found += [command for piece in self.parts(inner) for command in self.bare(piece)]
+            pieces = ShellReader.read(inner).commands(inner)
+            found += [command for piece in pieces for command in self.bare(piece)]
         # 4. A command that only runs another: every word after it may be that one.
         elif words[0] in self.policy.wrappers:
             for start in range(1, len(words)):
@@ -404,7 +393,10 @@ class Permissions:
             return True
         if self.hidden(target):
             return False
-        for part in self.parts(target):
+        read = ShellReader.read(target)
+        if read.odd:
+            return False
+        for part in read.parts:
             # 1. A loop or a block: its commands cannot be told apart.
             if part.startswith(("(", "{")) or part.split()[0] in self.BLOCKS:
                 return False
