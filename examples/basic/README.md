@@ -17,6 +17,15 @@
 | `13_mcp_tools.py` | tools from an MCP server, with its secret | `EXA_API_KEY` |
 | `14_full_agent.py` | most pieces together | |
 | `15_web_ui.py` | the agent in the browser: approvals, questions, plans, files | `OPENROUTER_API_KEY` instead |
+| `16_knowledge.py` | texts of yours the agent searches | `maxai[embeddings]` |
+| `17_permissions.py` | a user's allow and deny rules, saved as YAML (run it twice) | |
+| `18_cancel_turn.py` | stopping a turn and going on | |
+| `19_images.py` | an image in what the user says | |
 
-Each one was run against a real model (DeepSeek through OpenRouter), except
-`12_skills.py`: GitHub's rate limit stops it without a token.
+`01` to `15` were run against a real model (DeepSeek through OpenRouter),
+except `12_skills.py`: GitHub's rate limit stops it without a token. `16` to
+`19` have not been run against a real model yet.
+
+Subagents and calling other agents (A2A) are shown by whole agents:
+[scout](../../example-deploy/scout/README.md) and
+[everything](../../example-deploy/everything/README.md).

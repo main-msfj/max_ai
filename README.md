@@ -228,9 +228,9 @@ result, and the turn goes on.
 ```python
 Agent(
     name, description, instructions, client,
-    *, toolset=None, mcp=None, memory=None, knowledge=None, skills=None,
+    *, toolset=None, mcp=None, a2a=None, memory=None, knowledge=None, skills=None,
     middlewares=None, output_format=None, prompt_layers=None,
-    sandbox=None,
+    sandbox=None, policy=None,
 )
 ```
 
@@ -239,6 +239,7 @@ Agent(
 | `client` | `CoreLLMClient` | `OpenAIChatCompletionClient`, `OpenAIResponsesClient`, `OpenRouterChatCompletionClient` or `AnthropicClient` |
 | `toolset` | list of `CoreTool` | your tools, `FunctionAsTool` / `@tool`, `BashTool()` |
 | `mcp` | `StdioMCPServerConfig` / `HTTPServerConfig` | tools from MCP servers |
+| `a2a` | list of `A2AAgentConfig` | remote agents, one tool each |
 | `sandbox` | `SandboxCore` | `LocalSandbox`, `DockerSandbox`, `E2BSandbox`, `AcaSandbox` |
 | `skills` | `SkillsCore` | `LocalSkills`, `GitHubSkills`; needs a sandbox and `BashTool()` |
 | `memory` | `CoreMemory` | `LocalMemory(path)`: Markdown files on the host; `AzureBlobMemory(account, container)`: blobs in Azure. Neither needs a sandbox |
@@ -246,6 +247,7 @@ Agent(
 | `output_format` | pydantic `BaseModel` class | structured final answer in `state.message.structured_output` |
 | `prompt_layers` | list of `CoreLayer` | your own prompt text, e.g. `CustomLayer("...")` |
 | `knowledge` | list of `CoreKnowledge` | texts the model searches with `search_knowledge` |
+| `policy` | `AgentPolicy` | what never runs, the user's own rules and the mode |
 
 Methods:
 
@@ -1063,7 +1065,7 @@ Checked against the code on this branch:
   thinking block once the conversation before it changed, so after each
   compaction the blocks of the messages that stay are taken out (their text
   and tool calls stay) and the model thinks again from there.
-- **Examples** were run against a real model (DeepSeek through OpenRouter),
+- **Examples** (`basic/16` to `19` not yet) were run against a real model (DeepSeek through OpenRouter),
   except `examples/basic/12_skills.py`: GitHub's rate limit stops it without
   a token. What is still missing is listed in [pending.md](pending.md).
 

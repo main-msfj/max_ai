@@ -27,5 +27,5 @@ finally:
     await agent.close()                                       # MCP, sandboxes, client
 ```
 
-Not here yet: an example of knowledge search (`Agent(knowledge=[...])`, see the
-[main README](../README.md)).
+Subagents (`SpawnAgentTool`), A2A (client and server) and the judge are in
+[../example-deploy/](../example-deploy/README.md).
