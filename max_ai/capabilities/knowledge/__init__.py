@@ -1,4 +1,4 @@
-"""Where the knowledge is kept: one SQLite file, or MongoDB."""
+"""Where the knowledge is kept: one SQLite file."""
 
 from ._local import LocalKnowledge, LocalKnowledgeConfig
 

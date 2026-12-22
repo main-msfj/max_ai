@@ -27,5 +27,5 @@ finally:
     await agent.close()                                       # MCP, sandboxes, client
 ```
 
-Not here yet: knowledge search, which is not connected to the agent (see
-"Status and known gaps" in the [main README](../README.md)).
+Subagents (`SpawnAgentTool`), A2A (client and server) and the judge are in
+[../example-deploy/](../example-deploy/README.md).

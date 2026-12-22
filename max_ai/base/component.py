@@ -292,31 +292,6 @@ class ComponentBase(t.Generic[ConfigT]):
         """Rebuild from YAML text, or from a file when given a path."""
         return cls.deserialize(yaml.safe_load(_read(source)))
 
-    @staticmethod
-    def require_type(value: t.Any, expected: type[ExpectedT], field: str) -> ExpectedT:
-        """
-        Validate a value against an expected Python type.
-
-        Parameters
-        ----------
-        value : t.Any
-            Value to validate.
-        expected : type[ExpectedT]
-            Expected Python type.
-        field : str
-            Field name used to describe a validation error.
-
-        Returns
-        -------
-        ExpectedT
-            The validated value.
-        """
-        if not isinstance(value, expected):
-            raise TypeError(
-                f"{field} must be {expected.__name__}, got {type(value).__name__}"
-            )
-        return value
-
 
 class CoreLifecycleComponent(ComponentBase[ConfigT]):
     """Serializable component with an async connection lifecycle."""
