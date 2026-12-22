@@ -9,8 +9,13 @@ All re-exports are lazy (resolved on first attribute access), so
 """
 
 import importlib
+import os
 import typing as t
 from importlib.metadata import PackageNotFoundError, version
+
+# The A2A SDK reads this when it is imported: without it, each step inside the SDK is a
+# span and they bury ours. Set it to "true" to see them.
+os.environ.setdefault("OTEL_INSTRUMENTATION_A2A_SDK_ENABLED", "false")
 
 try:
     __version__ = version("maxai")

@@ -53,7 +53,7 @@ class SQLiteSessionStore(CoreSessionStore):
     PRAGMA: t.ClassVar[str] = "PRAGMA journal_mode=WAL"
     INFO: t.ClassVar[str] = "user_id, session_id, title, updated_at, message_count, compactions"
     OF: t.ClassVar[str] = "WHERE user_id = ? AND session_id = ?"
-    NOT_STATE: t.ClassVar[set[str]] = {"messages", "run_id", "context"}  # rows of their own, or of one run
+    NOT_STATE: t.ClassVar[set[str]] = {"messages", "run_id", "source_id", "context"}  # rows of their own, or of one run
     
     def __init__(self, path: str | Path) -> None:
         super().__init__()

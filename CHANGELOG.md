@@ -34,6 +34,11 @@ describes the code as it is now.
 - `import max_ai` and building an agent need no network.
 - A model with a window or an output smaller than the harness's keeps its own.
 - An id that ends in a new line is refused.
+- The model and tool calls of a subagent are in the trace of its parent, under
+  their `spawn_agent` call.
+- A subagent that is cut, stopped or fails tells the parent what it had done.
+- The trace of an agent served over A2A says which run called it (`source_id`),
+  and the A2A SDK no longer adds its own steps to the traces.
 
 ### Added
 - `Agent(name, description, instructions, client, *, toolset, mcp, a2a, memory,

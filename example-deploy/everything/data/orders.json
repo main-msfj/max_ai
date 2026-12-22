@@ -1,0 +1,8 @@
+[
+  {"order": 1040, "customer": "Lucia", "coffee": "Colombia", "bags": 6, "status": "delivered"},
+  {"order": 1041, "customer": "Omar", "coffee": "Guatemala", "bags": 12, "status": "delivered"},
+  {"order": 1042, "customer": "Ana", "coffee": "Guatemala", "bags": 8, "status": "sent"},
+  {"order": 1043, "customer": "Pablo", "coffee": "Ethiopia", "bags": 5, "status": "to send"},
+  {"order": 1044, "customer": "Rita", "coffee": "Guatemala", "bags": 10, "status": "to send"},
+  {"order": 1045, "customer": "Ivan", "coffee": "Colombia", "bags": 3, "status": "to send"}
+]

@@ -30,7 +30,7 @@ class MongoDBSessionStore(CoreSessionStore):
     names). PyMongo is an optional dependency.
     """
 
-    NOT_STATE: t.ClassVar[set[str]] = {"messages", "run_id", "context"}  # documents of their own, or of one run
+    NOT_STATE: t.ClassVar[set[str]] = {"messages", "run_id", "source_id", "context"}  # documents of their own, or of one run
 
     # Of a session: how many messages it has; and, of a save that was changing some,
     # how many and from where. Those wait in places of their own: -1, -2, -3...

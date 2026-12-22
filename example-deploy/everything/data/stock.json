@@ -1,0 +1,6 @@
+[
+  {"coffee": "Guatemala", "roast": "medium", "bags": 4, "price": 14},
+  {"coffee": "Colombia", "roast": "dark", "bags": 31, "price": 12},
+  {"coffee": "Ethiopia", "roast": "light", "bags": 0, "price": 17},
+  {"coffee": "Decaf", "roast": "medium", "bags": 9, "price": 13}
+]
