@@ -38,7 +38,7 @@ def validate_id(kind: str, value: str) -> str:
     str
         The resulting text value.
     """
-    if not isinstance(value, str) or not _SAFE_ID.match(value):
+    if not isinstance(value, str) or not _SAFE_ID.fullmatch(value):
         raise ValueError(f"Invalid {kind} {value!r}: use 1-128 of [A-Za-z0-9_-]")
     return value
 
