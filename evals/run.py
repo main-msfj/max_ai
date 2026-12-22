@@ -249,7 +249,8 @@ def shops_open(url: str) -> bool:
 
 async def give(build: t.Callable[[], Agent], tasks: list[Task], times: int, at_once: int, run: Run) -> None:
     """Every task ``times`` times, some at once."""
-    gate, mark = asyncio.Semaphore(at_once), datetime.now().strftime("%m%d%H%M%S")
+    gate = asyncio.Semaphore(at_once)
+    mark = f"{datetime.now():%m%d%H%M%S}-{os.getpid()}"  # two runs at once never share a user
 
     async def one(task: Task, number: int) -> Attempt:
         async with gate:
