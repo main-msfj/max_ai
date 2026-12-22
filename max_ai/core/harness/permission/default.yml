@@ -37,6 +37,7 @@ deny:
       - '^(rm|shred)\b.*\s(/|/\*|~|~/\*?|\$HOME(/\*?)?|/home(/[\w.-]+)?(/\*?)?|\./?|(\.\./?)+)(\s|$)'
       - '^(rm|shred)\b.*\.agent(/(workspace|tmp|memory|tasks|skills))?(/\*?)?(\s|$)'
       - '^find\s+(/|~|\$HOME|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)\s.*-delete\b'
+      - '^find(\s+\.{1,2}/?)?\s+-delete\b'
       - '^(chmod|chown)\s+(-\w*R\w*|--recursive)\b.*\s(/|~/?|\$HOME/?|(\.\./?)+|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)(\s|$)'
 
   harness:
@@ -65,10 +66,13 @@ deny:
   variables:
     why: it prints the environment, where the keys are
     commands:
-      - '^env(\s+-\S+)*\s*$'
+      # Alone, or only with flags and variables: with a program behind them it runs it.
+      # What it prints may go to a file: env > out.
+      - '^env(\s+((-u|-C|--unset|--chdir)\s+\S+|-(?!(u|C|-unset|-chdir)\s)\S*|\w+=\S*))*\s*($|[\d&]*[<>])'
       - '^printenv\b'
       - '^(export|declare|typeset)\s+-p\b'
-      - '^set\s*$'
+      - '^(export|declare|typeset)(\s+-[^fF\s]+)*\s*($|[\d&]*[<>])'
+      - '^set\s*($|[\d&]*[<>])'
       - '^(echo|printf)\b.*\$\{?(\w*_)?(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(_\w*)?\b'
     names:
       - '/proc/\S+/environ\b'
@@ -129,7 +133,7 @@ allow:
 readers: [ls, pwd, wc, cat, head, tail, grep, git status, git diff, git log, git show]
 
 # Commands that only run another one: what they run is what counts.
-wrappers: [timeout, env, nohup, nice, command, time, xargs, exec, stdbuf, ionice]
+wrappers: [timeout, env, nohup, nice, command, time, xargs, exec, stdbuf, ionice, uv run, poetry run, pipenv run]
 
 # They run code the model writes: approved once, never kept.
 never_kept: [sh, bash, zsh, dash, python, python3, node, deno, bun, perl, ruby, php, eval, source, "."]

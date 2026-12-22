@@ -39,6 +39,9 @@ class PermissionPolicy(BaseModel):
     SECRET_MIN_CHARS: t.ClassVar[int] = 8  # a shorter value (1, true, dev) is in any text
     WHY_OURS: t.ClassVar[str] = "the group {name} of deny is the harness's own: give yours another name"
 
+    FIXED: t.ClassVar[tuple[str, ...]] = ("listers", "harmless")  # adding to them would let run what is denied or asked
+    WHY_FIXED: t.ClassVar[str] = "{name} is the harness's own and takes no more: to let a command run, use allow"
+
     mode: PermissionMode | None = None  # set: every user gets it, whatever they chose
     denied_tools: list[str]  # names: tools that never run
     deny: dict[str, DenyGroup]  # by group: never run
@@ -81,6 +84,8 @@ class PermissionPolicy(BaseModel):
         given = cls._read(text, source)
         # 2. What is given only adds: a group of its own, more entries in a list.
         for name, value in given.items():
+            if name in cls.FIXED:
+                raise PermissionPolicyError(source, cls.WHY_FIXED.format(name=name))
             if name == cls.DENY and isinstance(value, dict):
                 taken = sorted(set(t.cast("dict[str, t.Any]", value)) & set(ours[cls.DENY]))
                 if taken:

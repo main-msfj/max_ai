@@ -33,15 +33,22 @@ def test_a_given_file_only_adds_to_the_policy_of_the_harness(tmp_path: Path):
     group = {"why": "it publishes to the outside", "commands": ["^npm\\s+publish\\b"]}
     policy = PermissionPolicy.load(written(
         tmp_path, mode="always-approve", denied_tools=["write_file"], deny={"publishing": group},
-        wrappers=["firejail", "timeout"], harmless=["pushd"],
+        wrappers=["firejail", "timeout"], readers=["bat"],
     ))
     # 1. Its own group, tools and names are added.
     assert policy.forbids("npm publish", ["npm publish"], False) == "it publishes to the outside"
     assert policy.mode == "always-approve" and policy.denied_tools == ["write_file"]
-    assert policy.wrappers == [*ours.wrappers, "firejail"] and policy.harmless == ["cd", "pushd"]
+    assert policy.wrappers == [*ours.wrappers, "firejail"] and policy.readers == [*ours.readers, "bat"]
     # 2. Nothing of ours is gone.
     assert set(ours.deny) < set(policy.deny) and policy.forbids("sudo ls", ["sudo ls"], False)
-    assert policy.readers == ours.readers and policy.trusted == ours.trusted
+    assert policy.harmless == ours.harmless and policy.trusted == ours.trusted
+
+
+@pytest.mark.parametrize("added", [{"listers": ["cat"]}, {"harmless": ["rm"]}])
+def test_a_file_cannot_loosen_the_deny_with_our_lists(tmp_path: Path, added):
+    # With cat as a lister, ``cat .env`` would run.
+    with pytest.raises(PermissionPolicyError, match="takes no more"):
+        PermissionPolicy.load(written(tmp_path, **added))
 
 
 def test_a_file_cannot_take_a_group_of_the_harness_away(tmp_path: Path):

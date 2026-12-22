@@ -386,8 +386,9 @@ A company's own file only adds to it: `AgentPolicy(policy="deny:\n  publishing:
 \n    why: it publishes\n    commands: ['^npm\\s+publish']")`, or
 `PermissionPolicy.load(path)`. It may bring groups of its own (not one of the
 names above), `denied_tools`, `mode`, and more entries for the lists a bash
-command is read with (`allow`, `readers`, `wrappers`, `never_kept`, `harmless`,
-`listers`, `trusted`); it takes nothing away. Your own `deny` adds to it too.
+command is read with (`allow`, `readers`, `wrappers`, `never_kept`,
+`trusted`); it takes nothing away. `harmless` and `listers` take no
+more, it is an error: with `cat` in them, `cat .env` would run. Your own `deny` adds to it too.
 
 The policy also has a short `allow` list: the first words of bash commands that
 run in every mode with no question and no judge. Ours has what only reads
@@ -441,7 +442,8 @@ take away.
 It only removes questions; it never overrides the policy, your deny or your ask, and
 any failure falls back to asking. It reads the call whole: code written in the
 command (`python3 -c`, a heredoc, `bash -c`, a loop, `$(…)`) is judged like any
-other. A call of more than 200,000 characters is not sent: the user is asked.
+other. A call of more than 200,000 characters is not sent: the user is asked. A bash
+command that long is denied, and the model is told to write it to a file.
 It also reads the files a bash command names: the sandbox says which words of
 the command are text files, seen from the folder bash is in and read as the
 model's own user, and their content goes with the call (`python3 app.py`,

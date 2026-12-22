@@ -35,6 +35,8 @@ Last updated: 2026-12-19.
     asked; in `always-approve` only the sandbox stops them.
   - [ ] Known, not fixed: a text file named like an interpreter and run after
     a `cd` (`cd tools && ./python3 -c '…'`) is not read for the judge.
+  - [ ] A file piped to a shell after a `cd` (`cd tools && cat x.sh | bash`) is
+    not read either: the judge sees only the command.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,
     what a script imports. A large data file named in a command asks the user.
   - [ ] The values of the keys are hidden in what tools return and in what a
