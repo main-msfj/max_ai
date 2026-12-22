@@ -58,7 +58,8 @@ class TokenCounter(BaseModel):
         self._encoder = _encoding(self.tokenizer_base)
 
     def encode(self, text: str) -> list[int]:
-        return self._encoder.encode(text) if text else []
+        # Ordinary: a text that names a special token (<|endoftext|>) is only a text.
+        return self._encoder.encode_ordinary(text) if text else []
 
     def decode(self, tokens: list[int]) -> str:
         return self._encoder.decode(tokens)
@@ -66,7 +67,7 @@ class TokenCounter(BaseModel):
     def count_text(self, text: str) -> int:
         if not text:
             return 0
-        return len(self._encoder.encode(text))
+        return len(self.encode(text))
 
     @staticmethod
     def estimate(text: str, counter: TokenCounter | None = None) -> int:
