@@ -25,6 +25,7 @@ class RunContext(BaseModel):
     user_id: str = Field(default="user_001")
     session_id: str | None = Field(default=None)
     run_id: str = Field(default_factory=short_id)
+    source_id: str | None = None  # the run_id of the agent that called this one over A2A
     messages: list[Message] = Field(default_factory=list) # type: ignore
     window_from: int = 0  # place in the whole conversation of the first message here
     tool_state: ToolState = Field(default_factory=ToolState)

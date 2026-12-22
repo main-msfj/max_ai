@@ -13,10 +13,17 @@ from opentelemetry.trace import StatusCode
 
 from max_ai.agents import Agent
 from max_ai.capabilities.middleware import TracingMiddleware, configure_langfuse
+from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
+from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
+from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
+from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.core.model.llm import ModelConfig
+from max_ai.core.tool.dispatcher import NO_ONE
+from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
+from max_ai.types.tools import ToolApprovalMode
 
-from .fakes import FakeClient, call, say, weather_agent
+from .fakes import FakeClient, call, get_weather, say, weather_agent
 
 
 @pytest.fixture
@@ -370,3 +377,101 @@ async def test_the_spans_of_a_turn_are_kept_in_a_file_and_read_back_by_conversat
     assert tool.attributes["max_ai.step"] == 1 and tool.ended_ns >= tool.started_ns
     assert kept.turns("ana", "nobody") == [] and kept.turns("luis", "chat-1") == []
     writer.shutdown()
+
+
+def spawns(*tasks: str) -> AssistantMessage:
+    """The model starts one subagent for each task, all in one reply."""
+    return AssistantMessage(source="llm", content="", tool_calls=[
+        ToolCall(id=f"s-{n}", tool_name=SpawnAgentTool.TOOL_NAME, parameters={"description": "helps", "task": task})
+        for n, task in enumerate(tasks)
+    ])
+
+
+def with_subagents(client: FakeClient, exporter: InMemorySpanExporter, **options) -> Agent:
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tools = [FunctionAsTool(get_weather, approval_mode=ToolApprovalMode.AUTO_APPROVED), SpawnAgentTool()]
+    return Agent("weather", "Tells the weather.", "Be brief.", client, toolset=tools,
+                 middlewares=[TracingMiddleware(tracer_provider=provider, **options)])
+
+
+def tree(exporter: InMemorySpanExporter) -> list[str]:
+    """Each span as a line, under its parent, in the order they started."""
+    spans = sorted(exporter.get_finished_spans(), key=lambda span: span.start_time or 0)
+    depth: dict[int, int] = {}
+    lines = []
+    for span in spans:
+        parent = span.parent.span_id if span.parent else None
+        depth[span.context.span_id] = depth[parent] + 1 if parent in depth else 0
+        lines.append("  " * depth[span.context.span_id] + span.name)
+    return lines
+
+
+async def test_a_subagent_s_calls_hang_under_the_call_that_started_it(exporter):
+    client = FakeClient(spawns("weather in Lima"), call("Lima"), say("24 in Lima"), say("24 grados"))
+    await run(with_subagents(client, exporter))
+    spans = by_name(exporter)
+    root, spawn = spans["invoke_agent weather"][0], spans["execute_tool spawn_agent"][0]
+    # 1. One trace for the whole turn.
+    assert {s.context.trace_id for s in exporter.get_finished_spans()} == {root.context.trace_id}
+    # 2. The parent's two model calls and its call under the turn; the subagent's under its call.
+    chats = spans["chat fake-model"]
+    assert spawn.parent.span_id == root.context.span_id
+    assert sum(c.parent.span_id == root.context.span_id for c in chats) == 2
+    assert sum(c.parent.span_id == spawn.context.span_id for c in chats) == 2
+    assert spans["execute_tool get_weather"][0].parent.span_id == spawn.context.span_id
+    assert tree(exporter) == [
+        "invoke_agent weather",
+        "  chat fake-model",
+        "  execute_tool spawn_agent",
+        "  tool_auto_approval",
+        "    chat fake-model",
+        "    execute_tool get_weather",
+        "    chat fake-model",
+        "  chat fake-model",
+    ]
+
+
+async def test_subagents_at_once_each_hang_under_their_own_call(exporter):
+    client = FakeClient(spawns("one", "two"), say("did it"), say("did it too"), say("done"))
+    await run(with_subagents(client, exporter))
+    spans = by_name(exporter)
+    calls = {s.context.span_id for s in spans["execute_tool spawn_agent"]}
+    root = spans["invoke_agent weather"][0].context.span_id
+    # Each call has exactly one model call of its subagent under it.
+    parents = [c.parent.span_id for c in spans["chat fake-model"] if c.parent.span_id != root]
+    assert len(calls) == 2 and sorted(parents) == sorted(calls)
+
+
+async def test_no_text_of_a_subagent_is_kept_when_content_is_left_out(exporter):
+    weather = AssistantMessage(source="llm", content="", tool_calls=[
+        ToolCall(id="w-1", tool_name="get_weather", parameters={"city": "secret city"})
+    ])
+    client = FakeClient(spawns("secret task"), weather, say("secret answer"), say("secret reply"))
+    await run(with_subagents(client, exporter, capture_content=False), "secret question")
+    spans = by_name(exporter)
+    assert len(spans["chat fake-model"]) == 4 and spans["execute_tool get_weather"]
+    # The task, the prompts, the arguments, the results and the answers: none of them.
+    for span in exporter.get_finished_spans():
+        assert not any("secret" in str(value) for value in span.attributes.values())
+
+
+@pytest.mark.parametrize(("sure", "verdict"), [(0.97, "judge: safe (0.97)"), (0.4, "judge: not sure (0.40)")])
+async def test_what_the_judge_said_is_on_the_call(exporter, monkeypatch, sure, verdict):
+    class Fixed(Judge):
+        async def safe(self, request, tool, description, parameters, files=None):  # type: ignore[override]
+            return sure
+
+    monkeypatch.setattr(Judge, "configured", classmethod(lambda cls: Fixed("m")))
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    client = FakeClient(spawns("weather in Lima"), call("Lima"), say("24"), call("Lima"), say("24 grados"))
+    policy = AgentPolicy(permission=UserPermissions(mode=PermissionMode.AUTO))
+    agent = Agent("weather", "Tells the weather.", "Be brief.", client, policy=policy,
+                  toolset=[FunctionAsTool(get_weather), SpawnAgentTool()],
+                  middlewares=[TracingMiddleware(tracer_provider=provider)])
+    await run(agent)
+    of_subagent, of_parent = by_name(exporter)["execute_tool get_weather"]
+    assert of_parent.attributes["max_ai.approval.reason"] == verdict
+    # Not sure: the user is asked; a subagent has nobody to ask, and is told so instead.
+    assert of_subagent.attributes["max_ai.approval.reason"] == (verdict if sure > 0.9 else NO_ONE)

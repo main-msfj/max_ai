@@ -4,7 +4,7 @@ What is still missing in `max_ai`. Only what is left: what is done is in
 `CHANGELOG.md`. `[ ]` not started, `[>]` in progress. Each feature is talked
 through before it is built. Check the code before trusting a line here.
 
-Last updated: 2026-12-19.
+Last updated: 2026-12-22.
 
 ## 1. Next
 
@@ -15,8 +15,7 @@ Last updated: 2026-12-19.
   alone, and its block in the CLI. Left: talking to a subagent again (the
   parent sends it a new message or a correction, while it works or after it
   answered, and it goes on with what it already knows: today its conversation
-  is thrown away when it ends); a start from the parent's conversation
-  (`fork`); a question from the subagent to its parent; and the web. Run
+  is thrown away when it ends); and the web. Run
   live on 2026-12-20 (E2B, a cheap model): three at once, one stopped alone,
   a denial in mode `ask` and a real timeout all worked; what they found is
   in Gaps. A declared, separate
@@ -51,10 +50,24 @@ Last updated: 2026-12-19.
   - [ ] Azure's own delete time is not exact: 120 s asked gave ~300 s.
   - [ ] Two programs that create a user's sandbox at once keep one and delete
     the other; in the instant between, a command may run in the one deleted.
-  - [ ] The dev container gets the Azure variables from a file
-    (`--env-file`) and its network (`--network=llm-vnet`), not from `.env`.
   - [ ] Its live tests need the Azure variables and `TEST_USER_ID`, whose
     container must exist: they do not run in CI.
+
+- [ ] **Talking to a subagent that works.** The user tells the main agent
+  "tell the docs one I want markdown" and it passes it on; one that already
+  ended is for later. Talked through on 2026-12-22, nothing built. Today the
+  main agent waits for its subagents, so it reads the user only when they end.
+  - Idea: when the user writes, the waiting `spawn_agent` calls go on in the
+    background by themselves, on the host (as `send_to_background` does for
+    bash), and the main agent reads the message. No `background` parameter for
+    the model. To decide: this, or in the background from the start.
+  - There already: the subagent's inbox, read before each model call;
+    `background` and `tell_background`, for bash, MCP and A2A.
+  - Missing: a subagent that lives on the host after its call, its type in
+    `BackgroundType`, and a tool `message_subagent(id, message)`.
+  - Proposed, not decided: Esc stops the main agent only; they die with the
+    program; what they spend goes to the turn that tells their end; the
+    sandbox is not closed as idle while one uses it.
 
 ## 2. Gaps
 
@@ -63,20 +76,12 @@ Pieces that exist in the code but do not work end to end.
 - [ ] **Completion gates.** `capabilities/completion_gate` is kept, but no
   loop calls it and `Agent` has no `gates` argument. The gate should read
   `ctx.todos`; after that `AgentPlan` and `ctx.plan` can be deleted.
-- [ ] **A subagent's work is not inside the parent's trace.** Seen live in
-  Langfuse: its model calls and tool calls are each a trace of their own,
-  with nothing that says which `spawn_agent` call they belong to. Its turn
-  never passes the middlewares' `turn` and it has a new `run_id`, so
-  `TracingMiddleware` finds no span to hang them from.
-- [ ] **A subagent cut by its time gives back nothing of what it did.** The
-  result is only "exceeded timeout"; one that did not finish for another
-  reason gives its last text. The stop by the user is the same: the model
-  is not told what was done, and guessed wrong in the live run.
+- [ ] **A subagent's approvals and notices are not in the trace.** Its model
+  and tool calls hang under their `spawn_agent` call, but the events it gives
+  out arrive wrapped in `SubagentEvent`, which `TracingMiddleware` does not
+  read. The tree was seen live in Langfuse on 2026-12-22.
 - [ ] **The tool call a stopped subagent was in gets no closing event.** A
   host closes it when the `spawn_agent` result arrives (the CLI does).
-- [ ] **In mode `ask`, `write_file` and `edit_file` run without asking**, for
-  the agent and for a subagent: denied `echo hi > x.txt`, the subagent wrote
-  the file with `write_file`. To decide: is that what `ask` should mean?
 - [ ] **A middleware does not see what a spawned agent spends.** Each one
   runs with its own `RunContext`, so a middleware's count (the budget's
   tokens, cost and calls) starts at zero for it. To do together with moving
@@ -204,12 +209,17 @@ Done last.
 
 ## Later
 
+- [ ] Subagents, only if a real case asks for it: a start from the parent's
+  conversation (`fork`), and a question from the subagent to its parent. Today
+  it gets the whole task and says in its answer what it could not do.
 - [ ] Native clients for Gemini and Azure OpenAI.
 - [ ] Optimistic concurrency in session stores.
 - [ ] Guardrail middleware for PII and prompt injection.
 
 ## Decided: not to do
 
+- In mode `ask`, `write_file` and `edit_file` run without asking, for the agent
+  and its subagents (2026-12-22). A subagent has nobody to ask: it could only read.
 - The conversation is saved once, when the turn ends. A program that dies in
   the middle loses that turn.
 - No freezing on Docker (`docker pause`, `docker checkpoint`).

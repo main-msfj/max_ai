@@ -165,10 +165,12 @@ class A2AClientManager:
     # -------- MESSAGES AND TASKS ------------------------------------------------------
     async def send(
         self, agent_id: str, text: str, context_id: str | None = None, task_id: str | None = None,
+        source_id: str | None = None,
     ) -> A2AAnswer:
         """Say ``text`` to the agent, in the conversation ``context_id`` and to
         the task ``task_id`` when it waits for an answer. A task just made
-        comes back as WORKING: ``wait`` looks at it for a while."""
+        comes back as WORKING: ``wait`` looks at it for a while. ``source_id``:
+        the run that calls, for the agent to put in its trace."""
         from a2a.helpers.proto_helpers import new_text_message
         from a2a.types.a2a_pb2 import Role, SendMessageRequest
         from a2a.utils.errors import A2AError as SDKError
@@ -177,6 +179,8 @@ class A2AClientManager:
         request = SendMessageRequest(message=new_text_message(
             text, context_id=context_id, task_id=task_id, role=Role.ROLE_USER,
         ))
+        if source_id:
+            request.message.metadata[A2AAgentConfig.SOURCE] = source_id
         try:
             async for said in self._client(remote).send_message(request, context=self._context(remote)):
                 remote.problem = None

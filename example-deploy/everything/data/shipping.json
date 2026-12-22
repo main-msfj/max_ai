@@ -1,0 +1,11 @@
+{
+  "parcels": [
+    {"order": 1040, "state": "delivered", "date": "2026-12-15"},
+    {"order": 1041, "state": "delivered", "date": "2026-12-17"},
+    {"order": 1042, "state": "on the road, left Antigua", "arrives": "2026-12-23"}
+  ],
+  "coming_from_farms": [
+    {"coffee": "Ethiopia", "bags": 20, "arrives": "2026-12-29"},
+    {"coffee": "Guatemala", "bags": 40, "arrives": "2027-01-04"}
+  ]
+}

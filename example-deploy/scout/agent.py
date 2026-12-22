@@ -2,12 +2,14 @@
 read it. Try: "send one agent per team to find what it says about the checkout page"."""
 
 import asyncio
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 from max_ai.agents.agent import Agent
 from max_ai.capabilities.clients.openrouter import OpenRouterChatCompletionClient
+from max_ai.capabilities.middleware import TracingMiddleware, configure_langfuse
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.capabilities.tools.bash import BashTool
@@ -27,6 +29,8 @@ behind each point of your answer."""
 async def main() -> None:
     load_dotenv()
     BOX.mkdir(exist_ok=True)
+    # With the Langfuse keys in .env each turn is a trace; without them, none.
+    tracing = configure_langfuse() if os.getenv("LANGFUSE_PUBLIC_KEY") else None
 
     agent = Agent(
         name="Scout",
@@ -36,6 +40,7 @@ async def main() -> None:
         # spawn_agent: a subagent is this same agent with an empty conversation.
         toolset=[BashTool(), SpawnAgentTool()],
         sandbox=LocalSandbox(root=str(BOX)),  # this computer: easy to look at, not isolation
+        middlewares=[TracingMiddleware()] if tracing else [],
     )
 
     try:
@@ -43,6 +48,8 @@ async def main() -> None:
         await run_cli(agent, user_id="demo", store=store)
     finally:
         await agent.close()
+        if tracing:
+            tracing.shutdown()  # sends the spans still waiting
 
 
 if __name__ == "__main__":
