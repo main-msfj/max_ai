@@ -21,7 +21,7 @@ Last updated: 2026-12-22.
   in Gaps. A declared, separate
   agent is A2A only (2026-12-18). Old design notes: `report/05`, `report/06`.
 - [>] **Permissions: the policy denies, the judge reads the whole code.**
-  Design and measure: `resumen.md`, section 9. Done: the policy as groups of
+  Done: the policy as groups of
   `deny` with their reason, nothing "always asked", a company's file only
   adds; the judge reads the call whole (over 200 KB the user is asked, and a
   bash command is denied) and

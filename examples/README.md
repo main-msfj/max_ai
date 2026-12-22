@@ -27,5 +27,5 @@ finally:
     await agent.close()                                       # MCP, sandboxes, client
 ```
 
-Not here yet: knowledge search, which is not connected to the agent (see
-"Status and known gaps" in the [main README](../README.md)).
+Not here yet: an example of knowledge search (`Agent(knowledge=[...])`, see the
+[main README](../README.md)).
