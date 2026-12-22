@@ -201,7 +201,9 @@ def test_what_the_policy_denies_never_runs_whatever_the_rules_say(command):
         "rm -rf ../../old",  # a path that goes up is read by nobody: from a deep folder it is fine
         "rm /box/.agent/workspace/s1/old.txt",  # one file of the workspace, by its whole path
         "chmod -R 755 dist/",
-        "find . -delete",
+        "find . -name '*.pyc' -delete",
+        "find build -delete",
+        "find . -maxdepth 1 -name old -delete",
         "dd if=/dev/zero of=blank.img",
         "git push --force origin main",
         "kill -9 1234",
@@ -510,3 +512,52 @@ def test_a_narrow_rule_next_to_a_wide_one_still_counts():
 def test_a_file_of_keys_is_denied_whatever_comes_before_its_ending(command):
     # Also denied, known: ``jq '.key' f.json``. A narrower pattern let ``cat /work/.key`` run.
     assert Permissions().decide("bash", {"command": command}).action is DENY
+
+
+@pytest.mark.parametrize("command", [
+    "export", "declare -x", "typeset -x", "export > out.txt", "env A=1", "env -u HOME", "env > out.txt",
+    "find . -delete", "find -delete",
+    "xargs -0 bash -c 'ls; sudo x'", "timeout -s KILL 5 sudo ls", "xargs -I {} -d , sudo ls", "timeout 5 >out sudo ls",
+    "timeout >log 5 sudo ls", "timeout > log 5 sudo ls", "find . -depth -delete", "find -L . -mindepth 1 -delete",
+    "echo 'sudo ls' | bash -s $'\\''", "bash -s $'\\'' <<E\nsudo ls\nE", "time (echo 'sudo ls' | sh)",
+    "env -S '/bin/rm -rf ~'", "env -S 'nice /usr/bin/sudo ls'",
+    "if true; then sudo ls; fi", "for i in a; do sudo ls; done", "time { sudo ls; }", "uv run sudo ls",
+])
+def test_what_prints_the_keys_or_hides_behind_another_command_is_denied(command):
+    assert Permissions().decide("bash", {"command": command}).action is DENY
+
+
+@pytest.mark.parametrize("command", [
+    "nohup python train.py --config env", "time python bench.py --mode set", "env -u HOME python a.py",
+    "export A=1 B=2", "declare -f",
+])
+def test_the_words_of_the_command_behind_a_wrapper_are_not_commands(command):
+    assert Permissions().decide("bash", {"command": command}).action is not DENY
+
+
+@pytest.mark.parametrize(("command", "files"), [
+    ("timeout 5 ./x.sh", ["./x.sh"]),
+    ("bash -c ./x.sh", ["./x.sh"]),
+    ("echo $(./x.sh)", ["./x.sh"]),
+    ("(./x.sh)", ["./x.sh"]),
+    ("uv run python a.py", ["a.py"]),
+    ("uv run a.py", ["a.py"]),
+    ('python3 "my file.py"', ["my file.py"]),
+    ("python3 < a.py", ["a.py"]),
+    ("python3 > out.txt a.py", ["a.py"]),
+    ("timeout 60 pytest tests/a.py", []),
+    ("python3 -c 'print(1)'", []),
+])
+def test_every_file_a_command_runs_is_told(command, files):
+    assert Permissions().scripts("bash", command) == files
+
+
+def test_a_very_long_command_is_not_read_and_a_long_one_is_read_soon():
+    # 1. Too long: it never runs, and the model is told what to do instead.
+    verdict = Permissions().decide("bash", {"command": "echo " + "a" * Permissions.MAX_CHARS})
+    assert verdict.action is DENY and "write it to a file" in verdict.reason
+    # 2. Behind a wrapper only one place is looked at, not one for each word.
+    assert len(Permissions().bare("timeout 600 pytest " + "t " * 14_000)) == 2
+    # 3. More options than anybody writes: denied, never half read.
+    many = "env " + "-u A " * Permissions.PLACES + "sudo ls"
+    assert Permissions().decide("bash", {"command": many}).action is DENY

@@ -181,7 +181,7 @@ async def test_a_long_call_is_judged_whole_and_one_too_long_asks_the_user():
     assert await ask(judged(server), record) is True
     assert server.calls[0]["state"].endswith('rm -rf old", "description": "Run the tests"}')
     # 2. More than the judge is given: nothing is sent, the user is asked and told why.
-    record = bash("echo " + "a" * Judge.MAX_CALL_CHARS)
+    record = bash("echo " + "a" * (Judge.MAX_CALL_CHARS - 5))
     assert await ask(judged(server), record) is None
     assert len(server.calls) == 1
     assert record.approval_reason == Judge.TOO_LONG.format(limit=Judge.MAX_CALL_CHARS)

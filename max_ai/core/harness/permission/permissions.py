@@ -65,7 +65,13 @@ class Permissions:
     INTO: t.ClassVar[str] = r"(?s)(\d*|\{?\w+\})(<<<|&>>|&>|<>|>>|>\||>&|<&|>|<)(.*)"  # a word that names a file it uses: >out
     DEPTH: t.ClassVar[int] = 10  # shells inside shells that are read; one more is denied as unread
     UNREAD: t.ClassVar[str] = "\0unread"  # stands for them: never the name of a program
-    WHY_DEEP: t.ClassVar[str] = "it hides a command in too many shells, one inside another"
+    WHY_DEEP: t.ClassVar[str] = "it hides a command behind too many shells or options"
+    PLACES: t.ClassVar[int] = 16  # where a command may start behind wrappers (timeout, env); more: denied as unread
+    MAX_CHARS: t.ClassVar[int] = 200_000  # of a command: reading a longer one would hold up everybody else
+    WHY_LONG: t.ClassVar[str] = "it is too long to be checked: write it to a file and run the file"
+    CODE: t.ClassVar[tuple[str, ...]] = (".py", ".sh")  # a program with this name is a file of code
+    # What may come before a command in a block: if sudo x; do sudo x.
+    OPENS: t.ClassVar[frozenset[str]] = frozenset({"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"})
     SHELL_TEXT: t.ClassVar[str] = r"-[a-zA-Z]*c[a-zA-Z]*"  # the flag a shell is given its text with: -c, -lc
     RULE: t.ClassVar[str] = r"(?s)[\w.*-]+(\(.+\))?"  # a tool, or a tool with a pattern
     WHY_FORM: t.ClassVar[str] = "a rule is a tool name, or a tool with a pattern: bash(npm test:*)"
@@ -97,6 +103,9 @@ class Permissions:
         """What the rules say of this call; the strictest one that matches wins. A command is
         judged part by part: ``cd x && pytest`` needs pytest allowed."""
         target = self.target(parameters)
+        if tool_name == self.BASH and len(target) > self.MAX_CHARS:
+            why = self.WHY_POLICY.format(why=self.WHY_LONG)
+            return Verdict(action=Action.DENY, reason=why, source=Source.POLICY)
         read = ShellReader.read(target) if tool_name == self.BASH else None
         parts = read.parts if read else [target]
         whole = [target, *([*read.commands(target), *self.runs(target)] if read else parts)]
@@ -156,7 +165,7 @@ class Permissions:
         if name.strip() != self.BASH or not start.endswith(self.PREFIX):
             return False
         # 3. Nothing in it says what runs.
-        free = {*self.policy.never_kept, *self.policy.wrappers}
+        free = {*self.policy.never_kept, *" ".join(self.policy.wrappers).split()}
         return all(
             word.rpartition("/")[2] in free or word.startswith("-")
             or re.fullmatch(self.AMOUNT, word) or re.fullmatch(r"\w+=.*", word)
@@ -215,23 +224,27 @@ class Permissions:
         why = next((why for name in names if (why := self.policy.forbids(name, commands, listed))), None)
         return self.WHY_POLICY.format(why=why) if why else None
 
-    def runs(self, text: str, depth: int = 0) -> list[str]:
-        """Every command that ``text`` really runs, also the ones in what it gives to
-        a shell: a heredoc, a ``<<<``, or what ``echo`` prints; a shell in there too."""
+    def runs(self, text: str) -> list[str]:
+        """Every command that ``text`` really runs, as text, each once."""
+        return list(dict.fromkeys(map(self.said, self.inside(text))))
+
+    def inside(self, text: str, depth: int = 0) -> list[list[str]]:
+        """Every command that ``text`` really runs, by its words, also the ones in what it
+        gives to a shell: a heredoc, a ``<<<``, or what ``echo`` prints; a shell in there too."""
         # 1. Too many shells one inside another: nobody writes that, and it is not read.
         if depth > self.DEPTH:
-            return [self.UNREAD]
+            return [[self.UNREAD]]
         # 2. The commands written in it.
         read = ShellReader.read(text)
-        commands = [command for part in read.commands(text) for command in self.bare(part, depth)]
+        commands = [words for part in read.commands(text) for words in self.ran(part, depth)]
         # 3. With no shell among them, a text is only a text.
-        if not {command.split()[0] for command in commands} & (self.SHELLS | self.READS):
+        if not {self.name(words) for words in commands} & (self.SHELLS | self.READS):
             return commands
-        said = [command.partition(" ")[2] for command in commands if command.split()[0] in self.SAYS]
+        said = [" ".join(words[1:]) for words in commands if self.name(words) in self.SAYS]
         said = [re.sub(r"^(-\w+\s+)+", "", one).replace("\\n", "\n") for one in said]
         for one in dict.fromkeys([*read.texts, *said]):
-            commands += self.runs(one, depth + 1)
-        return list(dict.fromkeys(commands))
+            commands += self.inside(one, depth + 1)
+        return commands
 
     def lists(self, tool_name: str, target: str) -> bool:
         """The call is one command alone that only shows names: ``ls .env``."""
@@ -251,35 +264,38 @@ class Permissions:
     def scripts(self, tool_name: str, target: str) -> list[str]:
         """The files of the command that run as code and are not written in the
         call: the one each interpreter is given (``python3 app.py``) and a
-        program named by its own path (``./deploy.sh``)."""
+        program named by its own path (``./deploy.sh``), also behind another
+        command (``timeout 5 ./deploy.sh``)."""
         if tool_name != self.BASH:
             return []
         found: list[str] = []
-        for part in self.parts(target):
-            # 1. A program of the work, run by its path; one of the system (/bin/ls) is
-            #    not, nor an interpreter (.venv/bin/python3): what it is given is.
+        for words in self.inside(target):
+            program, name = words[0], self.name(words)
+            # 1. An interpreter (.venv/bin/python3): the file it is given.
             #    Known and not fixed: a text file named like an interpreter, run after
             #    a cd (``cd tools && ./python3 -c ...``), is not read for the judge.
-            program = self.program(part)
-            relative = "/" in program and not program.startswith("/")
-            if relative and program.rpartition("/")[2] not in self.policy.never_kept:
+            if name in self.policy.never_kept:
+                found += self.given(name, words[1:])
+            # 2. A program of the work, run by its path; one of the system (/bin/ls) is not.
+            elif ("/" in program and not program.startswith("/")) or program.endswith(self.CODE):
                 found.append(program)
-            # 2. The first word an interpreter is given that is not a flag, unless
-            #    its code comes written before it (-c, -e).
-            for command in self.bare(part):
-                name, *rest = command.split()
-                if name not in self.policy.never_kept:
-                    continue
-                for word in rest:
-                    shell = name in self.SHELLS
-                    if (word in self.INLINE and not (shell and word == "-e")) or (
-                        shell and re.fullmatch(self.SHELL_TEXT, word)
-                    ):
-                        break
-                    if not word.startswith("-"):
-                        found.append(word)
-                        break
-        return found
+        return list(dict.fromkeys(found))
+
+    def given(self, name: str, words: list[str]) -> list[str]:
+        """The file of code an interpreter is given: its first word that is not a
+        flag, or its input (``python3 < app.py``). None when the code comes written
+        before it (-c, -e)."""
+        shell, rest = name in self.SHELLS, iter(words)
+        for word in rest:
+            if file := re.fullmatch(self.INTO, word):
+                path = file.group(3) or next(rest, "")  # the file may be the next word: < app.py
+                if file.group(2) == "<" and path:
+                    return [path]
+            elif re.fullmatch(self.SHELL_TEXT, word) if shell else word in self.INLINE:
+                return []
+            elif not word.startswith("-"):
+                return [word]
+        return []
 
     def words(self, tool_name: str, target: str) -> list[str]:
         """The words of a bash command that may name a file, each once."""
@@ -303,50 +319,95 @@ class Permissions:
         return self.policy.forbids(path, [], False) is not None
 
     @staticmethod
-    def program(part: str) -> str:
-        """The first word of a command as written, with its path, after the variables set before it."""
-        words = part.strip().lstrip("({! \t").split()
-        while words and re.fullmatch(r"\w+=\S*", words[0]):
-            words = words[1:]
-        return words[0] if words else ""
+    def name(words: list[str]) -> str:
+        """The program of a command without its path: /bin/rm is rm, also in a word that
+        holds a whole command (env -S '/bin/rm -rf x')."""
+        return re.sub(r"^\S*/", "", words[0])
 
-    def bare(self, part: str, depth: int = 0) -> list[str]:
-        """The commands one part of a command really runs, without what
-        hides them: brackets, variables set before it, the path of the
-        program, a command that only runs another, a shell given its text."""
-        # 1. Brackets around it, and what comes before the program: variables and the files it uses.
+    @classmethod
+    def said(cls, words: list[str]) -> str:
+        """A command as the rules read it: the name of its program and its words, without quotes."""
+        return " ".join([cls.name(words), *words[1:]])
+
+    def bare(self, part: str) -> list[str]:
+        """The commands one part of a command really runs, as text."""
+        return [self.said(words) for words in self.ran(part)]
+
+    def ran(self, part: str, depth: int = 0) -> list[list[str]]:
+        """The commands one part of a command really runs, by their words, the program as
+        written. Without what hides them: brackets, variables set before it, a command
+        that only runs another, a shell given its text."""
+        # 1. Its words, without the brackets around it.
         text = part.strip().lstrip("({! \t").rstrip(")} \t")
         try:
             words = shlex.split(text)
         except ValueError:
-            return [text]
-        while words:
-            file = re.fullmatch(self.INTO, words[0])
-            if file is None and not re.fullmatch(r"\w+=.*", words[0], flags=re.S):
+            # A quote only bash understands: its words as they are, so a shell is still seen as one.
+            return [text.split() or [text]]
+        found: list[list[str]] = []
+        starts, looked = [0], set[int]()  # where a command may start, and where we looked
+        while starts:
+            at = self.start(words, starts.pop(0))
+            if at >= len(words) or at in looked:
+                continue
+            looked.add(at)
+            if len(looked) > self.PLACES:
+                return [*found, [self.UNREAD]]
+            command = words[at:]
+            name = self.name(command)
+            found.append(command)
+            # 2. A shell given its text with -c (or -lc), and eval: the text is a command of its own.
+            flag = next((i for i, word in enumerate(command[1:-1], 1) if re.fullmatch(self.SHELL_TEXT, word)), None)
+            if name in self.SHELLS and flag is not None:
+                found += self.inside(command[flag + 1], depth + 1)
+            elif name == "eval":
+                found += self.inside(" ".join(command[1:]), depth + 1)
+            # 3. A whole command in one word (env -S 'nice rm x'): read with what follows it.
+            elif re.search(r"\s", command[0]):
+                found += self.inside(" ".join(command), depth + 1)
+            # 4. A command that only runs another (uv run is two words), or a word that
+            #    may be nothing when it runs ($NONE sudo x): the one behind it too.
+            elif name in self.policy.wrappers or name.startswith(("$", "`")):
+                starts += self.behind(words, at + 1)
+            elif " ".join([name, *command[1:2]]) in self.policy.wrappers:
+                starts += self.behind(words, at + 2)
+        # A quoted nothing ('') names no command.
+        return [command for command in found if self.said(command).strip()]
+
+    def start(self, words: list[str], at: int) -> int:
+        """Where the program is, from ``at``: after the variables, the files it uses
+        and what opens a block."""
+        while at < len(words):
+            words[at] = words[at].lstrip("(") or "{"  # time (ls): a bracket is no part of the name
+            file = re.fullmatch(self.INTO, words[at])
+            if file is None and words[at] not in self.OPENS and not re.fullmatch(r"\w+=.*", words[at], flags=re.S):
                 break
             # The file may be the next word: > out ls.
-            words = words[2:] if file is not None and not file.group(3) else words[1:]
-        if not words:
-            return []
-        # 2. The program by its name, not its path: /bin/rm is rm.
-        words[0] = words[0].rpartition("/")[2]
-        found = [" ".join(words)]
-        # 3. A shell given its text with -c (or -lc): the text is a command of its own.
-        flag = next((at for at, word in enumerate(words[1:-1], 1) if re.fullmatch(self.SHELL_TEXT, word)), None)
-        if words[0] in self.SHELLS and flag is not None:
-            found += self.runs(words[flag + 1], depth + 1)
-        # 4. eval joins its words and runs them.
-        elif words[0] == "eval":
-            found += self.runs(" ".join(words[1:]), depth + 1)
-        # 5. A command that only runs another, or a word that may be nothing when it
-        #    runs ($NONE sudo x): every word after it may be that one.
-        elif words[0] in self.policy.wrappers or words[0].startswith(("$", "`")):
-            for start in range(1, len(words)):
-                rest = words[start:]
-                rest[0] = rest[0].rpartition("/")[2]
-                found.append(" ".join(rest))
-        # A quoted nothing ('') names no command.
-        return [command for command in found if command.strip()]
+            at += 2 if file is not None and not file.group(3) else 1
+        return at
+
+    def behind(self, words: list[str], at: int) -> list[int]:
+        """Where the command of a wrapper may start: ``timeout -s KILL 5 sudo ls``. A word
+        after an option may be its value or the command: both are looked at. The first
+        word that follows no option is the command, and what comes after is its own."""
+        places: list[int] = []
+        option = False
+        rest = iter(range(at, len(words)))
+        for place in rest:
+            word = words[place]
+            if file := re.fullmatch(self.INTO, word):
+                if not file.group(3):
+                    next(rest, None)  # the file is the next word: > out
+            elif word.startswith("-"):
+                option = True
+            elif re.fullmatch(self.AMOUNT, word) or re.fullmatch(r"\w+=.*", word, flags=re.S):
+                option = False
+            else:
+                places.append(place)
+                if not option or len(places) > self.PLACES:
+                    break
+                option = False
+        return places
 
     @staticmethod
     def matches(

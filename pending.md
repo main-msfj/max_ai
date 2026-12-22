@@ -23,7 +23,8 @@ Last updated: 2026-12-22.
 - [>] **Permissions: the policy denies, the judge reads the whole code.**
   Design and measure: `resumen.md`, section 9. Done: the policy as groups of
   `deny` with their reason, nothing "always asked", a company's file only
-  adds; the judge reads the call whole (over 200 KB the user is asked) and
+  adds; the judge reads the call whole (over 200 KB the user is asked, and a
+  bash command is denied) and
   the text files a command names, which the sandbox finds; an `allow` list in
   the policy runs without the judge (`ls`, `pytest`, `git commit`…). Left:
   - [ ] Denied though harmless: `.key` in `jq '.key' f.json` or `item.key`
@@ -34,12 +35,28 @@ Last updated: 2026-12-22.
     asked; in `always-approve` only the sandbox stops them.
   - [ ] Known, not fixed: a text file named like an interpreter and run after
     a `cd` (`cd tools && ./python3 -c '…'`) is not read for the judge.
+  - [ ] A file piped to a shell after a `cd` (`cd tools && cat x.sh | bash`) is
+    not read either: the judge sees only the command.
   - [ ] A file the command does not name is not seen: `make`, `npm run`,
     what a script imports. A large data file named in a command asks the user.
   - [ ] The values of the keys are hidden in what tools return and in what a
     background task printed, but not a key the harness never had.
   - [ ] Measure again with more and harder cases
     (`scripts/measure_judge.py`).
+- [ ] **Traces easier to read.** Seen in Langfuse on 2026-12-22 with
+  `example-deploy/everything`:
+  - [ ] The judge is not seen. Its verdict is only in the metadata of the tool
+    call (`max_ai.approval.reason`). It should be a step of its own under the
+    call: what it read, its answer (`safe 1.00`), its model and how long it took.
+  - [ ] Every call that runs without asking shows twice: the call, and an event
+    with the same name and no input or output (83 in an hour). It is
+    `tool_auto_approval`, and Langfuse names it as the tool. Say in its output
+    who let it run (the policy, the tool, the judge), or put that on the call
+    and drop the event.
+  - [ ] What has steps inside always shows how it ended: a `spawn_agent` that was
+    stopped or failed has no output, nor has a model call that was cut.
+  - [ ] An agent called over A2A has a trace of its own, found by `source_id`.
+    Decide if it should hang under the call that made it.
 - [>] **Sandbox in Azure Container Apps (ACA)**: `AcaSandbox` is built and
   seen live (2026-12-18). Left:
   - [ ] Its SDK is a beta, pinned at `azure-containerapps-sandbox` 0.1.0b4.
@@ -93,11 +110,8 @@ Pieces that exist in the code but do not work end to end.
   by the policy; a script that writes it without naming it is not. Keep the
   file out of the model's reach.
 - [>] **Secrets of the skills.** The value is still in the environment of
-  every bash command and nothing cleans what a command prints. In order: the
-  judge reads the whole command, can refuse it and the model is told why;
-  then what a tool returns is cleaned of the real values
-  (`<redacted:NAME>`); last, the key travels outside the sandbox's
-  environment.
+  every bash command. Done: what a tool returns is cleaned of the real values
+  (`<redacted:NAME>`). Left: the key travels outside the sandbox's environment.
 - [ ] **A host tool (MCP) that returns a file or a long result before the
   sandbox was opened loses it**: "could not be kept", or cut with no copy to
   read. Open the sandbox when a result needs it.

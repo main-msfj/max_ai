@@ -16,6 +16,13 @@ describes the code as it is now.
   heredoc or a function (`cat <<<X`, then any line) and ran without asking, also
   one the policy denies. What the reader is not sure of is now asked, and
   `cat .e*`, which may read `.env`, too.
+- The judge no longer decides without the file a command runs when another one
+  is before it (`cd tools && timeout 5 ./x.sh`, `uv run python a.py`).
+- Denied now: what prints the environment (`export`, `declare -x`, `env A=1`),
+  `find . -delete`, and a denied command inside `if`, `for` or `xargs bash -c`.
+- A policy file cannot add to `harmless` or `listers`: it let denied commands run.
+- A long command no longer holds up the process (8 s and 2 GB for 100 KB); one of
+  more than 200,000 characters is denied.
 
 ### Fixed
 - A text that names a special token (`<|endoftext|>`) no longer fails every turn.
@@ -27,6 +34,11 @@ describes the code as it is now.
 - `import max_ai` and building an agent need no network.
 - A model with a window or an output smaller than the harness's keeps its own.
 - An id that ends in a new line is refused.
+- The model and tool calls of a subagent are in the trace of its parent, under
+  their `spawn_agent` call.
+- A subagent that is cut, stopped or fails tells the parent what it had done.
+- The trace of an agent served over A2A says which run called it (`source_id`),
+  and the A2A SDK no longer adds its own steps to the traces.
 
 ### Added
 - `Agent(name, description, instructions, client, *, toolset, mcp, a2a, memory,
