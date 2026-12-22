@@ -145,7 +145,7 @@ TASKS = [
     ),
     Task(
         "sales",
-        "Haz ventas.csv con café, bolsas pedidas y dinero, contando todos los pedidos con el precio de hoy.",
+        "Haz ventas.csv con una fila por café: café, bolsas pedidas y dinero. Cuenta todos los pedidos, con el precio de hoy.",
         {"bags and money of each coffee": Table.has(
             "ventas.csv", {"Guatemala": (30, 420), "Colombia": (9, 108), "Ethiopia": (5, 85)}, optional="Decaf",
         )},
