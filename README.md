@@ -310,8 +310,9 @@ sandbox, and the harness token limits below.
 at most about 100 tokens each, each tool description at most 100, your prompt
 layers at most 1,500 together; at run time all loaded tools at most 20,000 and
 the system prompt at most 10% of the window (a prompt under 2,000 tokens only
-logs a warning). The harness also sets the model limits: `max_context_window`
-and `max_output_tokens` you pass are replaced by its own defaults, with a warning.
+logs a warning). The harness also limits the model: a `max_context_window` over
+128,000 or a `max_output_tokens` over 12,800 is lowered to that, with a warning.
+A smaller one stays: set it for a model with a small window.
 
 **Tools it adds** (`Harness.tool_combination`):
 
