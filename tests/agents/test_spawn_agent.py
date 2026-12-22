@@ -351,6 +351,64 @@ async def test_a_subagent_is_cut_at_its_own_time_not_later(monkeypatch):
     assert state.text == "end"
 
 
+class Halfway(FakeClient):
+    """The subagent runs one tool, starts one that never ends, and is cut there."""
+
+    async def complete(self, messages, tools, output_format):  # type: ignore[override]
+        sent = str(messages)
+        if "Task:" not in sent:
+            self.replies = [say("end") if "tool_call_id" in sent else asks(SPAWN, task="work")]
+        else:
+            step = asks("hang") if "tool_call_id" in sent else asks("quick", city="Lima")
+            words = "" if "tool_call_id" in sent else "I look at Lima first"
+            self.replies = [step.model_copy(update={"content": words})]
+        return await super().complete(messages, tools, output_format)
+
+
+def halfway() -> Agent:
+    async def quick(city: str) -> str:
+        """Quick."""
+        return "24"
+
+    async def hang() -> str:
+        """Hangs."""
+        await asyncio.sleep(30)
+        return "never"
+
+    tools = [FunctionAsTool(f, approval_mode=ToolApprovalMode.AUTO_APPROVED) for f in (quick, hang)]
+    return Agent("a", "d", "i", Halfway(), toolset=[SpawnAgentTool(), *tools])
+
+
+def tells_what_it_did(told: str) -> bool:
+    return all(part in told for part in (
+        'quick {"city": "Lima"} -> ok', "hang {} -> not finished", "Its last words: I look at Lima first",
+    ))
+
+
+async def test_a_subagent_cut_by_its_time_tells_what_it_did(monkeypatch):
+    monkeypatch.setattr(setting, "harness_subagent_seconds", 0.5)
+    ctx = RunContext(user_id="u", session_id="s")
+    await halfway().run("go", ctx)
+    assert "timeout of 0.5 seconds" in result_of(ctx) and tells_what_it_did(result_of(ctx))
+
+
+async def test_a_subagent_the_user_stops_tells_what_it_did():
+    one, ctx = halfway(), RunContext(user_id="u", session_id="s")
+    turn = asyncio.create_task(one.run("go", ctx))
+    await asyncio.sleep(0.5)
+    assert one.stop_subagent(ctx, f"c-{SPAWN}")
+    await asyncio.wait_for(turn, 5)
+    assert SpawnAgentTool.STOPPED_BY_USER in result_of(ctx) and tells_what_it_did(result_of(ctx))
+
+
+def test_what_a_subagent_did_is_told_short():
+    steps = {str(n): (f"call {n}", "ok") for n in range(50)}
+    told = SpawnAgentTool._did(steps, "x" * 10_000)
+    assert "50 tool calls; the last 20" in told and "call 49" in told and "call 29 " not in told
+    assert len(told) < 3_000
+    assert SpawnAgentTool._did({}, "") == "It had done nothing yet."
+
+
 async def test_a_sandbox_only_the_subagent_used_is_looked_at_when_the_turn_ends(tmp_path):
     # The subagent writes a file; the parent itself never touches the sandbox.
     write = AssistantMessage(source="llm", content="", tool_calls=[

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import typing as t
 
@@ -10,8 +11,14 @@ from pydantic import BaseModel
 
 from ....base.tools import CoreTool, ToolContext
 from ....config import setting
-from ....core.event_type import CoreEvent, SubagentEvent
-from ....types.tool_call import ToolCallRecord, ToolResult
+from ....core.event_type import (
+    CoreEvent,
+    ModelResponseEvent,
+    SubagentEvent,
+    ToolCallEvent,
+    ToolCallResponseEvent,
+)
+from ....types.tool_call import FailureReason, ToolCallRecord, ToolResult
 from ....types.tools import ToolApprovalMode
 
 logger = logging.getLogger(__name__)
@@ -51,7 +58,11 @@ class SpawnAgentTool(CoreTool):
         "others found, and say in your answer that this part was not done."
     )
     NOT_HERE: t.ClassVar[str] = "A subagent cannot start subagents. Do the task yourself."
-    NOT_FINISHED: t.ClassVar[str] = "The subagent did not finish ({reason}).\n{text}"
+    NOT_FINISHED: t.ClassVar[str] = "The subagent did not finish ({reason})."
+    CUT: t.ClassVar[str] = "The subagent was cut at its timeout of {seconds:g} seconds."
+    LAST_STEPS: t.ClassVar[int] = 20  # the calls told of a subagent that ended early
+    CALL_CHARS: t.ClassVar[int] = 150  # of each call's parameters
+    WORDS_CHARS: t.ClassVar[int] = 2_000  # of its last words
     FAILED: t.ClassVar[str] = "The subagent failed. Do the task yourself, or try once more."
 
     def __init__(self) -> None:
@@ -93,7 +104,19 @@ class SpawnAgentTool(CoreTool):
             return ToolResult.execution_error(tool_request.id, self.NOT_HERE)
 
         # 2. What the subagent does is told outside under this call, never as the parent's own.
+        #    Its calls and last words are kept: if it ends early, the parent is told them.
+        steps: dict[str, tuple[str, str]] = {}  # call id: what it was, how it ended
+        words = ""
+
         def tell(event: CoreEvent) -> None:
+            nonlocal words
+            if isinstance(event, ToolCallEvent):
+                steps[event.tool_call_id] = (self._call(event), "not finished")
+            elif isinstance(event, ToolCallResponseEvent) and event.tool_call_id in steps:
+                done = event.tool_result is not None and event.tool_result.success
+                steps[event.tool_call_id] = (steps[event.tool_call_id][0], "ok" if done else "failed")
+            elif isinstance(event, ModelResponseEvent) and event.response:
+                words = event.response
             if tool_ctx.emit_event is not None:
                 tool_ctx.emit_event(
                     SubagentEvent(source=self.name, tool_call_id=tool_request.id, event=event)
@@ -105,15 +128,33 @@ class SpawnAgentTool(CoreTool):
             # Its own limit, exact: the dispatcher's is only the net, 30 s later.
             reason, text = await asyncio.wait_for(tool_ctx.spawn(tool_request.id, task, tell), self.timeout)
         except asyncio.TimeoutError:
-            return ToolResult.timeout(tool_request.id, self.timeout)
+            cut = self.CUT.format(seconds=self.timeout)
+            return ToolResult.tool_failure(
+                tool_request.id, f"{cut}\n{self._did(steps, words)}", FailureReason.TIMEOUT
+            )
         except Exception:  # noqa: BLE001 — a subagent that fails never ends the parent's turn
             logger.warning("A subagent failed", exc_info=True)
             return ToolResult.execution_error(tool_request.id, self.FAILED)
-        # 4. Its last message is the result; an early end is said as an error.
-        if reason == self.STOPPED:
-            return ToolResult.execution_error(tool_request.id, self.STOPPED_BY_USER)
-        if reason != self.DONE:
-            return ToolResult.execution_error(
-                tool_request.id, self.NOT_FINISHED.format(reason=reason, text=text)
-            )
-        return ToolResult.success_result(tool_request.id, text)
+        # 4. Its last message is the result; an early end is said as an error, with what it did.
+        if reason == self.DONE:
+            return ToolResult.success_result(tool_request.id, text)
+        end = self.STOPPED_BY_USER if reason == self.STOPPED else self.NOT_FINISHED.format(reason=reason)
+        return ToolResult.execution_error(tool_request.id, f"{end}\n{self._did(steps, text or words)}")
+
+    @classmethod
+    def _call(cls, event: ToolCallEvent) -> str:
+        """One call in one short line: the tool and its parameters."""
+        text = json.dumps(event.parameters, ensure_ascii=False, default=str)
+        return f"{event.tool_name} {text[:cls.CALL_CHARS]}{'…' if len(text) > cls.CALL_CHARS else ''}"
+
+    @classmethod
+    def _did(cls, steps: dict[str, tuple[str, str]], words: str) -> str:
+        """What a subagent that ended early had done: its last calls and its last words."""
+        if not steps and not words:
+            return "It had done nothing yet."
+        shown = list(steps.values())[-cls.LAST_STEPS:]
+        lines = [f"Before that it made {len(steps)} tool calls; the last {len(shown)}:"] if steps else []
+        lines += [f"- {call} -> {end}" for call, end in shown]
+        if words:
+            lines.append(f"Its last words: {words[-cls.WORDS_CHARS:]}")
+        return "\n".join(lines)
