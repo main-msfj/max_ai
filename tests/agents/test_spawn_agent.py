@@ -28,7 +28,7 @@ from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import ToolCallRecord
 from max_ai.types.tools import ToolApprovalMode
-from tests.middleware.fakes import FakeClient, say
+from tests.middleware.fakes import FakeClient, get_weather, say
 
 SPAWN = SpawnAgentTool.TOOL_NAME
 RAN: list[str] = []  # the tools that really ran
@@ -390,6 +390,24 @@ async def test_a_subagent_cut_by_its_time_tells_what_it_did(monkeypatch):
     ctx = RunContext(user_id="u", session_id="s")
     await halfway().run("go", ctx)
     assert "timeout of 0.5 seconds" in result_of(ctx) and tells_what_it_did(result_of(ctx))
+
+
+async def test_a_subagent_that_fails_tells_what_it_did():
+    class Down(FakeClient):
+        async def complete(self, messages, tools, output_format):  # type: ignore[override]
+            if self.calls == 2:  # the subagent's second call, after its tool
+                self.calls += 1
+                raise RuntimeError("provider down")
+            return await super().complete(messages, tools, output_format)
+
+    client = Down(asks(SPAWN, task="x"), asks("get_weather", city="Lima"), say("the rest is mine"))
+    weather = FunctionAsTool(get_weather, approval_mode=ToolApprovalMode.AUTO_APPROVED)
+    one = Agent("a", "d", "i", client, toolset=[SpawnAgentTool(), weather])
+    ctx = RunContext(user_id="u", session_id="s")
+    await one.run("go", ctx)
+    told = result_of(ctx)
+    assert SpawnAgentTool.FAILED in told and 'get_weather {"city": "Lima"} -> ok' in told
+    assert "provider down" not in told
 
 
 async def test_a_subagent_the_user_stops_tells_what_it_did():

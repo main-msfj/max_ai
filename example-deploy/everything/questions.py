@@ -53,11 +53,13 @@ async def ask(agent: Agent, number: int, ctx: RunContext) -> None:
             asked += 1
             record.approve("questions.py")
         state, task = LoopState(), None
-    ok = all(used[name] >= times for name, times in expected.items()) and set(used) <= set(expected)
+    # An agent that took longer than its wait answers later: here nobody waits for it.
+    late = f", {len(ctx.a2a_tasks)} agents still working" if ctx.a2a_tasks else ""
+    ok = all(used[name] >= times for name, times in expected.items()) and set(used) <= set(expected) and not late
     print(
         f"\n[{'as expected' if ok else 'DIFFERENT'}] {number}. {question}\n"
         f"  expected {expected or 'no tool'}\n  used     {dict(used) or 'no tool'}\n"
-        f"  {state.finish_reason}, {time.monotonic() - started:.0f} s, asked a person {asked} times, "
+        f"  {state.finish_reason}, {time.monotonic() - started:.0f} s, asked a person {asked} times{late}, "
         f"run {ctx.run_id}, session {ctx.session_id}\n  {state.text.strip()}",
         flush=True,
     )

@@ -63,7 +63,9 @@ class SpawnAgentTool(CoreTool):
     LAST_STEPS: t.ClassVar[int] = 20  # the calls told of a subagent that ended early
     CALL_CHARS: t.ClassVar[int] = 150  # of each call's parameters
     WORDS_CHARS: t.ClassVar[int] = 2_000  # of its last words
-    FAILED: t.ClassVar[str] = "The subagent failed. Do the task yourself, or try once more."
+    FAILED: t.ClassVar[str] = (
+        "The subagent failed. Do what is left yourself, or try once more; do not repeat what it did."
+    )
 
     def __init__(self) -> None:
         super().__init__(
@@ -134,7 +136,7 @@ class SpawnAgentTool(CoreTool):
             )
         except Exception:  # noqa: BLE001 — a subagent that fails never ends the parent's turn
             logger.warning("A subagent failed", exc_info=True)
-            return ToolResult.execution_error(tool_request.id, self.FAILED)
+            return ToolResult.execution_error(tool_request.id, f"{self.FAILED}\n{self._did(steps, words)}")
         # 4. Its last message is the result; an early end is said as an error, with what it did.
         if reason == self.DONE:
             return ToolResult.success_result(tool_request.id, text)
