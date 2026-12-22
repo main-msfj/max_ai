@@ -236,12 +236,15 @@ borrar también las trazas guardadas).
 
 ## Probar todo junto
 
-Con Langfuse arriba, `example-deploy/bookkeeper/agent.py` abre la CLI con
-búsqueda web (Exa), dos skills locales, el sandbox, memoria y trazas en Langfuse:
+Con Langfuse arriba, `example-deploy/coffee-agent/agent.py` abre la CLI con
+tres agentes por A2A, subagentes, el sandbox de Docker y trazas en Langfuse.
+`shops.py` sirve los tres agentes: déjalo corriendo en otra terminal.
 
 ```bash
 docker compose --profile observability up -d --wait
-cd .. && .venv/bin/python example-deploy/bookkeeper/agent.py
+cd ..
+.venv/bin/python example-deploy/coffee-agent/shops.py   # en otra terminal
+.venv/bin/python example-deploy/coffee-agent/agent.py
 ```
 
 Las trazas se ven en Langfuse (http://localhost:3000).

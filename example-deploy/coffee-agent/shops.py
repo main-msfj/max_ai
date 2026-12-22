@@ -66,7 +66,7 @@ def main() -> None:
         name: A2AServer(
             Agent(
                 name=name, description=description, instructions=INSTRUCTIONS, toolset=[look],
-                client=OpenRouterChatCompletionClient(model=MODEL, app_name="everything"),
+                client=OpenRouterChatCompletionClient(model=MODEL, app_name="coffee-agent"),
                 middlewares=[TracingMiddleware()] if tracing else [],
             ),
             url=f"http://localhost:{PORT}/{name}", store=store, user_id=name,

@@ -26,6 +26,5 @@
 except `12_skills.py`: GitHub's rate limit stops it without a token. `16` to
 `19` have not been run against a real model yet.
 
-Subagents and calling other agents (A2A) are shown by whole agents:
-[scout](../../example-deploy/scout/README.md) and
-[everything](../../example-deploy/everything/README.md).
+Subagents and calling other agents (A2A) are shown by a whole agent:
+[the Coffee Agent](../../example-deploy/coffee-agent/README.md).
