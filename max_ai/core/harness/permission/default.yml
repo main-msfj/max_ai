@@ -37,7 +37,8 @@ deny:
       - '^(rm|shred)\b.*\s(/|/\*|~|~/\*?|\$HOME(/\*?)?|/home(/[\w.-]+)?(/\*?)?|\./?|(\.\./?)+)(\s|$)'
       - '^(rm|shred)\b.*\.agent(/(workspace|tmp|memory|tasks|skills))?(/\*?)?(\s|$)'
       - '^find\s+(/|~|\$HOME|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)\s.*-delete\b'
-      - '^find(\s+\.{1,2}/?)?\s+-delete\b'
+      # Options that only say how to walk leave nothing out; a filter (-name) does.
+      - '^find(\s+-[LHP])*(\s+\.{1,2}/?)?(\s+-(depth|d|mount|xdev|noleaf|follow|print0?|(max|min)depth\s+\d+))*\s+-delete\b'
       - '^(chmod|chown)\s+(-\w*R\w*|--recursive)\b.*\s(/|~/?|\$HOME/?|(\.\./?)+|\S*\.agent(/(workspace|tmp|memory|tasks|skills))?/?)(\s|$)'
 
   harness:

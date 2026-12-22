@@ -320,8 +320,9 @@ class Permissions:
 
     @staticmethod
     def name(words: list[str]) -> str:
-        """The program of a command without its path: /bin/rm is rm. A whole text in one word stays."""
-        return words[0] if re.search(r"\s", words[0]) else words[0].rpartition("/")[2]
+        """The program of a command without its path: /bin/rm is rm, also in a word that
+        holds a whole command (env -S '/bin/rm -rf x')."""
+        return re.sub(r"^\S*/", "", words[0])
 
     @classmethod
     def said(cls, words: list[str]) -> str:
@@ -341,7 +342,8 @@ class Permissions:
         try:
             words = shlex.split(text)
         except ValueError:
-            return [[text]]
+            # A quote only bash understands: its words as they are, so a shell is still seen as one.
+            return [text.split() or [text]]
         found: list[list[str]] = []
         starts, looked = [0], set[int]()  # where a command may start, and where we looked
         while starts:
@@ -360,7 +362,10 @@ class Permissions:
                 found += self.inside(command[flag + 1], depth + 1)
             elif name == "eval":
                 found += self.inside(" ".join(command[1:]), depth + 1)
-            # 3. A command that only runs another (uv run is two words), or a word that
+            # 3. A whole command in one word (env -S 'nice rm x'): read with what follows it.
+            elif re.search(r"\s", command[0]):
+                found += self.inside(" ".join(command), depth + 1)
+            # 4. A command that only runs another (uv run is two words), or a word that
             #    may be nothing when it runs ($NONE sudo x): the one behind it too.
             elif name in self.policy.wrappers or name.startswith(("$", "`")):
                 starts += self.behind(words, at + 1)
@@ -373,6 +378,7 @@ class Permissions:
         """Where the program is, from ``at``: after the variables, the files it uses
         and what opens a block."""
         while at < len(words):
+            words[at] = words[at].lstrip("(") or "{"  # time (ls): a bracket is no part of the name
             file = re.fullmatch(self.INTO, words[at])
             if file is None and words[at] not in self.OPENS and not re.fullmatch(r"\w+=.*", words[at], flags=re.S):
                 break
@@ -386,9 +392,13 @@ class Permissions:
         word that follows no option is the command, and what comes after is its own."""
         places: list[int] = []
         option = False
-        for place in range(at, len(words)):
+        rest = iter(range(at, len(words)))
+        for place in rest:
             word = words[place]
-            if word.startswith("-"):
+            if file := re.fullmatch(self.INTO, word):
+                if not file.group(3):
+                    next(rest, None)  # the file is the next word: > out
+            elif word.startswith("-"):
                 option = True
             elif re.fullmatch(self.AMOUNT, word) or re.fullmatch(r"\w+=.*", word, flags=re.S):
                 option = False

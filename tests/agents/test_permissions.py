@@ -203,6 +203,7 @@ def test_what_the_policy_denies_never_runs_whatever_the_rules_say(command):
         "chmod -R 755 dist/",
         "find . -name '*.pyc' -delete",
         "find build -delete",
+        "find . -maxdepth 1 -name old -delete",
         "dd if=/dev/zero of=blank.img",
         "git push --force origin main",
         "kill -9 1234",
@@ -517,6 +518,9 @@ def test_a_file_of_keys_is_denied_whatever_comes_before_its_ending(command):
     "export", "declare -x", "typeset -x", "export > out.txt", "env A=1", "env -u HOME", "env > out.txt",
     "find . -delete", "find -delete",
     "xargs -0 bash -c 'ls; sudo x'", "timeout -s KILL 5 sudo ls", "xargs -I {} -d , sudo ls", "timeout 5 >out sudo ls",
+    "timeout >log 5 sudo ls", "timeout > log 5 sudo ls", "find . -depth -delete", "find -L . -mindepth 1 -delete",
+    "echo 'sudo ls' | bash -s $'\\''", "bash -s $'\\'' <<E\nsudo ls\nE", "time (echo 'sudo ls' | sh)",
+    "env -S '/bin/rm -rf ~'", "env -S 'nice /usr/bin/sudo ls'",
     "if true; then sudo ls; fi", "for i in a; do sudo ls; done", "time { sudo ls; }", "uv run sudo ls",
 ])
 def test_what_prints_the_keys_or_hides_behind_another_command_is_denied(command):
