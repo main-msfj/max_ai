@@ -529,8 +529,11 @@ async def test_what_was_cut_says_how_it_ended_and_what_it_had_said(exporter):
     await asyncio.sleep(0.3)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    stopped = by_name(exporter)["execute_tool slow"][0].attributes
+    (span,) = by_name(exporter)["execute_tool slow"]
+    stopped = span.attributes
     assert stopped["langfuse.observation.output"] == "[cancelled]" and stopped["max_ai.approval.by"] == "tool"
+    # Stopped is not failed, also when the tool answers the cancel with a result (Python 3.12).
+    assert stopped["max_ai.cancelled"] and span.status.status_code is not StatusCode.ERROR
 
 
 async def test_the_error_of_a_tool_is_left_out_when_content_is(exporter):

@@ -60,7 +60,7 @@ from ...core.event_type import (
 )
 from ...errors.middleware import StopRun
 from ...types.completions import LLMChunk, LLMResponse, Usage
-from ...types.tool_call import ToolCallStatus
+from ...types.tool_call import FailureReason, ToolCallStatus
 
 if t.TYPE_CHECKING:
     from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
@@ -86,6 +86,9 @@ class TracingMiddleware(CoreMiddleware):
 
     component_provider_override = "max_ai.capabilities.middleware.TracingMiddleware"
     component_schema = TracingConfig
+    CANCELLED: t.ClassVar[tuple[FailureReason, ...]] = (
+        FailureReason.CANCELLED_BEFORE_START, FailureReason.CANCELLED_DURING_EXECUTION,
+    )
 
     def __init__(
         self,
@@ -296,6 +299,9 @@ class TracingMiddleware(CoreMiddleware):
                 "gen_ai.tool.call.result": self._content(result.error),
                 "langfuse.observation.level": "WARNING",
             }))
+        elif result.failure_reason in self.CANCELLED:
+            # A tool that hears the cancel answers with a result: shown as any other cancel.
+            self._failed(span, asyncio.CancelledError())
         else:
             error = self._content(result.error)
             span.set_status(Status(StatusCode.ERROR, error or "tool failed"))
