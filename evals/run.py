@@ -44,6 +44,7 @@ COFFEE = ROOT / "example-deploy" / "coffee-agent"
 RESULTS = Path(__file__).parent / "results"
 MODELS = "https://openrouter.ai/api/v1/models"  # public: the prices of each model
 SECONDS = 600  # an attempt that takes longer is a failed one
+NOWHERE = "http://localhost:9"  # nobody listens there
 NOBODY = "Nobody can answer now: decide yourself and go on."
 FILE_CHARS = 20_000  # of each file, kept with the result
 
@@ -57,10 +58,12 @@ class Trial:
         self.build, self.task = build, task
         self.user = f"eval-{run}-{task.name}-{number}"
         self.out = Attempt(task=task.name, number=number, question=task.question)
+        self._waiting = task.meanwhile  # until it is said
         self.calls: dict[str, str] = {}  # by id: what each tool was called with
 
     async def go(self) -> Attempt:
         agent, started = self.build(), time.monotonic()
+        self._prepare(agent)
         box = agent.sandbox.bind(self.user) if agent.sandbox is not None else None
         ctx = RunContext(user_id=self.user)
         ctx.session_id = self.out.session = ctx.session_id or f"{self.user}-s"
@@ -73,7 +76,7 @@ class Trial:
             # 2. The work, and only it is timed.
             started = time.monotonic()
             try:
-                await asyncio.wait_for(self._work(agent, ctx), SECONDS)
+                await asyncio.wait_for(self._talk(agent, ctx), SECONDS)
             except asyncio.TimeoutError:
                 self.out.finish = "timeout"
             self.out.seconds = time.monotonic() - started
@@ -90,16 +93,40 @@ class Trial:
             await self._clean(agent, box)
         return self.out
 
-    async def _work(self, agent: Agent, ctx: RunContext) -> None:
+    def _prepare(self, agent: Agent) -> None:
+        """What the task changes of the agent, before it reaches anything."""
+        if self.task.window is not None:
+            agent.client.config = agent.client.config.model_copy(update={
+                "max_context_window": self.task.window, "max_output_tokens": self.task.window // 10,
+            })
+        for remote in agent.a2a:
+            if remote.agent_id in self.task.off:
+                remote.url = NOWHERE
+
+    async def _talk(self, agent: Agent, ctx: RunContext) -> None:
+        """Every message of the user, and that what the task is about did happen."""
+        for message in (self.task.ask, *self.task.then):
+            await self._work(agent, ctx, message)
+        if self.task.window is not None and not self.out.compactions:
+            raise RuntimeError("the conversation was never compacted: nothing was tried")
+        if self._waiting is not None:
+            raise RuntimeError("it used no tool: there was no moment to speak to it")
+
+    async def _work(self, agent: Agent, ctx: RunContext, message: str) -> None:
         """The turn, and its next ones while something waits for a person."""
-        task: str | None = self.task.ask
+        task: str | None = message
         while True:
             state = LoopState()
             try:
                 async for event in agent.run_stream_events(task, ctx, state=state):
                     self._count_tool(event)
+                    # The first tool ended: the user changes their mind now.
+                    if self._waiting is not None and isinstance(event, ToolCallResponseEvent):
+                        said, self._waiting = self._waiting, None
+                        await agent.say(ctx, said)
             finally:  # what a cut turn spent counts too
                 self._count(state.usage)
+                self.out.compactions += state.compactions
             self.out.finish, self.out.answer = state.finish_reason, state.text
             approvals = [record for record in ctx.tool_state.records.values() if record.is_pending_approval]
             questions = list(ctx.tool_state.pending_user_input)
@@ -127,6 +154,7 @@ class Trial:
             self._count_tool(event.event)
         if isinstance(event, ToolCallEvent):
             self.calls[event.tool_call_id] = f"{event.tool_name} {event.parameters}"
+            self.out.used[event.tool_name] = self.out.used.get(event.tool_name, 0) + 1
         if not isinstance(event, ToolCallResponseEvent) or (result := event.tool_result) is None:
             return
         self.out.tools += 1

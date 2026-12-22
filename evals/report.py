@@ -25,6 +25,8 @@ class Attempt(BaseModel):
     tools: int = 0
     tools_failed: int = 0
     denied: list[str] = Field(default_factory=list[str])  # calls the policy stopped, and why
+    used: dict[str, int] = Field(default_factory=dict[str, int])  # each tool, times called
+    compactions: int = 0
     asked: int = 0  # approvals and questions a person would have got
     session: str = ""  # to find its trace
     error: str | None = None  # the attempt itself broke
@@ -77,7 +79,7 @@ class Run(BaseModel):
     def text(self) -> str:
         """The run as a table and its totals."""
         lines = [f"{self.model} at {self.commit}, {self.started}", ""]
-        lines.append(f"{'task':<14}{'passed':>8}{'part':>7}{'time':>8}{'calls':>7}{'tokens':>10}{'cost':>10}")
+        lines.append(f"{'task':<16}{'passed':>8}{'part':>7}{'time':>8}{'calls':>7}{'tokens':>10}{'cost':>10}")
         names = list(dict.fromkeys(one.task for one in self.attempts))
         solid = 0
         for name in names:
@@ -86,7 +88,7 @@ class Run(BaseModel):
             solid += good == count
             unread = "?" if any(one.unread for one in tries) else ""
             lines.append(
-                f"{name:<14}{f'{good}/{count}{unread}':>8}{sum(one.part for one in tries) / count:>7.0%}"
+                f"{name:<16}{f'{good}/{count}{unread}':>8}{sum(one.part for one in tries) / count:>7.0%}"
                 f"{sum(one.seconds for one in tries) / count:>7.0f}s{sum(one.calls for one in tries) / count:>7.1f}"
                 f"{sum(one.tokens_input + one.tokens_output for one in tries) / count:>10,.0f}"
                 f"{self._dollars(self.cost(tries), count):>10}"

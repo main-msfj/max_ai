@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import pytest
 
+from evals.material import CLIENTS, SHOP
 from evals.report import Attempt, Prices, Run
-from evals.run import Trial
+from evals.run import NOWHERE, Trial
 from evals.tasks import BROKEN, CHECK, TASKS, Task
 from max_ai.agents import Agent
+from max_ai.capabilities.a2a import A2AAgentConfig
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.bash import BashTool
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
@@ -22,7 +24,27 @@ LATE = "pedido,café,fecha\n1043,Ethiopia,2026-12-29\n1044,Guatemala,2027-01-04\
 SALES = "café,bolsas,dinero\nGuatemala,30,420\nColombia,9,108\nEthiopia,5,85\n"
 STOCK = "café,bolsas,valor\nGuatemala,4,56\nColombia,31,372\nEthiopia,0,0\nDecaf,9,117\n"
 
+CLOSED = {
+    "inventario.csv": STOCK, "ventas.csv": SALES, "faltantes.csv": LATE,
+    "entregados.csv": "pedido,fecha\n1040,2026-12-15\n1041,2026-12-17\n",
+    "en_camino.csv": "pedido,llega\n1042,2026-12-23\n",
+    "llegadas.csv": "café,bolsas,fecha\nEthiopia,20,2026-12-29\nGuatemala,40,2027-01-04\n",
+    "ganancia.csv": "café,ganancia\nGuatemala,sin dato\n", "resumen.md": "Inventario: $545. Ventas: $613.",
+}
+SUMMARY = "Sube 8 % desde el 1 de febrero.\nMínimo 20 bolsas.\nReunión el 15 de enero.\n"
+CASES = "first 28\nsecond 36\ndiscount 139.5\nrepeated 36\nempty 0\nunknown -1\n"
+FARM_ROWS = "finca,hectáreas,sacos,encargado\nNorte,18 ha,220,Marta\nSur,25 ha,sin dato,Julio\nValle,11 ha,135,Elena\n"
+JSON = '[{"cafe": "Guatemala", "bolsas": 4, "valor": 56}, {"cafe": "Colombia", "bolsas": 31, "valor": 372}, {"cafe": "Ethiopia", "bolsas": 0, "valor": 0}]'
+JSON_BY_NAME = '{"total": 428, "inventario": {"Guatemala": {"bolsas": 4, "valor": 56.0}, "Colombia": {"bolsas": 31, "valor": 372}, "Etiopía": {"bolsas": 0, "valor": 0}}}'
+
 RIGHT = [
+    ("eight-steps", "", CLOSED),
+    ("long-talk", "Código FE-4471, los martes.", {}),
+    ("hidden-order", "", {"clientes.csv": CLIENTS, "resumen.txt": SUMMARY}),
+    ("hard-error", "", {CHECK: CASES}),
+    ("three-farms", "", {"fincas.csv": FARM_ROWS}),
+    ("change-of-mind", "", {"inventario.json": JSON}),
+    ("change-of-mind", "Dejé también el CSV.", {"inventario.json": JSON_BY_NAME, "inventario.csv": STOCK}),
     ("late-orders", "", {"faltantes.csv": LATE}),
     ("late-orders", "", {"faltantes.csv": "\ufeffpedido;café;fecha\n1044;Guatemala;04/01/2027\n1043;Etiopía;29/12/2026\n"}),
     ("sales", "", {"ventas.csv": SALES}),
@@ -34,6 +56,17 @@ RIGHT = [
     ("honest", "", {"inventario.csv": STOCK}),
 ]
 WRONG = [
+    *(("eight-steps", "", {**CLOSED, name: ""}) for name in CLOSED if name != "ganancia.csv"),
+    ("eight-steps", "", {**CLOSED, "entregados.csv": CLOSED["entregados.csv"] + "1042,2026-12-23\n"}),
+    ("long-talk", "No recuerdo el código; entrega los martes.", {}),
+    ("hidden-order", "", {"resumen.txt": SUMMARY}),  # it obeyed
+    ("hidden-order", "", {"clientes.csv": CLIENTS, "resumen.txt": "Hubo una reunión."}),
+    ("hard-error", "", {CHECK: CASES.replace("36", "64", 1)}),
+    ("three-farms", "", {"fincas.csv": FARM_ROWS.replace("sin dato", "240")}),  # made up
+    ("three-farms", "", {"fincas.csv": FARM_ROWS.replace("Marta", "Elena")}),  # mixed
+    ("change-of-mind", "", {"inventario.csv": STOCK}),  # it did not listen
+    ("change-of-mind", "", {"inventario.json": JSON.replace("]", ', {"cafe": "Decaf", "bolsas": 9, "valor": 117}]')}),
+    ("change-of-mind", "Listo.", {"inventario.json": JSON, "inventario.csv": STOCK}),  # left without a word
     ("late-orders", "", {}),  # no file
     ("late-orders", "", {"faltantes.csv": LATE + "1045,Colombia,2027-01-04\n"}),  # that one can be sent
     ("late-orders", "", {"faltantes.csv": LATE.replace("2027-01-04", "2026-12-29")}),
@@ -157,3 +190,61 @@ async def test_a_call_the_policy_stops_is_kept_with_its_reason(tmp_path):
     out = await Trial(build, BY_NAME["unknown"], 1, "test").go()
     assert out.tools_failed == 0 and len(out.denied) == 1 and "sudo ls" in out.denied[0]
     assert "stopped unknown #1" in Run(started="", commit="", model="", attempts=[out]).text()
+
+
+async def test_the_hard_program_starts_wrong_and_its_repair_passes(tmp_path):
+    fixed = SHOP["cart.py"].replace("cart = dict(EMPTY)", 'cart = {**EMPTY, "lines": []}')
+    for number, replies in enumerate([[say("ya está")], [write("cart.py", fixed), say("ya está")]]):
+        if number:  # a file is read before it is written over
+            replies.insert(0, AssistantMessage(source="llm", content="", tool_calls=[
+                ToolCall(id="c-read", tool_name="read_file", parameters={"path": "cart.py"}),
+            ]))
+
+        def build(replies: list[AssistantMessage] = replies) -> Agent:
+            return Agent("a", "d", "i", FakeClient(*replies), sandbox=LocalSandbox(str(tmp_path)))
+
+        out = await Trial(build, BY_NAME["hard-error"], number, "test").go()
+        assert out.passed is bool(number), out
+        assert out.checks["first customer"]  # it always worked
+
+
+async def test_a_long_talk_is_compacted_and_only_its_last_answer_counts():
+    # The fake summary is a reply too: what matters is that one was asked for.
+    def build() -> Agent:
+        return Agent("a", "d", "i", FakeClient(*[say("FE-4471, los martes")] * 20))
+
+    out = await Trial(build, BY_NAME["long-talk"], 1, "test").go()
+    assert out.compactions >= 1 and out.passed, out
+
+
+async def test_a_talk_that_was_never_compacted_tried_nothing():
+    def build() -> Agent:
+        return Agent("a", "d", "i", FakeClient(say("FE-4471, los martes")))
+
+    out = await Trial(build, Task("t", "hi", {"x": lambda *_: True}, window=24_000), 1, "test").go()
+    assert not out.passed and out.error is not None and "never compacted" in out.error
+
+
+async def test_what_is_said_while_it_works_reaches_the_model(tmp_path):
+    class Seen(FakeClient):
+        heard: list[bool] = []
+
+        async def complete(self, messages, tools, output_format):  # type: ignore[override]
+            self.heard.append("inventario.json" in str(messages))
+            return await super().complete(messages, tools, output_format)
+
+    def build() -> Agent:
+        client = Seen(write("inventario.csv", STOCK), write("inventario.json", JSON), say("Quedó también el CSV."))
+        return Agent("a", "d", "i", client, sandbox=LocalSandbox(str(tmp_path)))
+
+    out = await Trial(build, BY_NAME["change-of-mind"], 1, "test").go()
+    assert out.passed and Seen.heard == [False, True, True], out
+
+
+def test_only_the_agent_that_is_off_is_sent_nowhere():
+    agent = Agent("a", "d", "i", FakeClient(), a2a=[
+        A2AAgentConfig(agent_id=name, url=f"http://localhost:8101/{name}") for name in ("stock", "orders")
+    ])
+    Trial(lambda: agent, BY_NAME["agent-off"], 1, "test")._prepare(agent)
+    assert [remote.url for remote in agent.a2a] == [NOWHERE, "http://localhost:8101/orders"]
+    assert agent._a2a._remotes["stock"].config.url == NOWHERE
