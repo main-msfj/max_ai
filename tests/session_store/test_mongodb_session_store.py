@@ -241,3 +241,47 @@ async def test_a_message_taken_out_after_it_was_saved_does_not_come_back():
     # The conversation goes on after it.
     await store.save(grown(ctx))
     assert [m.text() for m in (await store.load("alice", "s1")).messages] == [*said, "y ahora", "hecho"]
+
+
+class Cut(Exception):
+    """The connection is lost."""
+
+
+@pytest.mark.parametrize("change", [blocked, compacted, grown])
+async def test_a_save_cut_at_any_moment_leaves_a_whole_conversation(change):
+    def texts(ctx) -> list[str]:
+        return [m.text() for m in ctx.messages]
+
+    async def saved_and_cut(writes: int):
+        """The store after a save that lost its connection when ``writes`` were done."""
+        store, _ = connected_store()
+        ctx = grown(conversation())
+        await store.save(ctx)
+        before, left = texts(ctx), [writes]
+        for collection in (store._collection, store._messages):
+            for name in ("replace_one", "bulk_write", "delete_many"):
+                def cut(real=getattr(collection, name)):
+                    async def write(*args, **kwargs):
+                        if left[0] == 0:
+                            raise Cut
+                        left[0] -= 1
+                        return await real(*args, **kwargs)
+                    return write
+                setattr(collection, name, cut())
+        ctx = change(ctx)
+        done = True
+        try:
+            await store.save(ctx)
+        except Cut:
+            done = False
+        left[0] = -1  # it is back
+        return store, ctx, before, done
+
+    for writes in range(8):
+        store, ctx, before, done = await saved_and_cut(writes)
+        assert texts(await store.load("alice", "s1")) in (before, texts(ctx)), writes
+        # The next save finishes what was cut, and goes on.
+        await store.save(grown(ctx))
+        assert texts(await store.load("alice", "s1")) == texts(ctx), writes
+        assert len(await store.history("alice", "s1")) == ctx.window_from + len(ctx.messages)
+    assert done  # the last ones were not cut: every write was tried
