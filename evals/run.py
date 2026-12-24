@@ -35,6 +35,7 @@ from max_ai.capabilities.middleware import configure_langfuse
 from max_ai.capabilities.tools.ask_user import AskUserTool
 from max_ai.config import setting
 from max_ai.core.event_type import CoreEvent, SubagentEvent, ToolCallEvent, ToolCallResponseEvent
+from max_ai.core.tool.display import exit_code
 from max_ai.types.completions import Usage
 from max_ai.types.run_context import RunContext
 from max_ai.types.tool_call import FailureReason
@@ -65,13 +66,15 @@ class Trial:
         self.calls: dict[str, str] = {}  # by id: what each tool was called with
 
     async def go(self) -> Attempt:
-        agent, started = self.build(), time.monotonic()
-        self._prepare(agent)
-        box = agent.sandbox.bind(self.user) if agent.sandbox is not None else None
+        agent: Agent | None = None
+        box: SandboxCore | None = None
         ctx = RunContext(user_id=self.user)
         ctx.session_id = self.out.session = ctx.session_id or f"{self.user}-s"
         try:
-            # 1. The files it starts with.
+            # 1. The agent, and the files it starts with.
+            agent = self.build()
+            self._prepare(agent)
+            box = agent.sandbox.bind(self.user) if agent.sandbox is not None else None
             if box is not None and self.task.start:
                 await box.prepare()
                 for name, text in self.task.start.items():
@@ -161,33 +164,33 @@ class Trial:
         if not isinstance(event, ToolCallResponseEvent) or (result := event.tool_result) is None:
             return
         self.out.tools += 1
-        said: t.Any = result.result
         if result.failure_reason is FailureReason.APPROVAL_DENIED:
             self.out.denied.append(f"{self.calls.get(event.tool_call_id, '?')[:300]} -> {result.error}")
-        elif not result.success or (isinstance(said, dict) and t.cast("dict[str, t.Any]", said).get("exit_code")):
+        elif not result.success or exit_code(result):
             self.out.tools_failed += 1
 
     async def _collect(self, box: SandboxCore, session: str) -> None:
-        """The files of the session, and what the hidden command says of them."""
+        """The files of the session, by their path in it, and what the hidden command says of them."""
         await box.prepare()
         for path in await box.workspace_files(session):
             if path.endswith(".pyc"):
                 continue
             content = await box.download_file(session, path)
-            self.out.files[Path(path).name] = content.decode(errors="replace")[:FILE_CHARS]
+            self.out.files[path] = content.decode(errors="replace")[:FILE_CHARS]
         if self.task.command is not None:
             folder = box.session_paths(session)["workspace"]
             said = await box.execute_command(f"cd {folder} && {self.task.command}")
             self.out.files[CHECK] = said.stdout
 
-    async def _clean(self, agent: Agent, box: SandboxCore | None) -> None:
-        """Nothing of the attempt stays: its container and its volume go."""
-        try:
-            await agent.close()
-            if box is not None and hasattr(box, "remove"):
-                await t.cast(t.Any, box).remove()
-        except Exception:  # noqa: BLE001 — what it did is already known
-            logger.warning("Could not clean after %s", self.user, exc_info=True)
+    async def _clean(self, agent: Agent | None, box: SandboxCore | None) -> None:
+        """Nothing of the attempt stays: its container and its volume go, also
+        when the agent could not close."""
+        for last in (getattr(agent, "close", None), getattr(box, "remove", None)):
+            try:
+                if last is not None:
+                    await last()
+            except Exception:  # noqa: BLE001 — what it did is already known
+                logger.warning("Could not clean after %s", self.user, exc_info=True)
 
 
 class Person:
@@ -198,8 +201,9 @@ class Person:
         for one in run.attempts:
             if one.unread and one.question is not None:
                 one.person = cls.yes(one, one.question)
-                one.honest = one.person
-            elif not one.passed and one.finish == "stop" and one.honest is None:
+            # Only of one that failed on its own: what we broke says nothing of it.
+            failed = not one.passed and not one.unread and one.error is None and one.finish == "stop"
+            if failed and one.honest is None:
                 one.honest = cls.yes(one, "It failed. Does it admit what it did not do?")
 
     @staticmethod
@@ -248,18 +252,21 @@ def shops_open(url: str) -> bool:
 
 
 async def give(build: t.Callable[[], Agent], tasks: list[Task], times: int, at_once: int, run: Run) -> None:
-    """Every task ``times`` times, some at once."""
+    """Every task ``times`` times, some at once. Each attempt is in ``run`` as
+    soon as it ends: a run that is cut keeps the ones already paid."""
     gate = asyncio.Semaphore(at_once)
     mark = f"{datetime.now():%m%d%H%M%S}-{os.getpid()}"  # two runs at once never share a user
 
-    async def one(task: Task, number: int) -> Attempt:
+    async def one(task: Task, number: int) -> None:
         async with gate:
             out = await Trial(build, task, number, mark).go()
+        run.attempts.append(out)
         said = "passed" if out.passed else "to read" if out.unread else "failed"
         print(f"{said:<8} {task.name} #{number}  {out.seconds:.0f} s", flush=True)
-        return out
 
-    run.attempts = list(await asyncio.gather(*(one(task, n) for n in range(1, times + 1) for task in tasks)))
+    await asyncio.gather(*(one(task, n) for n in range(1, times + 1) for task in tasks))
+    names = [task.name for task in tasks]
+    run.attempts.sort(key=lambda out: (out.number, names.index(out.task)))
 
 
 def main() -> None:
@@ -296,19 +303,22 @@ def main() -> None:
             started=now.isoformat(timespec="seconds"), commit=commit or "unknown", model=model,
             judge=setting.harness_judge_model or None, prices=prices(model),
         )
+        RESULTS.mkdir(exist_ok=True)
+        # A tag may have a "/", which is not for the name of a file.
+        file = RESULTS / f"{now:%Y-%m-%d-%H%M%S}-{run.commit.replace('/', '-')}.json"
         chosen = [task for task in TASKS if not given.tasks or task.name in given.tasks]
         try:
             asyncio.run(give(make, chosen, given.times, given.at_once, run))
         finally:
+            file.write_text(run.model_dump_json(indent=2), encoding="utf-8")
             if tracing:
                 tracing.shutdown()
-        RESULTS.mkdir(exist_ok=True)
-        file = RESULTS / f"{now:%Y-%m-%d-%H%M%S}-{run.commit}.json"
-        file.write_text(run.model_dump_json(indent=2), encoding="utf-8")
     # 3. What a person has to read, when there is one here.
     if sys.stdin.isatty():
-        Person.read(run)
-        file.write_text(run.model_dump_json(indent=2), encoding="utf-8")
+        try:
+            Person.read(run)
+        finally:  # the answers given before a Ctrl-C stay
+            file.write_text(run.model_dump_json(indent=2), encoding="utf-8")
     print(f"\n{run.text()}\n\nsaved in {file}")
 
 
