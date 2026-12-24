@@ -126,7 +126,8 @@ describes the code as it is now.
   in the sandbox.
 - A2A (`maxai[a2a]`): a remote agent is one tool (`A2AAgentConfig`), and
   `A2AServer` serves this agent to others. Text and data only.
-- `ConnectionErrorEvent`: tells the host which server, agent or key is missing.
+- `ConnectionErrorEvent`: tells the host which server, agent or key is missing;
+  the CLI and the web show it.
 - Prompt layers built by `NativePrompt` in a cache-friendly order;
   `CustomLayer` for your own text.
 - Middleware with `turn`, `model`, `stream` and `tool` hooks;

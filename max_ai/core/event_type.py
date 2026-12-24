@@ -338,6 +338,19 @@ class ConnectionErrorEvent(ErrorsEvent):
     name: str = Field(..., description="Its server_id, its agent_id, or the name of the key the skills miss")
     problem: ConnectionProblem
 
+    @property
+    def text(self) -> str:
+        """As a person reads it, on any screen."""
+        if self.kind == "skill":
+            return f"The skills miss the key {self.name}: connect it to use them whole."
+        what = "MCP server" if self.kind == "mcp" else "Agent"
+        why = {
+            ConnectionProblem.MISSING_KEY: "its key was not given. Connect it to use it.",
+            ConnectionProblem.KEY_REFUSED: "its key was refused. Connect it again.",
+            ConnectionProblem.NOT_REACHED: "it does not answer. It is tried again later.",
+        }[self.problem]
+        return f"{what} {self.name} is not connected: {why}"
+
 
 class FatalErrorEvent(ErrorsEvent):
     """Event emitted for unrecoverable errors that terminate execution."""

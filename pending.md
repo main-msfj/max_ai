@@ -173,8 +173,6 @@ Done last.
   user, and the lazy sandbox saves nothing. Delete it and read the photo
   after each turn. Lost: a brand new conversation shows no `/skill` commands
   until its first turn ends (or copy the photo of the user's last session).
-- [ ] **Show what could not be connected.** The agent gives a
-  `ConnectionErrorEvent`; the CLI does not draw it.
 - [ ] **The web UI** is merged (PR 99). Left: `web.py` accepts an `Origin`
   equal to its own host, which the testing server refuses: review it.
 - [ ] Deleting a fact with its approval, seen in the CLI on

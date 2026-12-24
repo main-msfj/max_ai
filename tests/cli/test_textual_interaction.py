@@ -598,6 +598,25 @@ async def test_status_shows_a_model_retry_until_the_answer_comes(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_an_agent_that_does_not_answer_is_said_above_the_answer(tmp_path):
+    from max_ai.capabilities.a2a import A2AAgentConfig
+    from max_ai.interface.cli.blocks import AssistantBlock, NoteLine
+
+    agent = Agent("test", "d", "i", EchoLLM(), a2a=[A2AAgentConfig(agent_id="stock", url="http://127.0.0.1:9")])
+    app = MaxAIApp(agent)
+    async with app.run_test() as pilot:
+        app.query_one(TextArea).text = "hello"
+        await pilot.press("enter")
+        async with asyncio.timeout(10):
+            while not app.query(AssistantBlock) or app._busy:
+                await pilot.pause(0.05)
+        drawn = [block for block in app.query("NoteLine, AssistantBlock")]
+        lines = [str(block.render()) if isinstance(block, NoteLine) else "answer" for block in drawn]
+        said = "○ Agent stock is not connected: it does not answer. It is tried again later."
+        assert lines.count(said) == 1 and lines.index(said) < lines.index("answer")
+
+
+@pytest.mark.asyncio
 async def test_the_background_tasks_are_counted_listed_and_told_when_they_end(tmp_path):
     from max_ai.core.event_type import LoopNoticeEvent
     from max_ai.interface.cli.blocks import NoteLine
