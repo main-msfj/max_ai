@@ -246,3 +246,59 @@ async def test_an_agent_with_everything_connected_tells_nothing():
     agent = Agent("a", "d", "i", FakeClient(say("Here.")))
     assert await events_of(agent) == ({}, "Here.")
     await agent.close()
+
+
+class Seen(FakeClient):
+    """Keeps the messages each call was sent, as text."""
+
+    def __init__(self, *replies) -> None:
+        super().__init__(*replies)
+        self.sent: list[str] = []
+
+    async def complete(self, messages, tools, output_format):  # type: ignore[override]
+        self.sent.append(str(messages))
+        return await super().complete(messages, tools, output_format)
+
+
+async def test_the_model_is_told_in_each_turn_what_it_cannot_use(refuses, nobody):
+    client, ctx = Seen(*[say("Here.")] * 3), RunContext(user_id="u", session_id="s")
+    agent = Agent(
+        "a", "d", "i", client,
+        mcp=[HTTPServerConfig(server_id="files", url=f"http://127.0.0.1:{refuses}/mcp", secret=MCPSecret(type="bearer", keys=[GIVEN]))],
+        a2a=[A2AAgentConfig(agent_id="stock", url=f"http://127.0.0.1:{nobody}")],
+    )
+    # 1. Both in one note, before the first answer and without the key.
+    await agent.run("hi", ctx, secrets=SECRETS)
+    assert client.sent[0].count("In this turn you cannot use") == 1
+    assert "- agent stock: it does not answer" in client.sent[0]
+    assert "- MCP server files: its key was refused" in client.sent[0] and "SECRET" not in client.sent[0]
+    # 2. The agent is back: the note of the next turn no longer names it.
+    remote = agent._a2a._remotes["stock"]
+    remote.client, remote.card = Answers(), AgentCard(name="stock", description="knows")
+    await agent.run("hi", ctx, secrets=SECRETS)
+    assert client.sent[1].count("In this turn you cannot use") == 2
+    assert client.sent[1].count("- agent stock:") == 1 and client.sent[1].count("- MCP server files:") == 2
+
+
+async def test_a_key_that_ended_is_told_when_only_the_look_at_a_task_finds_it(monkeypatch):
+    client, ctx = Seen(say("Here.")), RunContext(user_id="u", session_id="s")
+    agent = Agent("a", "d", "i", client, a2a=[A2AAgentConfig(agent_id="stock", url="http://localhost:1")])
+    remote = agent._a2a._remotes["stock"]
+    remote.client, remote.card = Answers(), AgentCard(name="stock")  # reached in an older turn
+    ctx.a2a_tasks["stock/t1"] = {"task_id": "t1", "agent_id": "stock", "tool_name": "agent_stock"}
+    request = httpx.Request("POST", "http://localhost:1")
+    ended = httpx.HTTPStatusError("no", request=request, response=httpx.Response(401, request=request))
+
+    async def refused(self, request, *, context):
+        raise ended
+
+    monkeypatch.setattr(Answers, "get_task", refused, raising=False)
+    await agent.run("hi", ctx)
+    assert "- agent stock: its key was refused" in client.sent[0]
+    assert "stock/t1" in ctx.a2a_tasks  # it is looked at again later
+
+
+async def test_with_everything_connected_nothing_is_said():
+    client = Seen(say("Here."))
+    await Agent("a", "d", "i", client).run("hi", RunContext(user_id="u", session_id="s"))
+    assert "you cannot use" not in client.sent[0]

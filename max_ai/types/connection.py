@@ -18,6 +18,15 @@ class ConnectionProblem(enum.StrEnum):
     KEY_REFUSED = "key_refused"  # the key is wrong or it ended: connect it again
     NOT_REACHED = "not_reached"  # it does not answer: it is tried again later
 
+    @property
+    def said(self) -> str:
+        """As the model reads it."""
+        return {
+            self.MISSING_KEY: "its key was not given; the user has to connect it",
+            self.KEY_REFUSED: "its key was refused; the user has to connect it again",
+            self.NOT_REACHED: "it does not answer",
+        }[self]
+
     @classmethod
     def of(cls, error: BaseException | None) -> ConnectionProblem | None:
         """The problem behind ``error``, looking also at what caused it; None

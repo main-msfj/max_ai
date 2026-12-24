@@ -53,6 +53,11 @@ class HarnessLoopHook(LoopHook):
         "\nIt did not finish its work. Tell the user, and ask whether to run it again; "
         "do not run it again on your own."
     )
+    NOT_CONNECTED: t.ClassVar[str] = (
+        "In this turn you cannot use:\n{lost}\n"
+        "If the task needs one of them, tell the user what you could not check or do, and why. "
+        "Never guess it nor leave it unsaid."
+    )
     BACKGROUND_LINES: t.ClassVar[int] = 20  # of the end of its output, told with the task
 
     def __init__(
@@ -119,11 +124,24 @@ class HarnessLoopHook(LoopHook):
         mcp = await self.look_mcp(ctx)
         a2a = await self.look_a2a(ctx)
         bash = await self.look_bash(ctx)
-        # 2. No wait from here on: each one that ended is forgotten and its note written.
+        # 2. What is not connected, once a turn (its first call is number 1). After
+        #    the looks: one of them may have found that a key ended.
+        if state.iteration <= 1:
+            notes += self.connection_notes()
+        # 3. No wait from here on: each one that ended is forgotten and its note written.
         notes += self.mcp_notes(ctx, mcp)
         notes += self.a2a_notes(ctx, a2a)
         notes += self.bash_notes(ctx, state, bash)
         return notes
+
+    def connection_notes(self) -> list[str]:
+        """The MCP servers and the agents that are not connected, in one note."""
+        lost = [
+            f"- {kind} {name}: {problem.said}"
+            for kind, manager in (("MCP server", self.mcp), ("agent", self.a2a)) if manager is not None
+            for name, problem in manager.problems.items()
+        ]
+        return [self.NOT_CONNECTED.format(lost="\n".join(lost))] if lost else []
 
     async def look_mcp(self, ctx: RunContext) -> list[tuple[MCPTask, CallToolResult | None]]:
         """The MCP tasks of ``ctx`` that ended; they stay in ``ctx``."""
