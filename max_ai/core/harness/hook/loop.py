@@ -119,15 +119,16 @@ class HarnessLoopHook(LoopHook):
 
     async def notes(self, ctx: RunContext, state: LoopState) -> list[str]:
         notes = await super().notes(ctx, state)
-        # At the first call of each turn, which the loop has counted already.
-        if state.iteration <= 1:
-            notes += self.connection_notes()
         # 1. Every kind of task is looked at. None is forgotten yet: a turn
         #    cancelled while someone is asked loses nothing.
         mcp = await self.look_mcp(ctx)
         a2a = await self.look_a2a(ctx)
         bash = await self.look_bash(ctx)
-        # 2. No wait from here on: each one that ended is forgotten and its note written.
+        # 2. What is not connected, once a turn (its first call is number 1). After
+        #    the looks: one of them may have found that a key ended.
+        if state.iteration <= 1:
+            notes += self.connection_notes()
+        # 3. No wait from here on: each one that ended is forgotten and its note written.
         notes += self.mcp_notes(ctx, mcp)
         notes += self.a2a_notes(ctx, a2a)
         notes += self.bash_notes(ctx, state, bash)
