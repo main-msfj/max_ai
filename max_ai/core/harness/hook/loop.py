@@ -205,8 +205,9 @@ class HarnessLoopHook(LoopHook):
         for task_id, command in list(ctx.tasks.items()):
             task = known.get(task_id)
             if task is not None and task.state is TaskStatus.RUNNING:
-                # Said on the first model call of a turn: the user is back and it is not over.
-                if state.iteration == 0:
+                # Said on the first model call of a turn, already counted as 1: the user is
+                # back and it is not over.
+                if state.iteration <= 1:
                     text = self.BACKGROUND_SLEPT if self.sandbox.freeze else self.BACKGROUND_RUNNING
                     notes.append(text.format(id=task_id, command=command))
                 continue

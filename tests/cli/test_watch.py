@@ -59,7 +59,10 @@ async def test_writing_while_it_waits_runs_one_turn_not_two(tmp_path, monkeypatc
             # The user writes: that turn runs, and the wait starts again after it.
             await say(app, pilot, "hola")
             await idle(app, pilot)
-            assert [block.text for block in app.query(AssistantBlock)] == ["re: hola"]
+            assert len(list(app.query(AssistantBlock))) == 1
+            # The model and the user are told that the task goes on.
+            lines = [str(line.render()) for line in app.query(NoteLine)]
+            assert "○ Background task 1 is still running · sleep 30" in lines
             await pilot.pause(0.4)
             assert app.talk.watch is not None and not app._busy
             assert len(list(app.query(AssistantBlock))) == 1
