@@ -3,11 +3,14 @@ and the routes it asks, each in the page's own shapes."""
 
 from __future__ import annotations
 
+import typing as t
+
 import httpx
 
 from max_ai.agents import Agent
 from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.core.event_type import (
+    ConnectionErrorEvent,
     ModelCallEvent,
     ModelResponseEvent,
     ModelStreamChunkEvent,
@@ -18,6 +21,7 @@ from max_ai.core.event_type import (
 from max_ai.core.messages import AssistantMessage, ToolCall, ToolMessage, UserMessage
 from max_ai.interface.server import AgentServer, WebPage
 from max_ai.interface.server.web import PageEvents, WebShapes
+from max_ai.types.connection import ConnectionProblem
 from max_ai.types.tool_call import ToolResult
 from tests.middleware.fakes import FakeClient, say
 
@@ -66,6 +70,22 @@ def test_calls_that_wait_become_cards_and_every_end_is_followed_by_idle():
     assert waiting[0]["calls"] == calls and waiting[1]["status"] == "waiting"
     failed = page.turn({"event_type": "failed", "error": "boom"}, {})
     assert failed[0] == {"type": "turn_end", "status": "error", "summary": "boom", "state": {}}
+
+
+def test_what_is_not_connected_is_a_note_with_what_to_do():
+    said: dict[tuple[t.Literal["mcp", "a2a", "skill"], str, ConnectionProblem], str] = {
+        ("mcp", "files", ConnectionProblem.KEY_REFUSED):
+            "MCP server files is not connected: its key was refused. Connect it again.",
+        ("a2a", "stock", ConnectionProblem.NOT_REACHED):
+            "Agent stock is not connected: it does not answer. It is tried again later.",
+        ("a2a", "stock", ConnectionProblem.MISSING_KEY):
+            "Agent stock is not connected: its key was not given. Connect it to use it.",
+        ("skill", "MAPS_KEY", ConnectionProblem.MISSING_KEY):
+            "The skills miss the key MAPS_KEY: connect it to use them whole.",
+    }
+    for (kind, name, problem), text in said.items():
+        event = ConnectionErrorEvent(source="a", kind=kind, name=name, problem=problem)
+        assert PageEvents().turn(event, {}) == [{"type": "note", "text": text}]
 
 
 def test_the_history_closes_each_turn_and_puts_each_result_on_its_line():

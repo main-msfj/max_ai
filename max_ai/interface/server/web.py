@@ -37,6 +37,7 @@ from ...capabilities.tools.todos import WriteTodosTool
 from ...core.event_type import (
     CompactionEvent,
     CompactionStartEvent,
+    ConnectionErrorEvent,
     CoreEvent,
     FatalErrorEvent,
     LoopNoticeEvent,
@@ -130,12 +131,15 @@ class PageEvents:
             return self.answered(event.tool_call_id, event.tool_result)
         if isinstance(event, TodosEvent):
             return [{"type": "todos", "todos": [todo.model_dump() for todo in event.todos]}]
-        # 3. Compaction, a background task that ended, and an error that stops the turn.
+        # 3. Compaction, what is not connected, a background task that ended,
+        #    and an error that stops the turn.
         if isinstance(event, CompactionStartEvent):
             return [{"type": "compaction_start"}]
         if isinstance(event, CompactionEvent):
             note = f"Context compacted: {event.tokens_before:,} → {event.tokens_after:,} tokens."
             return [{"type": "compaction", "note": note}] if event.changed else []
+        if isinstance(event, ConnectionErrorEvent):
+            return [{"type": "note", "text": event.text}]
         if isinstance(event, LoopNoticeEvent) and event.message.startswith(NOTES):
             return [{"type": "note", "text": event.message.strip().splitlines()[0]}]
         if isinstance(event, FatalErrorEvent):

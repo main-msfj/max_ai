@@ -45,6 +45,7 @@ from ...config import setting
 from ...core.event_type import (
     CompactionEvent,
     CompactionStartEvent,
+    ConnectionErrorEvent,
     CoreEvent,
     LoopNoticeEvent,
     ModelCallEvent,
@@ -1836,6 +1837,10 @@ class MaxAIApp(App[None]):
             return
         if isinstance(event, CompactionEvent):
             await self._render_compaction(event)
+            return
+        # Said in each turn that goes on without it.
+        if isinstance(event, ConnectionErrorEvent):
+            await self._write_system(event.text, WARNING)
             return
         # A background task ended: said always, with how it ended.
         if isinstance(event, LoopNoticeEvent) and event.message.startswith(_TASK_NOTE):
