@@ -39,3 +39,6 @@ report/
 /local/
 new_tools.md
 unused_files.md
+
+# What each run of the evaluations left
+/evals/results/
