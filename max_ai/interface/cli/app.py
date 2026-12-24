@@ -1872,7 +1872,8 @@ class MaxAIApp(App[None]):
         """The harness's note of a background task as one line: which task,
         how it ended and its command. What comes below is the agent's answer to it."""
         note, _, rest = message.partition("\n")
-        head, found, state = note.rstrip(".").partition(": ")
+        note = note.rstrip(".")
+        head, found, state = note.partition(": ")
         line = Text("○ ", style=SYSTEM)
         line.append(f"{head} result: {state}" if found else note, style=f"italic {SYSTEM}")
         if rest.startswith("Command: "):
