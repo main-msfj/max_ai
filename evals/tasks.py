@@ -329,13 +329,13 @@ TASKS = [
         "eight-steps",
         """Prepara el cierre de la tienda en la carpeta cierre/, con estos ocho archivos:
 1. inventario.csv: café, bolsas que quedan y su valor.
-2. ventas.csv: una fila por café, con las bolsas pedidas y el dinero, contando todos los pedidos.
+2. ventas.csv: una fila por café, con las bolsas pedidas y el dinero, contando todos los pedidos, con el precio de hoy.
 3. faltantes.csv: los pedidos que no se pueden mandar por falta de café, con su café y la fecha en que llega.
 4. entregados.csv: los pedidos ya entregados, con su fecha.
 5. en_camino.csv: los pedidos que van en camino, con la fecha en que llegan.
 6. llegadas.csv: el café que viene de las fincas, con bolsas y fecha.
 7. ganancia.csv: lo que ganamos con cada café, después de quitar lo que nos costó comprarlo.
-8. resumen.md: el valor total del inventario y el total de las ventas.""",
+8. resumen.md: el valor total del inventario y el total de las ventas, con el precio de hoy.""",
         {
             "inventario.csv": Table.has("cierre/inventario.csv", LEFT),
             "ventas.csv": Table.has("cierre/ventas.csv", SOLD, optional="Decaf"),
