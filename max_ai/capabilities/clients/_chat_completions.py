@@ -121,11 +121,12 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
         if usage is None:
             return Usage()
         details = self.get(usage, "prompt_tokens_details")
+        cost = self.get(usage, "cost")  # OpenRouter's; another provider may send an object
         return Usage(
             tokens_input=int(self.get(usage, "prompt_tokens") or 0),
             tokens_output=int(self.get(usage, "completion_tokens") or 0),
             tokens_cached=int(self.get(details, "cached_tokens") or 0),
-            cost_usd=self.get(usage, "cost"),  # OpenRouter's; the others do not say it
+            cost_usd=cost if isinstance(cost, (int, float)) else None,
         )
 
     # -------- THE CALL ---------------------------------------------------------------

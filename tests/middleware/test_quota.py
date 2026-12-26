@@ -44,7 +44,7 @@ def clock(monkeypatch) -> type[Clock]:
 
 def at(usd: float) -> dict[str, Price]:
     """Prices with which every call of the fake model costs ``usd``: it reads 1,000 tokens."""
-    return {"fake-model": Price(input=1000 * usd, output=0)}
+    return {"fake-model": Price(input=1000 * usd, output=0), "m": Price(input=1, output=1)}  # m: the judge
 
 
 def make_agent(tmp_path, client: FakeClient, usd: float = 0.25, **options) -> Agent:
@@ -141,6 +141,35 @@ def test_an_agent_with_a_model_without_a_price_is_not_built(tmp_path, monkeypatc
     monkeypatch.setattr(setting, "summary_model", "small")
     with pytest.raises(ValueError, match="no price for 'small'"):
         make_agent(tmp_path, FakeClient())
+    # And the judge.
+    monkeypatch.setattr(setting, "summary_model", "")
+    monkeypatch.setattr(setting, "harness_judge_model", "judge-1")
+    with pytest.raises(ValueError, match="no price for 'judge-1'"):
+        make_agent(tmp_path, FakeClient())
+
+
+@pytest.mark.parametrize("cost, kept", [(0.07, 0.07), ({"total_cost": 0.07}, None), (None, None)])
+def test_only_a_cost_that_is_a_number_is_read(cost, kept):
+    said = FakeClient().normalize_usage_stats({"prompt_tokens": 10, "completion_tokens": 1, "cost": cost})
+    assert (said.tokens_input, said.cost_usd) == (10, kept)
+
+
+async def test_a_turn_stopped_during_the_charge_still_pays_both_periods(tmp_path):
+    class SlowStore(LocalQuotaStore):
+        async def _add(self, user_id, period, usd, now):
+            await asyncio.sleep(0.2)
+            return await super()._add(user_id, period, usd, now)
+
+    agent, token = make_agent(tmp_path, FakeClient()), CancellationToken()
+    store = budget_of(agent).store = SlowStore(tmp_path / "slow")
+    running = asyncio.create_task(agent.run("hola", RunContext(user_id="ana", session_id="s"), cancellation=token))
+    while not budget_of(agent).store._locks and not running.done():  # type: ignore[attr-defined]
+        await asyncio.sleep(0.01)  # until the first period is written
+    token.cancel()
+    await asyncio.wait_for(running, 5)
+    await asyncio.sleep(0.6)
+    spent = [await store.read("ana", period, MONDAY) for period in QuotaPeriod]
+    assert [one.usd if one else None for one in spent] == [0.25, 0.25]
 
 
 def test_a_call_costs_its_tokens_with_the_cache_apart():

@@ -137,7 +137,8 @@ class BudgetMiddleware(CoreMiddleware):
             if model not in self.prices:
                 raise self.stop(self.NO_PRICE.format(model=model), self.EXCEEDED)
             cost = self.prices[model].cost(usage)
-        await self._charge(ctx.user_id, cost)
+        # A turn stopped just now still pays the whole charge, in both periods.
+        await asyncio.shield(self._charge(ctx.user_id, cost))
 
     async def _count_cut(self, ctx: RunContext, call: ModelCall, written: str) -> None:
         """A call that was cut never says what it used: it is counted here."""

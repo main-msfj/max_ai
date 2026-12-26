@@ -964,9 +964,10 @@ await budget.used("ana")  # how full each limit is, in percent, and when it star
 - With a limit used up, the next model call does not happen. The turn ends with
   `finish_reason="budget_exceeded"` and tells the user when to go on. At 80 %
   a `QuotaWarningEvent` warns them, once per period.
-- Every model needs its price, also the one of `SUMMARY_MODEL`: without it the
-  agent is not built. When the provider says what a call cost (OpenRouter
-  does), that is what counts; with your own provider key there, only its fee.
+- Every model needs its price, also those of `SUMMARY_MODEL` and
+  `HARNESS_JUDGE_MODEL`: without it the agent is not built. When the provider
+  says what a call cost (OpenRouter does), that is what counts; with your own
+  provider key there, only its fee.
 - What a call cost is known when it ends, so the last one may go a little over.
   One that is cut halfway costs an estimate: what went in, all at the price of
   new input, and what it had written. One that fails costs nothing.
