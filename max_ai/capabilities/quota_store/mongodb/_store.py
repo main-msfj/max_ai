@@ -1,18 +1,19 @@
-"""Usage in MongoDB: one document per ``(user_id, period)``."""
+"""What users spent in MongoDB: one document per ``(user_id, period)``."""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import typing as t
+from datetime import datetime
 
 from ....base.quota_store import CoreQuotaStore
-from ....core.model.quota import QuotaUsage
+from ....core.model.quota import QuotaPeriod, Spent
 from ._model import MongoDBQuotaStoreConfig
 
 
 class MongoDBQuotaStore(CoreQuotaStore):
-    """``add`` is one atomic ``$inc`` upsert, so any number of processes or
+    """``add`` is one atomic upsert, so any number of processes or
     serverless invocations can charge the same user at once. PyMongo is an
     optional dependency."""
 
@@ -75,22 +76,21 @@ class MongoDBQuotaStore(CoreQuotaStore):
                 await client.close()
 
     # -------- BACKEND HOOKS -----------------------------------------------------------
-    async def _usage(self, user_id: str, period_key: str) -> QuotaUsage:
-        doc = await self._collection.find_one({"user_id": user_id, "period": period_key})
-        return _usage(doc)
+    async def _read(self, user_id: str, period: QuotaPeriod) -> Spent | None:
+        doc = await self._collection.find_one({"user_id": user_id, "period": period.value})
+        return Spent.model_validate(doc) if doc else None
 
-    async def _add(self, user_id: str, period_key: str, delta: QuotaUsage) -> QuotaUsage:
+    async def _add(self, user_id: str, period: QuotaPeriod, usd: float, now: datetime) -> Spent:
         from pymongo import ReturnDocument
 
+        # The database itself sees if the period is open: no process reads and then writes.
+        is_open = {"$gt": ["$started_at", now - period.length]}
         doc = await self._collection.find_one_and_update(
-            {"user_id": user_id, "period": period_key},
-            {"$inc": delta.model_dump()},
+            {"user_id": user_id, "period": period.value},
+            [{"$set": {
+                "usd": {"$cond": [is_open, {"$add": ["$usd", usd]}, usd]},
+                "started_at": {"$cond": [is_open, "$started_at", now]},
+            }}],
             upsert=True, return_document=ReturnDocument.AFTER,
         )
-        return _usage(doc)
-
-
-def _usage(doc: dict[str, t.Any] | None) -> QuotaUsage:
-    if not doc:
-        return QuotaUsage()
-    return QuotaUsage(tokens=doc.get("tokens", 0), cost_usd=doc.get("cost_usd", 0.0), tasks=doc.get("tasks", 0))
+        return Spent.model_validate(doc)

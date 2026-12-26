@@ -13,7 +13,8 @@ from max_ai.base import MCPSecret, component
 from max_ai.capabilities.clients.openai import OpenAIChatCompletionClient
 from max_ai.capabilities.mcp import HTTPServerConfig
 from max_ai.capabilities.memory import LocalMemory
-from max_ai.capabilities.middleware import BudgetMiddleware
+from max_ai.capabilities.middleware import BudgetMiddleware, Price
+from max_ai.capabilities.quota_store import LocalQuotaStore
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.decorator import tool
 from max_ai.core.model.json_schema import model_from_schema
@@ -44,7 +45,7 @@ def full_agent(tmp_path, **extra) -> Agent:
         "billing", "d", "i", OpenAIChatCompletionClient(model="gpt-4o-mini"),
         sandbox=LocalSandbox(str(tmp_path / "work")),
         memory=LocalMemory(tmp_path / "memory"),
-        middlewares=[BudgetMiddleware(max_tokens=5000)],
+        middlewares=[BudgetMiddleware(7, {"gpt-4o-mini": Price(input=0.15, output=0.6)}, LocalQuotaStore(tmp_path / "quota"))],
         output_format=Invoice,
         mcp=[HTTPServerConfig(server_id="docs", url="http://localhost:9000/mcp",
                               secret=MCPSecret(type="bearer", keys=["DOCS_TOKEN"]))],
@@ -58,7 +59,7 @@ def test_an_agent_round_trips_through_json(tmp_path):
 
     assert (agent.name, agent.client.model) == ("billing", "gpt-4o-mini")
     assert isinstance(agent.sandbox, LocalSandbox) and agent.memory is not None
-    assert isinstance(agent.middlewares[1], BudgetMiddleware) and agent.middlewares[1].max_tokens == 5000
+    assert isinstance(agent.middlewares[1], BudgetMiddleware) and agent.middlewares[1].usd_per_week == 7
     assert list(agent.mcp[0].secret.keys) == ["DOCS_TOKEN"]
     assert agent.serialize().model_dump_json() == row  # stable
 

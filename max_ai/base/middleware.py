@@ -97,6 +97,9 @@ class CoreMiddleware(ComponentBase[MiddlewareConfig]):
         says which; None means it waits for a person."""
         return await call_next(record)
 
+    def check_models(self, models: list[str]) -> None:
+        """The models an agent calls, told when it is built; raise to refuse one."""
+
     def stop(self, detail: str = "", finish_reason: str = "stopped") -> StopRun:
         """The error that ends the turn: ``detail`` is what the user reads."""
         return StopRun(detail or self.stop_message, finish_reason=finish_reason, label=self.stop_message)

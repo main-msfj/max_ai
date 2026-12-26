@@ -48,7 +48,7 @@ from ..core.event_type import (
 )
 from ..core.harness import messages as harness
 from ..core.harness.hook import HarnessLoopHook, HarnessToolHook
-from ..core.harness.permission import AgentPolicy, Permissions
+from ..core.harness.permission import AgentPolicy, Judge, Permissions
 from ..core.harness.rules import Harness
 from ..core.inputs.image import ImagePart
 from ..core.inputs.message import InputMessage, UserInput
@@ -200,6 +200,10 @@ class Agent(ComponentBase[AgentSpec]):
         self._loop = Harness.loop_rules()
         self.middlewares = Harness.middleware_rules(self.middlewares, self.name)
         self._chain = MiddlewareChain(self.middlewares)
+        # Who writes the summaries, when it is another, and who judges the calls.
+        others = (getattr(self._loop.compaction, "client", None), Judge.configured())
+        for middleware in self.middlewares:
+            middleware.check_models([self.client.model, *(one.model for one in others if one is not None)])
         self.tools = Harness.tool_combination(
             self.toolset, self.sandbox, self.skills, self.memory, self.knowledge
         )

@@ -52,6 +52,7 @@ from ...core.event_type import (
     ModelResponseEvent,
     ModelRetryEvent,
     ModelStreamChunkEvent,
+    QuotaWarningEvent,
     ReasoningIterationEvent,
     SubagentEvent,
     TodosEvent,
@@ -1839,7 +1840,7 @@ class MaxAIApp(App[None]):
             await self._render_compaction(event)
             return
         # Said in each turn that goes on without it.
-        if isinstance(event, ConnectionErrorEvent):
+        if isinstance(event, (ConnectionErrorEvent, QuotaWarningEvent)):
             await self._write_system(event.text, WARNING)
             return
         # A background task ended: said always, with how it ended.

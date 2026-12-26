@@ -182,6 +182,8 @@ class Judge:
         """The tokens the answer says it used; None when it does not say them well."""
         try:
             usage = answer["usage"]
-            return Usage(tokens_input=usage["input_tokens"], tokens_output=usage["output_tokens"])
+            return Usage(
+                tokens_input=usage["input_tokens"], tokens_output=usage["output_tokens"], cost_usd=usage.get("cost"),
+            )
         except (KeyError, TypeError, ValueError):
             return None

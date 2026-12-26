@@ -4,9 +4,13 @@ What is still missing in `max_ai`. Only what is left: what is done is in
 `CHANGELOG.md`. `[ ]` not started, `[>]` in progress. Each feature is talked
 through before it is built. Check the code before trusting a line here.
 
-Last updated: 2026-12-22.
+Last updated: 2026-12-26.
 
 ## 1. Next
+
+The order, decided 2026-12-26: (1) slow MCP calls go on in the background,
+(2) subagents too, (3) the user corrects a subagent while it works, (4) the
+API. The scheduled tasks come later.
 
 - [>] **Agent spawn and multi-agent.** Done (2026-12-20, branch
   `feat/spawn-agent`): `spawn_agent`, a subagent with an empty conversation
@@ -81,10 +85,12 @@ Pieces that exist in the code but do not work end to end.
   `ctx.todos`; after that `AgentPlan` and `ctx.plan` can be deleted.
 - [ ] **The tool call a stopped subagent was in gets no closing event.** A
   host closes it when the `spawn_agent` result arrives (the CLI does).
-- [ ] **A middleware does not see what a spawned agent spends.** Each one
-  runs with its own `RunContext`, so a middleware's count (the budget's
-  tokens, cost and calls) starts at zero for it. To do together with moving
+- [ ] **What a middleware keeps in `state(ctx)` is not shared with a spawned
+  agent.** Each one runs with its own `RunContext`. The budget counts it: its
+  totals are per user, in the store. To do together with moving
   `middleware_state` out of `RunContext`.
+- [ ] **The cost in the traces charges cached tokens as any input.** It
+  reads the prices of the `ModelConfig`; the budget has its own (`Price`).
 - [ ] **An MCP stdio server can still get a secret through `args`.** Keys go
   only through `secret=MCPSecret(...)`; `args` is not checked.
 - [ ] **With `LocalSandbox` the model's commands run on the host.** A call
@@ -130,6 +136,9 @@ Pieces that exist in the code but do not work end to end.
     the model cannot: its `stop_task` is only for the sandbox.
   - [ ] Two programs of the same user (two CLI windows) do not see each
     other's tasks: each agent keeps its own count.
+- [ ] **A tool to schedule tasks**, later: the user asks for something at an
+  hour, or every so often, and the agent does it then. It needs a host that
+  stays up, so after the API. A part of the always-on agent below.
 - [ ] **Always-on agent.** It stays up and wakes on a schedule or an event.
   Design notes: `report/04`.
 - [ ] **Memory in MongoDB**, next to `LocalMemory` and `AzureBlobMemory` (one

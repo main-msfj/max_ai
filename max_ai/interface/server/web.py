@@ -45,6 +45,7 @@ from ...core.event_type import (
     ModelResponseEvent,
     ModelRetryEvent,
     ModelStreamChunkEvent,
+    QuotaWarningEvent,
     TodosEvent,
     ToolApprovalEvent,
     ToolCallEvent,
@@ -138,7 +139,7 @@ class PageEvents:
         if isinstance(event, CompactionEvent):
             note = f"Context compacted: {event.tokens_before:,} → {event.tokens_after:,} tokens."
             return [{"type": "compaction", "note": note}] if event.changed else []
-        if isinstance(event, ConnectionErrorEvent):
+        if isinstance(event, (ConnectionErrorEvent, QuotaWarningEvent)):
             return [{"type": "note", "text": event.text}]
         if isinstance(event, LoopNoticeEvent) and event.message.startswith(NOTES):
             return [{"type": "note", "text": event.message.strip().splitlines()[0]}]

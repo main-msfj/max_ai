@@ -1,70 +1,58 @@
-"""A user's quota: limits per period and what has been used."""
+"""What a user may spend: a total per week, and a part of it in each 5 hours."""
 
 from __future__ import annotations
 
-import typing as t
-from datetime import datetime, timedelta, timezone
+import enum
+from datetime import datetime, timedelta
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
-
-class QuotaUsage(BaseModel):
-    """What a user used in one period."""
-
-    tokens: int = Field(default=0, ge=0)
-    cost_usd: float = Field(default=0.0, ge=0)
-    tasks: int = Field(default=0, ge=0)
-
-    def __add__(self, other: QuotaUsage) -> QuotaUsage:
-        return QuotaUsage(
-            tokens=self.tokens + other.tokens,
-            cost_usd=self.cost_usd + other.cost_usd,
-            tasks=self.tasks + other.tasks,
-        )
+from ...types.completions import Usage
 
 
-class QuotaLimits(BaseModel):
-    """Per-user limits that reset every ``period`` (UTC); ``None`` = no limit."""
+class QuotaPeriod(enum.StrEnum):
+    """Each one starts with what the user spends first and ends after its length."""
 
-    period: t.Literal["day", "month"] = "day"
-    max_tokens: int | None = Field(default=None, gt=0)
-    max_cost_usd: float | None = Field(default=None, gt=0)
-    max_tasks: int | None = Field(default=None, gt=0, description="New inputs per period.")
+    WINDOW = "5-hour"
+    WEEK = "weekly"
 
-    @model_validator(mode="after")
-    def _some_limit(self) -> QuotaLimits:
-        if self.max_tokens is None and self.max_cost_usd is None and self.max_tasks is None:
-            raise ValueError("QuotaLimits needs at least one limit")
-        return self
+    @property
+    def length(self) -> timedelta:
+        return timedelta(hours=5) if self is QuotaPeriod.WINDOW else timedelta(days=7)
 
-    def period_key(self, now: datetime) -> str:
-        """Storage key of the period ``now`` falls in, e.g. ``day:2026-09-23``."""
-        return f"day:{now:%Y-%m-%d}" if self.period == "day" else f"month:{now:%Y-%m}"
-
-    def resets_at(self, now: datetime) -> datetime:
-        start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        if self.period == "day":
-            return start + timedelta(days=1)
-        first = start.replace(day=1)
-        return first.replace(year=first.year + 1, month=1) if first.month == 12 else first.replace(month=first.month + 1)
-
-    def exceeded(self, used: QuotaUsage, now: datetime, *, starting_task: bool = False) -> str | None:
-        """Why the quota is used up, said for the user; ``None`` if it isn't.
-        The task limit only applies when a new task wants to start."""
-        checks = [
-            (self.max_tokens, used.tokens, "{limit:,} tokens"),
-            (self.max_cost_usd, used.cost_usd, "${limit:.2f}"),
-        ]
-        if starting_task:
-            checks.append((self.max_tasks, used.tasks, "{limit:,} tasks"))
-        for limit, value, text in checks:
-            if limit is not None and value >= limit:
-                period = "daily" if self.period == "day" else "monthly"
-                return (
-                    f"Your {period} quota ({text.format(limit=limit)}) is used up; "
-                    f"it resets at {self.resets_at(now):%Y-%m-%d %H:%M} UTC."
-                )
-        return None
+    def limit(self, usd_per_week: float) -> float:
+        """What fits in it: a window has a day's part of the week, not to spend it all at once."""
+        return usd_per_week / 7 if self is QuotaPeriod.WINDOW else usd_per_week
 
 
-__all__ = ["QuotaLimits", "QuotaUsage"]
+class Price(BaseModel):
+    """What a model costs, in USD per million tokens."""
+
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+    cached: float | None = Field(default=None, ge=0)  # input read from the cache; None: as any input
+
+    def cost(self, usage: Usage) -> float:
+        cached = self.input if self.cached is None else self.cached
+        fresh = usage.tokens_input - usage.tokens_cached
+        return (fresh * self.input + usage.tokens_cached * cached + usage.tokens_output * self.output) / 1_000_000
+
+
+class Spent(BaseModel):
+    """What a user spent in the period that is open."""
+
+    usd: float = Field(ge=0)
+    started_at: datetime
+
+    def is_open(self, period: QuotaPeriod, now: datetime) -> bool:
+        return now < self.started_at + period.length
+
+
+class QuotaUsed(BaseModel):
+    """One bar for the user: how full a period is and when it starts again."""
+
+    percent: int = 0
+    resets_at: datetime | None = None  # None: nothing spent, it has not started
+
+
+__all__ = ["Price", "QuotaPeriod", "QuotaUsed", "Spent"]

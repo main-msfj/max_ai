@@ -1,14 +1,16 @@
-"""Usage as JSON files: ``<base>/<user_id>.json`` → ``{period_key: usage}``."""
+"""Usage as JSON files: ``<base>/<user_id>.json`` → ``{period: spent}``."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
+import typing as t
+from datetime import datetime
 from pathlib import Path
 
 from ....base.quota_store import CoreQuotaStore
-from ....core.model.quota import QuotaUsage
+from ....core.model.quota import QuotaPeriod, Spent
 from ._model import LocalQuotaStoreConfig
 
 
@@ -20,40 +22,41 @@ class LocalQuotaStore(CoreQuotaStore):
     component_schema = LocalQuotaStoreConfig
     component_provider_override = "max_ai.capabilities.quota_store.local.LocalQuotaStore"
 
-    def __init__(self, base_path: str | Path, keep_periods: int = 60) -> None:
+    def __init__(self, base_path: str | Path) -> None:
         super().__init__()
         self.base_path = Path(base_path)
-        self.keep_periods = keep_periods
         self._locks: dict[str, asyncio.Lock] = {}
 
     def _to_config(self) -> LocalQuotaStoreConfig:
-        return LocalQuotaStoreConfig(base_path=str(self.base_path), keep_periods=self.keep_periods)
+        return LocalQuotaStoreConfig(base_path=str(self.base_path))
 
     @classmethod
     def _from_config(cls, config: LocalQuotaStoreConfig) -> LocalQuotaStore:
-        return cls(base_path=config.base_path, keep_periods=config.keep_periods)
+        return cls(config.base_path)
 
     def _path(self, user_id: str) -> Path:
         return self.base_path / f"{user_id}.json"
 
     # -------- BACKEND HOOKS -----------------------------------------------------------
-    async def _usage(self, user_id: str, period_key: str) -> QuotaUsage:
-        periods = await asyncio.to_thread(_read, self._path(user_id))
-        return QuotaUsage.model_validate(periods.get(period_key, {}))
+    async def _read(self, user_id: str, period: QuotaPeriod) -> Spent | None:
+        kept = (await asyncio.to_thread(_load, self._path(user_id))).get(period.value)
+        return Spent.model_validate(kept) if kept is not None else None
 
-    async def _add(self, user_id: str, period_key: str, delta: QuotaUsage) -> QuotaUsage:
+    async def _add(self, user_id: str, period: QuotaPeriod, usd: float, now: datetime) -> Spent:
         async with self._locks.setdefault(user_id, asyncio.Lock()):
             path = self._path(user_id)
-            periods = await asyncio.to_thread(_read, path)
-            total = QuotaUsage.model_validate(periods.get(period_key, {})) + delta
-            periods[period_key] = total.model_dump()
-            # Keys sort by date within a kind (day:/month:), newest last.
-            kept = dict(sorted(periods.items())[-self.keep_periods:])
-            await asyncio.to_thread(_write_atomic, path, json.dumps(kept))
+            periods = await asyncio.to_thread(_load, path)
+            total = Spent(usd=usd, started_at=now)
+            if period.value in periods:
+                last = Spent.model_validate(periods[period.value])
+                if last.is_open(period, now):
+                    total = Spent(usd=last.usd + usd, started_at=last.started_at)
+            periods[period.value] = total.model_dump(mode="json")
+            await asyncio.to_thread(_write_atomic, path, json.dumps(periods))
             return total
 
 
-def _read(path: Path) -> dict:
+def _load(path: Path) -> dict[str, t.Any]:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
