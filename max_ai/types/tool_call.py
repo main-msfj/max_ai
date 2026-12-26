@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.ids import short_id
 from ..core.inputs.image import ImagePart
+from .completions import Usage
 
 # -------- ENUMS -----------------------------------------------------------
 
@@ -48,6 +49,7 @@ class JudgeCall(BaseModel):
     read: str  # what the model was given
     said: str  # the verdict in one line
     safe: float | None  # None: it gave no answer
+    usage: Usage | None = None  # the tokens it used; None: it did not say
     started_at: datetime
     ended_at: datetime
 

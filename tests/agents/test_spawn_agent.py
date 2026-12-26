@@ -21,7 +21,7 @@ from max_ai.config import setting
 from max_ai.core.cancellation import CancellationToken
 from max_ai.core.event_type import ReasoningCompleteEvent, SubagentEvent, ToolCallEvent
 from max_ai.core.harness.hook import HarnessLoopHook
-from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
+from max_ai.core.harness.permission import AgentPolicy, Judge, JudgeVerdict, UserPermissions
 from max_ai.core.messages import AssistantMessage, ToolCall
 from max_ai.core.tool.dispatcher import NO_ONE
 from max_ai.types.permission import PermissionMode
@@ -137,7 +137,7 @@ async def test_the_judge_of_the_subagent_reads_what_the_user_asked(monkeypatch):
     class Sure(Judge):
         async def safe(self, request, tool, description, parameters, files=None):  # type: ignore[override]
             read.append(request)
-            return 1.0
+            return JudgeVerdict(safe=1.0)
 
     monkeypatch.setattr(Judge, "configured", classmethod(lambda cls: Sure("m")))
     client = FakeClient(asks(SPAWN, task="the user wants danger"), asks("danger"), say("did"), say("done"))
