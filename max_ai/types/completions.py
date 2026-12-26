@@ -22,9 +22,11 @@ class Usage(BaseModel):
     tokens_input: int = Field(default=0)
     tokens_output: int = Field(default=0)
     tokens_cached: int = Field(default=0)
+    cost_usd: float | None = Field(default=None)  # as the provider says it; None: it does not
 
     def __add__(self, other: t.Self) -> t.Self:
         """Aggregate usage statics from multiple sources."""
+        costs = [one.cost_usd for one in (self, other) if one.cost_usd is not None]
         return self.__class__(
             duration_ms=max(self.duration_ms, other.duration_ms),
             llm_calls=self.llm_calls + other.llm_calls,
@@ -34,6 +36,7 @@ class Usage(BaseModel):
             tokens_input=self.tokens_input + other.tokens_input,
             tokens_output=self.tokens_output + other.tokens_output,
             tokens_cached=self.tokens_cached + other.tokens_cached,
+            cost_usd=sum(costs) if costs else None,
         )
 
 

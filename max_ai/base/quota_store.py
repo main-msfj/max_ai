@@ -1,80 +1,47 @@
-"""Contract for counting what each user consumes, per period.
+"""Where what each user spends is kept: outside the agent, for all their conversations.
 
-``BudgetMiddleware`` reads a user's usage when a task starts and adds to it
-after every model call. The store only counts; the limits live in
-``QuotaLimits``. Backends must make ``add`` atomic: two runs of the same
-user may charge at the same time.
+The store only adds up; ``BudgetMiddleware`` has the limits. ``add`` must be
+atomic: two turns of the same user may charge at the same time.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 
 from pydantic import BaseModel
 
-from ..core.model.quota import QuotaUsage
+from ..core.model.quota import QuotaPeriod, Spent
 from .component import CoreLifecycleComponent
 from .session_store import validate_id
 
 
 class CoreQuotaStore(CoreLifecycleComponent[BaseModel], ABC):
-    """
-    Define the persistent interface for per-user quota usage.
-    """
+    """One total per user and period. A backend writes two hooks: ``_read`` and ``_add``."""
+
     component_type = "quota_store"
 
-    async def usage(self, user_id: str, period_key: str) -> QuotaUsage:
-        """What ``user_id`` used in that period (zero if nothing yet)."""
+    async def read(self, user_id: str, period: QuotaPeriod, now: datetime) -> Spent | None:
+        """What ``user_id`` spent in the period open now; None when none is."""
         validate_id("user_id", user_id)
         await self._ensure_connected()
-        return await self._usage(user_id, period_key)
+        spent = await self._read(user_id, period)
+        return spent if spent is not None and spent.is_open(period, now) else None
 
-    async def add(self, user_id: str, period_key: str, delta: QuotaUsage) -> QuotaUsage:
-        """Add ``delta`` to the period and return the new total."""
+    async def add(self, user_id: str, period: QuotaPeriod, usd: float, now: datetime) -> Spent:
+        """Add ``usd`` and return the total; when the period is over, a new one starts."""
         validate_id("user_id", user_id)
         await self._ensure_connected()
-        return await self._add(user_id, period_key, delta)
+        return await self._add(user_id, period, usd, now)
 
     # -------- BACKEND HOOKS -----------------------------------------------------------
     @abstractmethod
-    async def _usage(self, user_id: str, period_key: str) -> QuotaUsage:
-        """
-        Read the current usage for one user and period.
-
-        Parameters
-        ----------
-        user_id : str
-            Identifier for the user scope.
-        period_key : str
-            Key that identifies the quota period.
-
-        Returns
-        -------
-        QuotaUsage
-            The usage total after the operation.
-        """
-        ...
+    async def _read(self, user_id: str, period: QuotaPeriod) -> Spent | None:
+        """The last total kept, also when its period is over."""
 
     @abstractmethod
-    async def _add(self, user_id: str, period_key: str, delta: QuotaUsage) -> QuotaUsage:
-        """
-        Atomically add usage to one user and period.
-
-        Parameters
-        ----------
-        user_id : str
-            Identifier for the user scope.
-        period_key : str
-            Key that identifies the quota period.
-        delta : QuotaUsage
-            Usage to add to the stored total.
-
-        Returns
-        -------
-        QuotaUsage
-            The usage total after the operation.
-        """
-        ...
+    async def _add(self, user_id: str, period: QuotaPeriod, usd: float, now: datetime) -> Spent:
+        """Add to the period, or start it again when it is over, in one atomic step."""
 
 
 __all__ = ["CoreQuotaStore"]

@@ -132,16 +132,18 @@ def test_configure_langfuse_needs_keys_and_builds_the_exporter(monkeypatch):
     provider.shutdown()
 
 
-async def test_a_turn_a_middleware_stopped_is_a_warning_not_an_error(exporter):
-    from max_ai.capabilities.middleware import BudgetMiddleware
+async def test_a_turn_a_middleware_stopped_is_a_warning_not_an_error(exporter, tmp_path):
+    from max_ai.capabilities.middleware import BudgetMiddleware, Price
+    from max_ai.capabilities.quota_store import LocalQuotaStore
 
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracing = TracingMiddleware(tracer_provider=provider)
-    agent = weather_agent(FakeClient(say("uno")), tracing, BudgetMiddleware(max_model_calls=1))
+    prices = {"fake-model": Price(input=1000, output=0)}
+    agent = weather_agent(FakeClient(say("uno")), tracing, BudgetMiddleware(7, prices, LocalQuotaStore(tmp_path)))
     ctx = RunContext(user_id="ana", session_id="chat-1")
     await agent.run("hola", ctx)
-    await agent.run(None, ctx)  # goes on with the budget already used up
+    await agent.run(None, ctx)  # goes on with the limit already used up
     turn = by_name(exporter)["invoke_agent weather"][-1]
     assert turn.status.status_code is not StatusCode.ERROR and not turn.events
     assert turn.attributes["langfuse.observation.level"] == "WARNING"
@@ -587,6 +589,7 @@ NOT_TRACED: dict[type[events.CoreEvent], str] = {
     events.LoopNoticeEvent: "for the screen: the model reads the note in its next chat",
     events.TodosEvent: "the execute_tool span of the todos tool has the list",
     events.MCPProgressEvent: "only for the screen: the execute_tool span says how long it took",
+    events.QuotaWarningEvent: "for the screen: the user reads how much is left",
     events.FatalErrorEvent: "the span of the turn, or of the spawn_agent call, ends as an error",
 }
 

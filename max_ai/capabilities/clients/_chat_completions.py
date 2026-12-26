@@ -125,6 +125,7 @@ class ChatCompletionsClient(OpenAISDKClient[ConfigT]):
             tokens_input=int(self.get(usage, "prompt_tokens") or 0),
             tokens_output=int(self.get(usage, "completion_tokens") or 0),
             tokens_cached=int(self.get(details, "cached_tokens") or 0),
+            cost_usd=self.get(usage, "cost"),  # OpenRouter's; the others do not say it
         )
 
     # -------- THE CALL ---------------------------------------------------------------

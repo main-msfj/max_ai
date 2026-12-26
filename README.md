@@ -813,7 +813,6 @@ Limits, for now:
 
 - Two subagents must not change the same file through bash. The file tools
   refuse a write to a file that changed since it was read; bash does not.
-- A middleware such as `BudgetMiddleware` does not see what a subagent spends.
 - A subagent's conversation is thrown away when it ends.
 
 `example-deploy/coffee-agent/` is an agent to see it working.
@@ -938,10 +937,40 @@ own text with `prompt_layers=[CustomLayer("Our refund policy: ...")]`
 Subclass `CoreMiddleware` and override any of `turn`, `model`, `stream` and
 `tool`; each receives `call_next`. Keep per-turn data in `self.state(ctx)`,
 never on `self`, and raise `self.stop(...)` to end the turn. Built-ins in
-`max_ai.capabilities.middleware`: `LoggingMiddleware`, `BudgetMiddleware`
-(tokens, cost, seconds, model and tool calls per turn; per-user quotas with
-`quota=` and a `LocalQuotaStore` / `MongoDBQuotaStore`), and
+`max_ai.capabilities.middleware`: `LoggingMiddleware`, `BudgetMiddleware` and
 `TracingMiddleware` with `configure_langfuse()`.
+
+`BudgetMiddleware` limits what each user spends, in dollars per week:
+
+```python
+from max_ai.capabilities.middleware import BudgetMiddleware, Price
+from max_ai.capabilities.quota_store import LocalQuotaStore
+
+budget = BudgetMiddleware(
+    usd_per_week=7,
+    prices={"model-name": Price(input=1.0, output=4.0, cached=0.1)},  # USD per million tokens (example)
+    store=LocalQuotaStore("data/quota"),
+)
+agent = Agent(..., middlewares=[budget])
+
+await budget.used("ana")  # how full each limit is, in percent, and when it starts again
+```
+
+- A user has two limits, filled by the same spending: the week, and a seventh
+  of it in each 5 hours (1 dollar here). Each period starts with the first
+  thing the user spends in it.
+- Everything counts, in all the user's conversations: the agent, its subagents,
+  the summaries, the memory and the judge. An agent called over A2A does not.
+- With a limit used up, the next model call does not happen. The turn ends with
+  `finish_reason="budget_exceeded"` and tells the user when to go on. At 80 %
+  a `QuotaWarningEvent` warns them, once per period.
+- Every model needs its price, also the one of `SUMMARY_MODEL`: without it the
+  agent is not built. When the provider says what a call cost (OpenRouter
+  does), that is what counts; with your own provider key there, only its fee.
+- What a call cost is known when it ends, so the last one may go a little over.
+  One that is cut halfway costs an estimate: what went in, all at the price of
+  new input, and what it had written. One that fails costs nothing.
+- `LocalQuotaStore` is for one process; for several, use `MongoDBQuotaStore`.
 
 ### Sessions
 
@@ -1059,7 +1088,7 @@ Checked against the code on this branch:
   kept on purpose, but no loop calls them and `Agent` has no `gates`
   argument yet.
 - **Quota stores** (`LocalQuotaStore`, `MongoDBQuotaStore`) are used only by
-  `BudgetMiddleware(quota=..., quota_store=...)`; nothing else reads them.
+  `BudgetMiddleware(usd_per_week=..., prices=..., store=...)`; nothing else reads them.
 - **Claude's thinking does not survive a compaction.** Claude refuses a
   thinking block once the conversation before it changed, so after each
   compaction the blocks of the messages that stay are taken out (their text

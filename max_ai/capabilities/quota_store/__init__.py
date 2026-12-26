@@ -1,4 +1,4 @@
-"""Where user quotas are counted. The limits live in ``QuotaLimits``."""
+"""Where what each user spends is counted. ``BudgetMiddleware`` has the limits."""
 
 from .local import LocalQuotaStore
 from .mongodb import MongoDBQuotaStore

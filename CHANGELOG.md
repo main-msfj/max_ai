@@ -136,8 +136,9 @@ describes the code as it is now.
 - Prompt layers built by `NativePrompt` in a cache-friendly order;
   `CustomLayer` for your own text.
 - Middleware with `turn`, `model`, `stream` and `tool` hooks;
-  `LoggingMiddleware`, `BudgetMiddleware` (per-turn limits and per-user quotas
-  in `LocalQuotaStore` / `MongoDBQuotaStore`) and `TracingMiddleware`
+  `LoggingMiddleware`, `BudgetMiddleware` (dollars per week for each user, and a
+  seventh of them in each 5 hours, subagents, summaries, memory, judge
+  and calls cut halfway included, with a price for each model; kept in `LocalQuotaStore` / `MongoDBQuotaStore`) and `TracingMiddleware`
   (OpenTelemetry, Langfuse).
 - Sessions: `LocalSessionStore`, `SQLiteSessionStore` and
   `MongoDBSessionStore`; the host loads and saves.

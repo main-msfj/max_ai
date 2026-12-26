@@ -81,10 +81,12 @@ Pieces that exist in the code but do not work end to end.
   `ctx.todos`; after that `AgentPlan` and `ctx.plan` can be deleted.
 - [ ] **The tool call a stopped subagent was in gets no closing event.** A
   host closes it when the `spawn_agent` result arrives (the CLI does).
-- [ ] **A middleware does not see what a spawned agent spends.** Each one
-  runs with its own `RunContext`, so a middleware's count (the budget's
-  tokens, cost and calls) starts at zero for it. To do together with moving
+- [ ] **What a middleware keeps in `state(ctx)` is not shared with a spawned
+  agent.** Each one runs with its own `RunContext`. The budget counts it: its
+  totals are per user, in the store. To do together with moving
   `middleware_state` out of `RunContext`.
+- [ ] **The cost in the traces charges cached tokens as any input.** It
+  reads the prices of the `ModelConfig`; the budget has its own (`Price`).
 - [ ] **An MCP stdio server can still get a secret through `args`.** Keys go
   only through `secret=MCPSecret(...)`; `args` is not checked.
 - [ ] **With `LocalSandbox` the model's commands run on the host.** A call

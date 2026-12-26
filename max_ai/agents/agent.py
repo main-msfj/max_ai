@@ -200,6 +200,9 @@ class Agent(ComponentBase[AgentSpec]):
         self._loop = Harness.loop_rules()
         self.middlewares = Harness.middleware_rules(self.middlewares, self.name)
         self._chain = MiddlewareChain(self.middlewares)
+        writer = getattr(self._loop.compaction, "client", None)  # who writes the summaries, when it is another
+        for middleware in self.middlewares:
+            middleware.check_models([self.client.model, *([writer.model] if writer is not None else [])])
         self.tools = Harness.tool_combination(
             self.toolset, self.sandbox, self.skills, self.memory, self.knowledge
         )

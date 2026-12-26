@@ -18,6 +18,7 @@ from ..types.todos import Todo
 from ..types.tool_call import ToolResult
 from .ids import short_id
 from .messages import CoreMessage
+from .model.quota import QuotaPeriod
 
 
 # -------- -----------------------------------------------------------
@@ -350,6 +351,20 @@ class ConnectionErrorEvent(ErrorsEvent):
             ConnectionProblem.NOT_REACHED: "it does not answer. It is tried again later.",
         }[self.problem]
         return f"{what} {self.name} is not connected: {why}"
+
+
+class QuotaWarningEvent(AgentEvent):
+    """The user is near the end of what they may spend. Told once per period."""
+
+    EVENT_TYPE = "quota_warning"
+    period: QuotaPeriod
+    percent: int
+    resets_at: datetime
+
+    @property
+    def text(self) -> str:
+        """As a person reads it, on any screen."""
+        return f"You have used {self.percent}% of your {self.period} limit. It starts again at {self.resets_at:%Y-%m-%d %H:%M} UTC."
 
 
 class FatalErrorEvent(ErrorsEvent):
