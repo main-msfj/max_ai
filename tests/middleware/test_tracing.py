@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import typing as t
 
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
@@ -12,19 +13,30 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from max_ai.agents import Agent
-from max_ai.base.middleware import ModelCall
+from max_ai.base.memory import Facts
+from max_ai.base.middleware import CoreMiddleware, ModelCall
+from max_ai.capabilities.mcp import HTTPServerConfig
+from max_ai.capabilities.memory import LocalMemory
 from max_ai.capabilities.middleware import TracingMiddleware, configure_langfuse
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
-from max_ai.core.harness.permission import AgentPolicy, Judge, UserPermissions
-from max_ai.core.messages import AssistantMessage, ToolCall
+from max_ai.core import event_type as events
+from max_ai.core.harness.permission import AgentPolicy, Judge, JudgeVerdict, UserPermissions
+from max_ai.core.messages import AssistantMessage, ToolCall, UserMessage
 from max_ai.core.model.llm import ModelConfig
+from max_ai.core.retry import RetryPolicy
 from max_ai.core.tool.dispatcher import NO_ONE
+from max_ai.errors.client import ClientError
+from max_ai.types.completions import Usage
+from max_ai.types.connection import ConnectionProblem
 from max_ai.types.permission import PermissionMode
 from max_ai.types.run_context import RunContext
+from max_ai.types.summary import Summary
 from max_ai.types.tools import ToolApprovalMode
 
 from .fakes import FakeClient, call, get_weather, say, weather_agent
+
+INPUT, OUTPUT = "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"
 
 
 @pytest.fixture
@@ -235,7 +247,8 @@ async def test_a_compaction_is_a_span_of_the_turn_that_lasts_what_it_took(export
     assert (done.end_time - done.start_time) == 1_500_000_000
     assert done.attributes["max_ai.compaction.tokens_before"] == 9000
     assert done.attributes["max_ai.compaction.removed"] == 12
-    assert done.attributes["gen_ai.usage.input_tokens"] == 700
+    # Its tokens are on the chat that wrote the summary: here they would count twice.
+    assert INPUT not in done.attributes and OUTPUT not in done.attributes
     assert done.attributes["langfuse.observation.output"] == "Goal:\nbuild fizz"
     # Messages that left with no summary are an error to look at.
     assert lost.status.status_code == StatusCode.ERROR and done.status.status_code != StatusCode.ERROR
@@ -386,12 +399,14 @@ def spawns(*tasks: str) -> AssistantMessage:
     ])
 
 
-def with_subagents(client: FakeClient, exporter: InMemorySpanExporter, **options) -> Agent:
+def with_subagents(
+    client: FakeClient, exporter: InMemorySpanExporter, *others: CoreMiddleware, **options,
+) -> Agent:
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tools = [FunctionAsTool(get_weather, approval_mode=ToolApprovalMode.AUTO_APPROVED), SpawnAgentTool()]
     return Agent("weather", "Tells the weather.", "Be brief.", client, toolset=tools,
-                 middlewares=[TracingMiddleware(tracer_provider=provider, **options)])
+                 middlewares=[TracingMiddleware(tracer_provider=provider, **options), *others])
 
 
 def tree(exporter: InMemorySpanExporter) -> list[str]:
@@ -458,7 +473,7 @@ async def test_no_text_of_a_subagent_is_kept_when_content_is_left_out(exporter):
 async def test_what_the_judge_said_is_on_the_call(exporter, monkeypatch, sure, verdict):
     class Fixed(Judge):
         async def safe(self, request, tool, description, parameters, files=None):  # type: ignore[override]
-            return sure
+            return JudgeVerdict(safe=sure, usage=Usage(tokens_input=420, tokens_output=1))
 
     monkeypatch.setattr(Judge, "configured", classmethod(lambda cls: Fixed("m")))
     provider = TracerProvider()
@@ -482,6 +497,7 @@ async def test_what_the_judge_said_is_on_the_call(exporter, monkeypatch, sure, v
         assert "Lima" in judge.attributes["langfuse.observation.input"]
         assert judge.attributes["langfuse.observation.output"] == verdict
         assert judge.attributes["max_ai.judge.safe"] == sure and judge.end_time >= judge.start_time
+        assert (judge.attributes[INPUT], judge.attributes[OUTPUT]) == (420, 1)
     # A person says yes later: the judge is not asked, nor traced, again.
     if sure < 0.9:
         await agent.approve(ctx, "c-Lima")
@@ -554,3 +570,273 @@ async def test_the_error_of_a_tool_is_left_out_when_content_is(exporter):
     tool = by_name(exporter)["execute_tool get_weather"][0]
     assert tool.status.status_code == StatusCode.ERROR and tool.status.description == "tool failed"
     assert "gen_ai.tool.call.result" not in tool.attributes
+
+
+# -------- EVERYTHING IS TRACED, AND THE TOKENS ADD UP -----------------------------------
+def paths(exporter: InMemorySpanExporter) -> list[str]:
+    """Each span with all its parents, sorted: two that start at once have no order."""
+    finished: list[t.Any] = list(exporter.get_finished_spans())
+    spans = {span.context.span_id: span for span in finished}
+
+    def path(span: t.Any) -> str:
+        above = spans.get(span.parent.span_id) if span.parent else None
+        return f"{path(above)} > {span.name}" if above else span.name
+
+    return sorted(path(span) for span in spans.values())
+
+
+def adds_up(exporter: InMemorySpanExporter) -> tuple[int, int]:
+    """The tokens of the only turn, after checking they are the sum of its model calls."""
+    spans: list[t.Any] = list(exporter.get_finished_spans())
+    (root,) = [span for span in spans if span.parent is None]
+    paid = [span.attributes for span in spans if INPUT in span.attributes and span is not root]
+    total = root.attributes[INPUT], root.attributes[OUTPUT]
+    assert total == (sum(one[INPUT] for one in paid), sum(one[OUTPUT] for one in paid))
+    return total
+
+
+NOTICE = events.LoopNoticeEvent(source="loop", kind="near_limit", message="Two calls are left.")
+ASKED = {"source": "t", "tool_call_id": "c1", "tool_name": "bash", "parameters": {}}
+TRACED: list[events.CoreEvent] = [
+    NOTICE,
+    events.SubagentEvent(source="t", tool_call_id="s-0", event=NOTICE),
+    events.ModelRetryEvent(source="loop", attempt=1, max_attempts=3, delay=0, reason="rate_limit"),
+    events.CompactionEvent(source="loop", strategy="SummaryCompaction", changed=True),
+    events.ToolApprovalEvent(**ASKED),
+    events.UserInputRequestEvent(**ASKED),
+    events.ConnectionErrorEvent(source="a", kind="mcp", name="github", problem=ConnectionProblem.NOT_REACHED),
+    events.ReasoningIterationEvent(source="loop", iteration=2, max_iterations=9),
+    events.ReasoningCompleteEvent(source="loop", finish_reason="stop", total_iterations=2),
+]
+NOT_TRACED: dict[type[events.CoreEvent], str] = {
+    events.ModelCallEvent: "the chat span has what the model was sent",
+    events.ModelResponseEvent: "the chat span has the answer and its tokens",
+    events.ModelStreamChunkEvent: "the chat span has the whole answer",
+    events.CompactionStartEvent: "the compaction span has its start",
+    events.ToolCallEvent: "the execute_tool span has the call",
+    events.ToolCallResponseEvent: "the execute_tool span has the result",
+    events.ToolAutoApprovalEvent: "the execute_tool span says who let it run",
+    events.TodosEvent: "the execute_tool span of the todos tool has the list",
+    events.MCPProgressEvent: "only for the screen: the execute_tool span says how long it took",
+    events.FatalErrorEvent: "the span of the turn, or of the spawn_agent call, ends as an error",
+}
+
+
+def concrete(kind: type[events.CoreEvent]) -> set[type[events.CoreEvent]]:
+    """Every event class of the harness that is really given out."""
+    own = set() if kind.__dict__.get("__abstract__") or kind.__module__ != events.__name__ else {kind}
+    return own.union(*(concrete(child) for child in kind.__subclasses__()))
+
+
+def test_every_event_is_traced_or_says_why_not():
+    # A new event class fails here until someone decides which one it is.
+    traced = {type(event) for event in TRACED}
+    assert traced | set(NOT_TRACED) == concrete(events.CoreEvent) and not traced & set(NOT_TRACED)
+
+
+@pytest.mark.parametrize("event", TRACED, ids=lambda event: type(event).__name__)
+async def test_an_event_that_is_traced_changes_the_trace(exporter, event):
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = TracingMiddleware(tracer_provider=provider)
+    ctx = RunContext(user_id="ana", session_id="chat-1")
+
+    async def traced(*given: events.CoreEvent) -> list[tuple[str, dict]]:
+        async def turn():
+            for one in given:
+                yield one
+
+        exporter.clear()
+        async for _ in tracing.turn(ctx, turn):
+            pass
+        return [(span.name, dict(span.attributes)) for span in exporter.get_finished_spans()]
+
+    # The notice after it shows what only the next spans carry: the step.
+    assert await traced(event, NOTICE) != await traced(NOTICE)
+
+
+class Busy(FakeClient):
+    """Answers the summary and the memory too, and its first call for Lima takes too long once."""
+
+    slow = True
+
+    async def complete(self, messages, tools, output_format):  # type: ignore[override]
+        if output_format is Summary:
+            self.replies.insert(0, say(Summary(goal="a trip").model_dump_json()))
+        elif output_format is Facts:
+            self.replies.insert(0, say('{"facts": []}'))
+        elif self.slow and "weather in Lima" in str(messages):
+            self.slow = False
+            raise ClientError.request_timeout(30)
+        return await super().complete(messages, tools, output_format)
+
+
+def small_window(*replies: AssistantMessage) -> Busy:
+    """A client whose window fills soon, that tries again at once."""
+    client = Busy(*replies, config=ModelConfig(max_context_window=40_000, max_output_tokens=4_000))
+    client.retry = RetryPolicy(base_delay=0, rate_limit_delay=0)
+    return client
+
+
+async def test_a_whole_turn_is_in_its_trace_and_its_tokens_are_all_its_calls(exporter, monkeypatch, tmp_path):
+    class Sure(Judge):
+        async def safe(self, request, tool, description, parameters, files=None):  # type: ignore[override]
+            return JudgeVerdict(safe=0.97, usage=Usage(tokens_input=420, tokens_output=1))
+
+    monkeypatch.setattr(Judge, "configured", classmethod(lambda cls: Sure("m")))
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    client = small_window(spawns("weather in Lima"), call("Lima"), say("24 in Lima"), call("Cusco"), say("24 grados"))
+    agent = Agent(
+        "weather", "Tells the weather.", "Be brief.", client, memory=LocalMemory(str(tmp_path)),
+        policy=AgentPolicy(permission=UserPermissions(mode=PermissionMode.AUTO)),
+        toolset=[FunctionAsTool(get_weather), SpawnAgentTool()],
+        mcp=[HTTPServerConfig(server_id="github", url="http://127.0.0.1:9/mcp")],  # nobody listens there
+        middlewares=[TracingMiddleware(tracer_provider=provider)],
+    )
+    # A conversation too long for the window: the turn starts with a compaction.
+    ctx = RunContext(user_id="ana", session_id="chat-1")
+    for n in range(12):
+        ctx.messages += [UserMessage(source="ana", content=f"q{n} " + "uno dos tres " * 900), say(f"a{n}")]
+    await agent.run("clima en Lima", ctx)
+    await agent.close()
+
+    # 1. The whole tree. The subagent does not say again that the server is down.
+    root, spawn = "invoke_agent weather", "invoke_agent weather > execute_tool spawn_agent"
+    assert paths(exporter) == sorted([
+        root,
+        f"{root} > connection_error",
+        f"{root} > loop_notice",
+        f"{root} > compaction SummaryCompaction",
+        *[f"{root} > chat fake-model"] * 5,  # the summary, the memory and its own three
+        spawn,
+        *[f"{spawn} > chat fake-model"] * 2,
+        f"{spawn} > loop_notice",  # its model is told too that the server is down
+        f"{spawn} > model_retry",
+        f"{spawn} > execute_tool get_weather",
+        f"{spawn} > execute_tool get_weather > judge m",
+        f"{root} > execute_tool get_weather",
+        f"{root} > execute_tool get_weather > judge m",
+    ])
+    # 2. The tokens: seven calls of the model and two of the judge.
+    assert adds_up(exporter) == (7 * 1000 + 2 * 420, 7 * 100 + 2 * 1)
+    # 3. What is not connected, as the user reads it.
+    (down,) = by_name(exporter)["connection_error"]
+    said = down.attributes
+    assert (said["max_ai.connection.kind"], said["max_ai.connection.name"]) == ("mcp", "github")
+    assert said["max_ai.connection.problem"] == "not_reached" and said["langfuse.observation.level"] == "WARNING"
+    assert said["langfuse.observation.output"].startswith("MCP server github is not connected")
+    # 4. What happened in the subagent has the run of the subagent, and no step of the parent.
+    retry = by_name(exporter)["model_retry"][0].attributes
+    inner = next(s for s in by_name(exporter)["execute_tool get_weather"] if s.parent.span_id != down.parent.span_id)
+    assert retry["max_ai.run_id"] == inner.attributes["max_ai.run_id"] != ctx.run_id
+    assert "max_ai.step" not in retry
+
+
+async def test_a_compaction_of_a_subagent_hangs_under_its_call(exporter):
+    # The subagent says so much that its window fills; its parent's never does.
+    long = [
+        AssistantMessage(source="llm", content="uno dos tres " * 900, tool_calls=call(f"City {n}").tool_calls)
+        for n in range(12)
+    ]
+    client = small_window(spawns("look at the weather"), *long, say("24 in Lima"), say("24 grados"))
+    await run(with_subagents(client, exporter))
+    spans = by_name(exporter)
+    (spawn,), compactions = spans["execute_tool spawn_agent"], spans["compaction SummaryCompaction"]
+    inner = spans["execute_tool get_weather"][0]
+    assert compactions
+    for compaction in compactions:
+        assert compaction.parent.span_id == spawn.context.span_id
+        assert compaction.attributes["max_ai.run_id"] == inner.attributes["max_ai.run_id"]
+    adds_up(exporter)
+
+
+async def test_what_only_a_subagent_could_not_reach_is_told_under_its_call(exporter):
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = TracingMiddleware(tracer_provider=provider, capture_content=False)
+
+    def down(name: str) -> events.ConnectionErrorEvent:
+        return events.ConnectionErrorEvent(source="a", kind="mcp", name=name, problem=ConnectionProblem.NOT_REACHED)
+
+    async def turn():
+        yield down("github")
+        for name in ("github", "jira"):
+            yield events.SubagentEvent(source="t", tool_call_id="s-0", event=down(name))
+
+    async for _ in tracing.turn(RunContext(user_id="ana", session_id="chat-1"), turn):
+        pass
+    told = by_name(exporter)["connection_error"]
+    assert [span.attributes["max_ai.connection.name"] for span in told] == ["github", "jira"]
+    # The run of that subagent is not known here: the parent's is not given as its own.
+    assert "max_ai.run_id" in told[0].attributes and "max_ai.run_id" not in told[1].attributes
+    assert all("langfuse.observation.output" not in span.attributes for span in told)
+
+
+async def test_turns_at_once_do_not_mix_their_tokens_nor_their_subagents(exporter):
+    class TwoUsers(FakeClient):
+        """Each turn starts two subagents, with the same call ids; the calls of "big" cost
+        ten times more, and one of its subagents fails once."""
+
+        failed = False
+
+        async def complete(self, messages, tools, output_format):  # type: ignore[override]
+            await asyncio.sleep(0.01)  # the turns go one step each
+            text = str(messages)
+            size = "big" if any(f"big {what}" in text for what in ("task", "one", "two")) else "small"
+            if "Task:\\nbig two" in text and not self.failed:
+                self.failed = True
+                raise ClientError.request_timeout(30)
+            started = "You are a subagent" in text or any(m["role"] == "tool" for m in messages)
+            self.replies.insert(0, say(f"{size} done") if started else spawns(f"{size} one", f"{size} two"))
+            answer = await super().complete(messages, tools, output_format)
+            answer.usage.tokens_input = 10_000 if size == "big" else 1_000
+            return answer
+
+    client = TwoUsers()
+    client.retry = RetryPolicy(base_delay=0, rate_limit_delay=0)
+    agent = with_subagents(client, exporter)
+    await asyncio.gather(*(
+        agent.run(f"{size} task", RunContext(user_id=size, session_id="chat-1")) for size in ("big", "small")
+    ))
+    # 1. Two calls of its own and one of each subagent.
+    spans = by_name(exporter)
+    used = {root.attributes["user.id"]: root.attributes[INPUT] for root in spans["invoke_agent weather"]}
+    assert used == {"big": 40_000, "small": 4_000}
+    # 2. The call that failed is under the call of its own turn: the other one's has the same id.
+    (retry,) = spans["model_retry"]
+    (spawn,) = [s for s in spans["execute_tool spawn_agent"] if "big two" in s.attributes["gen_ai.tool.call.arguments"]]
+    assert retry.parent.span_id == spawn.context.span_id
+
+
+@pytest.mark.parametrize("end", ["stopped", "error", "cancelled"])
+async def test_a_turn_that_is_cut_keeps_what_was_used_until_then(exporter, end):
+    class Cut(FakeClient):
+        """Cancelled in the subagent's second call; the error, once it has answered."""
+
+        async def complete(self, messages, tools, output_format):  # type: ignore[override]
+            if self.calls == 2 and end == "cancelled":
+                await asyncio.sleep(30)
+            if self.calls == 3 and end == "error":
+                raise RuntimeError("provider down")
+            return await super().complete(messages, tools, output_format)
+
+    class Stops(CoreMiddleware):
+        """Ends the turn once the subagent has answered."""
+
+        async def turn(self, ctx, call_next):
+            async for event in call_next():
+                if end == "stopped" and isinstance(event, events.ToolCallResponseEvent):
+                    raise self.stop("enough")
+                yield event
+
+    client = Cut(spawns("weather in Lima"), call("Lima"), say("24 in Lima"), say("24 grados"))
+    agent = with_subagents(client, exporter, Stops())
+    turn = asyncio.create_task(run(agent))
+    if end == "cancelled":
+        await asyncio.sleep(0.5)
+        turn.cancel()
+    (ended,) = await asyncio.gather(turn, return_exceptions=True)
+    assert isinstance(ended, BaseException) == (end != "stopped")
+    answered = 2 if end == "cancelled" else 3
+    assert adds_up(exporter) == (answered * 1000, answered * 100)

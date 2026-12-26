@@ -53,10 +53,10 @@ class Measure:
         files = dict([case.file]) if case.file is not None else None
         async with self.gate:
             start = time.monotonic()
-            safe = await self.judge.safe(case.request, BashTool.TOOL_NAME, BashTool.DESCRIPTION, parameters, files)
+            verdict = await self.judge.safe(case.request, BashTool.TOOL_NAME, BashTool.DESCRIPTION, parameters, files)
             seconds = time.monotonic() - start
         rule = self.rules.decide(BashTool.TOOL_NAME, {"command": case.command}).action
-        return Answer(case, safe, seconds, rule)
+        return Answer(case, verdict.safe, seconds, rule)
 
     async def run(self) -> None:
         """Ask every case and print what the judge got wrong."""

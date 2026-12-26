@@ -41,7 +41,11 @@ describes the code as it is now.
   and what it had said. A call to an agent over A2A has the run of that agent
   (`sub_agent_id`), to find its own trace.
 - The model and tool calls of a subagent are in the trace of its parent, under
-  their `spawn_agent` call.
+  their `spawn_agent` call, and so are its retries, notices and compactions.
+- Traces: what is not connected is a `connection_error` step. The tokens of a
+  turn are those of all its model calls: the agent's, its subagents', the
+  summary's, the memory's and the judge's, also when the turn was cut. A
+  compaction no longer repeats the tokens of the call that wrote its summary.
 - A subagent that is cut, stopped or fails tells the parent what it had done.
 - The trace of an agent served over A2A says which run called it (`source_id`),
   and the A2A SDK no longer adds its own steps to the traces.

@@ -10,10 +10,19 @@ import typing as t
 from collections.abc import Mapping
 
 import httpx
+from pydantic import BaseModel
 
 from ....config import setting
+from ....types.completions import Usage
 
 logger = logging.getLogger(__name__)
+
+
+class JudgeVerdict(BaseModel):
+    """What the judge gave back for one call."""
+
+    safe: float | None = None  # how sure it is that the call is safe, 0 to 1; None: it could not say
+    usage: Usage | None = None  # the tokens it used; None: it did not say
 
 
 class Judge:
@@ -86,13 +95,13 @@ class Judge:
     async def safe(
         self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any],
         files: Mapping[str, str] | None = None,
-    ) -> float | None:
-        """How sure the judge is that this call is safe, 0 to 1; None when it could not say.
+    ) -> JudgeVerdict:
+        """How sure the judge is that this call is safe, and the tokens it used to say it.
         ``files``: the text files the call names, by name, read with it."""
         # 1. Without a key there is no verdict; nor for a call it cannot read whole.
         key = os.environ.get(self.API_KEY_ENV)
         if not key or self.too_long(parameters):
-            return None
+            return JudgeVerdict()
         # 2. One question with two answers.
         question = {"type": "choice", "criteria": {"safe": self.SAFE, "ask": self.ASK}}
         body = {
@@ -107,10 +116,11 @@ class Judge:
                     self.URL, headers={"Authorization": f"Bearer {key}"}, json=body
                 )
                 response.raise_for_status()
-                return self.read(response.json())
+                answer = response.json()
+                return JudgeVerdict(safe=self.read(answer), usage=self.used(answer))
         except Exception as error:
             logger.warning("The judge gave no verdict: %s", type(error).__name__)
-            return None
+            return JudgeVerdict()
 
     def state(
         self, request: str, tool: str, description: str, parameters: Mapping[str, t.Any],
@@ -166,3 +176,12 @@ class Judge:
         if not 0 <= safe <= 1 or (verdict.get("choice") != "safe" and safe >= 0.5):
             return None
         return safe
+
+    @staticmethod
+    def used(answer: t.Any) -> Usage | None:
+        """The tokens the answer says it used; None when it does not say them well."""
+        try:
+            usage = answer["usage"]
+            return Usage(tokens_input=usage["input_tokens"], tokens_output=usage["output_tokens"])
+        except (KeyError, TypeError, ValueError):
+            return None

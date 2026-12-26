@@ -96,19 +96,19 @@ class HarnessToolHook(ToolHook):
         asked = self.last_request(tool_ctx.run_context) if self.request is None else self.request
         call = (asked, record.tool_name, tool.description, record.parameters, files)
         started = datetime.now(timezone.utc)
-        safe = await self.judge.safe(*call)
+        answer = await self.judge.safe(*call)
         ended = datetime.now(timezone.utc)
-        said = record.approval_reason = self.judge.note(safe, record.parameters)
+        said = record.approval_reason = self.judge.note(answer.safe, record.parameters)
         logger.info("%s: %s", said, record.id)
         # 7. What it read and said, for the trace; one too long was never sent to it.
         if not self.judge.too_long(record.parameters):
             box, read = tool_ctx.sandbox, self.judge.state(*call)
             record.judged = JudgeCall(
-                model=self.judge.model, said=said, safe=safe,
+                model=self.judge.model, said=said, safe=answer.safe, usage=answer.usage,
                 read=self.permissions.policy.hide(read, box.environment()) if box else read,
                 started_at=started, ended_at=ended,
             )
-        if not self.judge.passes(safe):
+        if not self.judge.passes(answer.safe):
             return None
         record.approved_by = ApprovedBy.JUDGE
         return True

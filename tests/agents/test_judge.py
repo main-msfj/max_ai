@@ -24,8 +24,8 @@ from max_ai.types.tools import ToolApprovalMode
 class Server:
     """Stands in for OpenRouter: answers with ``safe`` and keeps what it got."""
 
-    def __init__(self, safe: float | None = 0.97, status: int = 200) -> None:
-        self.safe, self.status, self.calls = safe, status, []
+    def __init__(self, safe: float | None = 0.97, status: int = 200, usage: object = None) -> None:
+        self.safe, self.status, self.usage, self.calls = safe, status, usage, []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(json.loads(request.content))
@@ -33,7 +33,7 @@ class Server:
             raise httpx.ReadTimeout("slow")
         choice = "safe" if self.safe >= 0.5 else "ask"
         verdict = {"choice": choice, "probabilities": {"safe": self.safe, "ask": 1 - self.safe}}
-        return httpx.Response(self.status, json={"answers": {"verdict": verdict}})
+        return httpx.Response(self.status, json={"answers": {"verdict": verdict}, "usage": self.usage})
 
 
 @pytest.fixture(autouse=True)
@@ -104,6 +104,32 @@ async def test_an_answer_of_another_shape_is_no_verdict():
     assert Judge.read({"answers": {}}) is None
     assert Judge.read({"answers": {"verdict": {"choice": "ask", "probabilities": {"safe": 0.9}}}}) is None
     assert Judge.read({"answers": {"verdict": {"choice": "safe", "probabilities": {"safe": 7}}}}) is None
+
+
+async def test_the_tokens_the_judge_used_are_kept_with_its_verdict():
+    record = bash("make test")
+    server = Server(0.97, usage={"input_tokens": 420, "output_tokens": 1, "cost": 0.0001})
+    assert await ask(judged(server), record) is True
+    assert record.judged is not None and record.judged.usage is not None
+    assert (record.judged.usage.tokens_input, record.judged.usage.tokens_output) == (420, 1)
+
+
+@pytest.mark.parametrize(
+    "usage", [None, [], "many", {}, {"input_tokens": 420}, {"input_tokens": "a lot", "output_tokens": None}],
+)
+async def test_a_usage_that_cannot_be_read_leaves_the_verdict_as_it_is(usage):
+    record = bash("make test")
+    assert await ask(judged(Server(0.97, usage=usage)), record) is True
+    assert record.approval_reason == "judge: safe (0.97)"
+    assert record.judged is not None and record.judged.usage is None
+
+
+async def test_a_verdict_that_cannot_be_read_still_says_what_it_used():
+    # A probability out of range is no verdict; the call was paid all the same.
+    record = bash("make test")
+    assert await ask(judged(Server(7, usage={"input_tokens": 420, "output_tokens": 1})), record) is None
+    assert record.judged is not None and record.judged.safe is None and record.judged.usage is not None
+    assert record.judged.usage.tokens_input == 420
 
 
 @pytest.mark.parametrize(
