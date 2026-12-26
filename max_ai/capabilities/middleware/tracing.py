@@ -1,7 +1,7 @@
 """OpenTelemetry spans for a turn, its model calls and its tool calls.
 
-    invoke_agent billing                 one trace per turn (user.id, session.id), all its tokens
-    ├─ connection_error                  an MCP server, a remote agent or a key that is missing
+    invoke_agent billing                 one trace per turn: user, session, all its tokens,
+                                         what is not connected and the calls tried again
     ├─ compaction SummaryCompaction      what left the window and the summary
     ├─ chat gpt-5                        the call that wrote the summary, and the memory's
     ├─ chat gpt-5                        model, tokens, cost, finish reason
@@ -9,9 +9,11 @@
     │  └─ judge jev-1.16                 what the judge read, its verdict and its tokens
     ├─ execute_tool spawn_agent          a subagent: all it does under it
     │  ├─ chat gpt-5
-    │  ├─ model_retry                    a moment: retries, notices, approvals, questions
     │  └─ execute_tool get_weather
     └─ chat gpt-5
+
+Only work is a span. An event is for the screen: what no span would say of it,
+a server that is not connected or a call tried again, is a fact of the turn.
 
 The tokens of the turn are the sum of its ``chat`` and ``judge`` spans, the
 subagents' too, also when it was cut: what was used until then.
@@ -60,13 +62,10 @@ from ...base.middleware import (
 from ...core.event_type import (
     CompactionEvent,
     ConnectionErrorEvent,
-    LoopNoticeEvent,
     ModelRetryEvent,
     ReasoningCompleteEvent,
     ReasoningIterationEvent,
     SubagentEvent,
-    ToolApprovalEvent,
-    UserInputRequestEvent,
 )
 from ...errors.middleware import StopRun
 from ...types.completions import LLMChunk, LLMResponse, Usage
@@ -100,7 +99,8 @@ class _Turn:
     used: Usage = field(default_factory=Usage)  # by all its model calls: its subagents' and the judge's too
     calls: dict[str, Span] = field(default_factory=dict[str, Span])  # its tool calls, by id
     runs: dict[str, str] = field(default_factory=dict[str, str])  # spawn_agent call → the run of its subagent
-    told: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])  # what it said is not connected
+    not_connected: list[str] = field(default_factory=list[str])  # "mcp github: not_reached"
+    retries: list[str] = field(default_factory=list[str])  # why each model call was tried again
 
 
 class TracingMiddleware(CoreMiddleware):
@@ -179,12 +179,8 @@ class TracingMiddleware(CoreMiddleware):
                     finish = event.finish_reason
                 elif isinstance(event, ReasoningIterationEvent):
                     turn.step = event.iteration
-                elif isinstance(event, SubagentEvent):
-                    self._in_subagent(ctx, turn, event)
                 else:
-                    if isinstance(event, ConnectionErrorEvent):
-                        turn.told.add((event.kind, event.name))
-                    self._happened(event, span, self._scope(ctx, ctx.run_id))
+                    self._happened(ctx, turn, event)
                 yield event
         except StopRun as error:
             # A middleware ended the turn: a warning with its message, not a failure.
@@ -362,63 +358,34 @@ class TracingMiddleware(CoreMiddleware):
             "max_ai.step": step, "langfuse.observation.metadata.step": step,
         }
 
-    def _in_subagent(self, ctx: RunContext, turn: _Turn, told: SubagentEvent) -> None:
-        """What happened in a subagent, under its ``spawn_agent`` call and with its own run."""
-        event, call = told.event, told.tool_call_id
-        # What the turn's own agent already said is not connected is not repeated.
-        if isinstance(event, ConnectionErrorEvent) and (event.kind, event.name) in turn.told:
-            return
-        self._happened(event, turn.calls.get(call, turn.span), self._scope(ctx, turn.runs.get(call)))
-
-    def _happened(self, event: CoreEvent, parent: Span, scope: dict[str, t.Any]) -> None:
-        """An event as a span under ``parent``; nothing for one that is not traced."""
-        # 1. A compaction lasts: it has a span of its own kind.
-        if isinstance(event, CompactionEvent):
+    def _happened(self, ctx: RunContext, turn: _Turn, event: CoreEvent, call: str | None = None) -> None:
+        """What an event leaves in the trace; most leave nothing. ``call``: the
+        ``spawn_agent`` call of the subagent it happened in."""
+        if isinstance(event, SubagentEvent):
+            self._happened(ctx, turn, event.event, event.tool_call_id)
+        # 1. A compaction is work: a span, a subagent's under its call and with its own run.
+        elif isinstance(event, CompactionEvent):
             if event.changed:
-                self._compacted(event, parent, scope)
-            return
-        if (marked := self._mark(event)) is None:
-            return
-        # 2. The rest happened at one moment: a span with no length, shown as an event.
-        at = int(event.timestamp.timestamp() * 1_000_000_000)
-        self._tracer.start_span(
-            marked[0],
-            context=trace.set_span_in_context(parent),
-            start_time=at,
-            attributes=_clean({**marked[1], **scope, "langfuse.observation.type": "event"}),
-        ).end(end_time=at)
+                parent = turn.span if call is None else turn.calls.get(call, turn.span)
+                run = ctx.run_id if call is None else turn.runs.get(call)
+                self._compacted(event, parent, self._scope(ctx, run))
+        # 2. What no span would say: facts of the turn, its subagents' too.
+        elif isinstance(event, ConnectionErrorEvent):
+            what = f"{event.kind} {event.name}: {event.problem.value}"
+            if what not in turn.not_connected:
+                self._warned(turn, "not_connected", turn.not_connected, what)
+        elif isinstance(event, ModelRetryEvent):
+            self._warned(turn, "retries", turn.retries, event.reason)
 
-    def _mark(self, event: CoreEvent) -> tuple[str, dict[str, t.Any]] | None:
-        """What happened at one moment of the turn, with its name; None for
-        the rest. Its text is content: left out when content is."""
-        if isinstance(event, ModelRetryEvent):
-            return "model_retry", {
-                "max_ai.retry.attempt": event.attempt, "max_ai.retry.max_attempts": event.max_attempts,
-                "max_ai.retry.delay_seconds": event.delay, "max_ai.retry.reason": event.reason,
-                "langfuse.observation.level": "WARNING",
-            }
-        if isinstance(event, LoopNoticeEvent):
-            return "loop_notice", {
-                "max_ai.notice.kind": event.kind,
-                "langfuse.observation.output": self._content(event.message or None),
-            }
-        if isinstance(event, ToolApprovalEvent):
-            return "tool_approval", {
-                "gen_ai.tool.name": event.tool_name, "gen_ai.tool.call.id": event.tool_call_id,
-                "max_ai.approval.reason": self._content(event.reason_for_approval),
-            }
-        if isinstance(event, UserInputRequestEvent):
-            return "user_input_request", {
-                "gen_ai.tool.name": event.tool_name, "gen_ai.tool.call.id": event.tool_call_id,
-            }
-        if isinstance(event, ConnectionErrorEvent):
-            return "connection_error", {
-                "max_ai.connection.kind": event.kind, "max_ai.connection.name": event.name,
-                "max_ai.connection.problem": event.problem.value,
-                "langfuse.observation.output": self._content(event.text),
-                "langfuse.observation.level": "WARNING",
-            }
-        return None
+    @staticmethod
+    def _warned(turn: _Turn, name: str, facts: list[str], fact: str) -> None:
+        """One more fact on the turn's span, also where Langfuse can filter by it."""
+        facts.append(fact)
+        said = ", ".join(facts)
+        turn.span.set_attributes({
+            f"max_ai.{name}": said, f"langfuse.observation.metadata.{name}": said,
+            "langfuse.observation.level": "WARNING",
+        })
 
     def _model_span(self, ctx: RunContext, call: ModelCall) -> Span:
         messages = [{"role": m.role, "content": m.shown()} for m in call.messages]

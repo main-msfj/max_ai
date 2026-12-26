@@ -254,75 +254,45 @@ async def test_a_compaction_is_a_span_of_the_turn_that_lasts_what_it_took(export
     assert lost.status.status_code == StatusCode.ERROR and done.status.status_code != StatusCode.ERROR
 
 
-async def test_what_happens_at_one_moment_of_a_turn_is_a_span_with_no_length_shown_as_an_event(exporter):
-    from max_ai.core.event_type import (
-        LoopNoticeEvent,
-        ModelRetryEvent,
-        ModelStreamChunkEvent,
-        ReasoningIterationEvent,
-        ToolApprovalEvent,
-        ToolAutoApprovalEvent,
-        UserInputRequestEvent,
+async def told(exporter: InMemorySpanExporter, *given: events.CoreEvent, **options) -> dict[str, list]:
+    """The spans of a turn that only gives out these events."""
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    async def turn():
+        for event in given:
+            yield event
+
+    exporter.clear()
+    tracing = TracingMiddleware(tracer_provider=provider, **options)
+    async for _ in tracing.turn(RunContext(user_id="ana", session_id="chat-1", run_id="r1"), turn):
+        pass
+    return by_name(exporter)
+
+
+async def test_what_is_not_connected_and_each_retry_are_facts_of_the_turn_not_spans(exporter):
+    def down(name: str) -> events.ConnectionErrorEvent:
+        return events.ConnectionErrorEvent(source="a", kind="mcp", name=name, problem=ConnectionProblem.NOT_REACHED)
+
+    def retry(reason: str) -> events.ModelRetryEvent:
+        return events.ModelRetryEvent(source="loop", attempt=1, max_attempts=3, delay=2.5, reason=reason)
+
+    def inside(event: events.CoreEvent) -> events.SubagentEvent:
+        return events.SubagentEvent(source="t", tool_call_id="s-0", event=event)
+
+    spans = await told(
+        exporter, down("github"), retry("rate_limit"), inside(down("github")), inside(down("jira")),
+        inside(retry("timeout")),
     )
-
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    tracing = TracingMiddleware(tracer_provider=provider)
-
-    async def turn():
-        yield ReasoningIterationEvent(source="loop", iteration=2, max_iterations=9)
-        yield ModelRetryEvent(source="loop", attempt=1, max_attempts=3, delay=2.5, reason="rate_limit")
-        yield LoopNoticeEvent(source="loop", kind="near_limit", message="Two calls are left.")
-        yield ToolApprovalEvent(
-            source="t", tool_call_id="c1", tool_name="bash", parameters={"command": "ls"},
-            reason_for_approval="asks",
-        )
-        yield ToolAutoApprovalEvent(source="t", tool_call_id="c2", tool_name="read_file")  # said on the call
-        yield UserInputRequestEvent(source="t", tool_name="ask_user", tool_call_id="c3")
-        yield ModelStreamChunkEvent(source="loop", chunk="hola")  # not a moment to keep
-
-    async for _ in tracing.turn(RunContext(user_id="ana", session_id="chat-1"), turn):
-        pass
-    spans = by_name(exporter)
-    root = spans.pop("invoke_agent agent")[0]
-    assert set(spans) == {
-        "model_retry", "loop_notice", "tool_approval", "user_input_request",
-    }
-    for (moment,) in spans.values():
-        assert moment.parent.span_id == root.context.span_id and moment.start_time == moment.end_time
-        assert moment.attributes["langfuse.observation.type"] == "event"
-        assert moment.attributes["max_ai.step"] == 2 and moment.attributes["session.id"] == "chat-1"
-        assert moment.attributes["langfuse.observation.metadata.step"] == 2
-    retry = spans["model_retry"][0].attributes
-    assert (retry["max_ai.retry.attempt"], retry["max_ai.retry.reason"]) == (1, "rate_limit")
-    assert spans["loop_notice"][0].attributes["langfuse.observation.output"] == "Two calls are left."
-    asked = spans["tool_approval"][0].attributes
-    assert (asked["gen_ai.tool.name"], asked["gen_ai.tool.call.id"]) == ("bash", "c1")
-    # What the call was given is on the tool's own span, not repeated here.
-    assert not any("command" in str(value) for value in asked.values())
-
-
-async def test_the_text_of_a_moment_is_left_out_when_content_is(exporter):
-    from max_ai.core.event_type import LoopNoticeEvent, ToolApprovalEvent
-
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    tracing = TracingMiddleware(tracer_provider=provider, capture_content=False)
-
-    async def turn():
-        yield LoopNoticeEvent(source="loop", kind="task_ended", message="Task 1 ended: cat secrets.txt …")
-        yield ToolApprovalEvent(
-            source="t", tool_call_id="c1", tool_name="bash", parameters={"command": "ls"},
-            reason_for_approval="rm -rf build is dangerous",
-        )
-
-    async for _ in tracing.turn(RunContext(user_id="ana", session_id="chat-1"), turn):
-        pass
-    spans = by_name(exporter)
-    # What kind of moment it was stays; what it said does not.
-    assert spans["loop_notice"][0].attributes["max_ai.notice.kind"] == "task_ended"
-    assert "langfuse.observation.output" not in spans["loop_notice"][0].attributes
-    assert "max_ai.approval.reason" not in spans["tool_approval"][0].attributes
+    # One span, the turn's: a server is said once, and each retry counts.
+    assert set(spans) == {"invoke_agent agent"}
+    said = spans["invoke_agent agent"][0].attributes
+    assert said["max_ai.not_connected"] == "mcp github: not_reached, mcp jira: not_reached"
+    assert said["max_ai.retries"] == said["langfuse.observation.metadata.retries"] == "rate_limit, timeout"
+    assert said["langfuse.observation.level"] == "WARNING"
+    # A turn with nothing to say of them does not name them.
+    plain = (await told(exporter))["invoke_agent agent"][0].attributes
+    assert not {"max_ai.not_connected", "max_ai.retries", "langfuse.observation.level"} & set(plain)
 
 
 async def test_what_the_person_decided_is_on_the_tool_span_and_a_no_is_not_an_error(exporter):
@@ -595,15 +565,11 @@ def adds_up(exporter: InMemorySpanExporter) -> tuple[int, int]:
     return total
 
 
-NOTICE = events.LoopNoticeEvent(source="loop", kind="near_limit", message="Two calls are left.")
-ASKED = {"source": "t", "tool_call_id": "c1", "tool_name": "bash", "parameters": {}}
+RETRY = events.ModelRetryEvent(source="loop", attempt=1, max_attempts=3, delay=0, reason="rate_limit")
 TRACED: list[events.CoreEvent] = [
-    NOTICE,
-    events.SubagentEvent(source="t", tool_call_id="s-0", event=NOTICE),
-    events.ModelRetryEvent(source="loop", attempt=1, max_attempts=3, delay=0, reason="rate_limit"),
+    RETRY,
+    events.SubagentEvent(source="t", tool_call_id="s-0", event=RETRY),
     events.CompactionEvent(source="loop", strategy="SummaryCompaction", changed=True),
-    events.ToolApprovalEvent(**ASKED),
-    events.UserInputRequestEvent(**ASKED),
     events.ConnectionErrorEvent(source="a", kind="mcp", name="github", problem=ConnectionProblem.NOT_REACHED),
     events.ReasoningIterationEvent(source="loop", iteration=2, max_iterations=9),
     events.ReasoningCompleteEvent(source="loop", finish_reason="stop", total_iterations=2),
@@ -616,6 +582,9 @@ NOT_TRACED: dict[type[events.CoreEvent], str] = {
     events.ToolCallEvent: "the execute_tool span has the call",
     events.ToolCallResponseEvent: "the execute_tool span has the result",
     events.ToolAutoApprovalEvent: "the execute_tool span says who let it run",
+    events.ToolApprovalEvent: "the execute_tool span says it waits for the user, and why",
+    events.UserInputRequestEvent: "the execute_tool span says it waits for the user",
+    events.LoopNoticeEvent: "for the screen: the model reads the note in its next chat",
     events.TodosEvent: "the execute_tool span of the todos tool has the list",
     events.MCPProgressEvent: "only for the screen: the execute_tool span says how long it took",
     events.FatalErrorEvent: "the span of the turn, or of the spawn_agent call, ends as an error",
@@ -636,23 +605,14 @@ def test_every_event_is_traced_or_says_why_not():
 
 @pytest.mark.parametrize("event", TRACED, ids=lambda event: type(event).__name__)
 async def test_an_event_that_is_traced_changes_the_trace(exporter, event):
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    tracing = TracingMiddleware(tracer_provider=provider)
-    ctx = RunContext(user_id="ana", session_id="chat-1")
+    # The compaction after it shows what only the next spans carry: the step.
+    after = events.CompactionEvent(source="loop", strategy="After", changed=True)
 
-    async def traced(*given: events.CoreEvent) -> list[tuple[str, dict]]:
-        async def turn():
-            for one in given:
-                yield one
+    async def left(*given: events.CoreEvent) -> list[tuple[str, dict]]:
+        spans = await told(exporter, *given)
+        return [(name, dict(span.attributes)) for name, found in spans.items() for span in found]
 
-        exporter.clear()
-        async for _ in tracing.turn(ctx, turn):
-            pass
-        return [(span.name, dict(span.attributes)) for span in exporter.get_finished_spans()]
-
-    # The notice after it shows what only the next spans carry: the step.
-    assert await traced(event, NOTICE) != await traced(NOTICE)
+    assert await left(event, after) != await left(after)
 
 
 class Busy(FakeClient):
@@ -701,18 +661,14 @@ async def test_a_whole_turn_is_in_its_trace_and_its_tokens_are_all_its_calls(exp
     await agent.run("clima en Lima", ctx)
     await agent.close()
 
-    # 1. The whole tree. The subagent does not say again that the server is down.
+    # 1. The whole tree: only work, no events.
     root, spawn = "invoke_agent weather", "invoke_agent weather > execute_tool spawn_agent"
     assert paths(exporter) == sorted([
         root,
-        f"{root} > connection_error",
-        f"{root} > loop_notice",
         f"{root} > compaction SummaryCompaction",
         *[f"{root} > chat fake-model"] * 5,  # the summary, the memory and its own three
         spawn,
         *[f"{spawn} > chat fake-model"] * 2,
-        f"{spawn} > loop_notice",  # its model is told too that the server is down
-        f"{spawn} > model_retry",
         f"{spawn} > execute_tool get_weather",
         f"{spawn} > execute_tool get_weather > judge m",
         f"{root} > execute_tool get_weather",
@@ -720,17 +676,9 @@ async def test_a_whole_turn_is_in_its_trace_and_its_tokens_are_all_its_calls(exp
     ])
     # 2. The tokens: seven calls of the model and two of the judge.
     assert adds_up(exporter) == (7 * 1000 + 2 * 420, 7 * 100 + 2 * 1)
-    # 3. What is not connected, as the user reads it.
-    (down,) = by_name(exporter)["connection_error"]
-    said = down.attributes
-    assert (said["max_ai.connection.kind"], said["max_ai.connection.name"]) == ("mcp", "github")
-    assert said["max_ai.connection.problem"] == "not_reached" and said["langfuse.observation.level"] == "WARNING"
-    assert said["langfuse.observation.output"].startswith("MCP server github is not connected")
-    # 4. What happened in the subagent has the run of the subagent, and no step of the parent.
-    retry = by_name(exporter)["model_retry"][0].attributes
-    inner = next(s for s in by_name(exporter)["execute_tool get_weather"] if s.parent.span_id != down.parent.span_id)
-    assert retry["max_ai.run_id"] == inner.attributes["max_ai.run_id"] != ctx.run_id
-    assert "max_ai.step" not in retry
+    # 3. The server that is down, once, and the call that its subagent tried again.
+    said = by_name(exporter)["invoke_agent weather"][0].attributes
+    assert (said["max_ai.not_connected"], said["max_ai.retries"]) == ("mcp github: not_reached", "timeout")
 
 
 async def test_a_compaction_of_a_subagent_hangs_under_its_call(exporter):
@@ -749,28 +697,6 @@ async def test_a_compaction_of_a_subagent_hangs_under_its_call(exporter):
         assert compaction.parent.span_id == spawn.context.span_id
         assert compaction.attributes["max_ai.run_id"] == inner.attributes["max_ai.run_id"]
     adds_up(exporter)
-
-
-async def test_what_only_a_subagent_could_not_reach_is_told_under_its_call(exporter):
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    tracing = TracingMiddleware(tracer_provider=provider, capture_content=False)
-
-    def down(name: str) -> events.ConnectionErrorEvent:
-        return events.ConnectionErrorEvent(source="a", kind="mcp", name=name, problem=ConnectionProblem.NOT_REACHED)
-
-    async def turn():
-        yield down("github")
-        for name in ("github", "jira"):
-            yield events.SubagentEvent(source="t", tool_call_id="s-0", event=down(name))
-
-    async for _ in tracing.turn(RunContext(user_id="ana", session_id="chat-1"), turn):
-        pass
-    told = by_name(exporter)["connection_error"]
-    assert [span.attributes["max_ai.connection.name"] for span in told] == ["github", "jira"]
-    # The run of that subagent is not known here: the parent's is not given as its own.
-    assert "max_ai.run_id" in told[0].attributes and "max_ai.run_id" not in told[1].attributes
-    assert all("langfuse.observation.output" not in span.attributes for span in told)
 
 
 async def test_turns_at_once_do_not_mix_their_tokens_nor_their_subagents(exporter):
@@ -803,10 +729,10 @@ async def test_turns_at_once_do_not_mix_their_tokens_nor_their_subagents(exporte
     spans = by_name(exporter)
     used = {root.attributes["user.id"]: root.attributes[INPUT] for root in spans["invoke_agent weather"]}
     assert used == {"big": 40_000, "small": 4_000}
-    # 2. The call that failed is under the call of its own turn: the other one's has the same id.
-    (retry,) = spans["model_retry"]
-    (spawn,) = [s for s in spans["execute_tool spawn_agent"] if "big two" in s.attributes["gen_ai.tool.call.arguments"]]
-    assert retry.parent.span_id == spawn.context.span_id
+    # 2. The call that was tried again is told on its own turn only.
+    roots = [root.attributes for root in spans["invoke_agent weather"]]
+    retried = {root["user.id"]: root.get("max_ai.retries") for root in roots}
+    assert retried == {"big": "timeout", "small": None}
 
 
 @pytest.mark.parametrize("end", ["stopped", "error", "cancelled"])
