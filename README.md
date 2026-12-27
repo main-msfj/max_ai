@@ -810,14 +810,21 @@ comes back, as the tool's result.
 - **Permissions:** the parent's policy, mode and judge, never more. A call
   that would ask a person is denied, and the subagent's turn goes on. The
   judge reads what the user asked, not the task the model wrote.
-- **Time and count:** one works at most `HARNESS_SUBAGENT_SECONDS`; those
-  started in one reply work at once, up to `HARNESS_PARALLEL_SUBAGENTS` (see
-  [Configuration](#configuration)).
+- **Time and count:** one works at most `HARNESS_SUBAGENT_SECONDS`; a user
+  has at most `HARNESS_PARALLEL_SUBAGENTS` at work, those in the background too
+  (see [Configuration](#configuration)). One more does not start, and the model
+  is told.
 - **Events:** what it does comes out of `run_stream_events` wrapped in a
   `SubagentEvent`: `tool_call_id` is the parent's `spawn_agent` call, `event`
   is the subagent's own. Its tokens are added to the turn's `usage`.
 - **Stopping:** `agent.stop_subagent(ctx, call_id)` stops one; the turn goes
-  on and the model is told. Cancelling the turn stops them all.
+  on and the model is told. Cancelling the turn stops the ones it waits for.
+- **In the background:** the turn waits for its subagents until the user
+  writes or presses `ctrl+g`. Then they go on by themselves, as a slow MCP call
+  does (see [Background tasks](#background-tasks)), and each one's answer
+  arrives as a `[harness]` message. Their events are not given out any more.
+  Their tokens are added to the turn that tells their end; a budget is charged
+  at once.
 
 Limits, for now:
 
@@ -1065,7 +1072,7 @@ ones the code uses today:
 | `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | | client keys |
 | `TOOL_TIMEOUT_SECONDS` | 360 | most one tool call may run |
 | `HARNESS_SUBAGENT_SECONDS` | 360 | most a subagent started with `spawn_agent` may work; at most 600 |
-| `HARNESS_PARALLEL_SUBAGENTS` | 3 | subagents started in one reply that may work at once; at most 8 |
+| `HARNESS_PARALLEL_SUBAGENTS` | 3 | subagents of one user that may work at once, in the background too; at most 8 |
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
 | `HARNESS_TASK_SECONDS` | 240 | how long a background task may run: then it is stopped, or sleeps with a sandbox that freezes. Also the longest `timeout` a `bash` call may ask for |

@@ -68,6 +68,10 @@ def agent_of(slow: Slow, *replies: AssistantMessage, **more: t.Any) -> Agent:
     return Agent("a", "d", "i", FakeClient(*replies), toolset=[tool], **more)
 
 
+def label(what: str) -> str:
+    return f'docs_report {{"what": "{what}"}}'
+
+
 def told(ctx: RunContext) -> list[str]:
     """What the harness told the model."""
     return [m.text() for m in ctx.messages if m.role == "user" and "[harness]" in m.text()]
@@ -86,13 +90,13 @@ async def test_two_users_at_once_each_gets_its_own_answer_and_the_second_ends_fi
     # 1. Both turns end while their calls still work, and the model knows it.
     await agent.run("one", ana)
     await agent.run("two", bea)
-    assert ana.host_tasks == {"c-one": "docs_report"} and bea.host_tasks == {"c-two": "docs_report"}
+    assert ana.host_tasks == {"c-one": label("one")} and bea.host_tasks == {"c-two": label("two")}
     (answer,) = [m for m in ana.messages if isinstance(m, ToolMessage)]
     assert "still working" in answer.text() and "Do not call it again" in answer.text()
     # 2. The second ends first: only its conversation has something to tell.
     slow.doors["two"].set()
     ended = [task async for task in BackgroundWatcher(agent).watch(bea)]
-    assert ended == [BackgroundTask(BackgroundType.HOST, "c-two", TaskStatus.DONE, "docs_report")]
+    assert ended == [BackgroundTask(BackgroundType.HOST, "c-two", TaskStatus.DONE, label("two"))]
     assert [event async for event in agent.tell_background(ana)] == []
     assert [event async for event in agent.tell_background(bea)]
     # 3. Then the first. Each one read only its own.
@@ -102,7 +106,7 @@ async def test_two_users_at_once_each_gets_its_own_answer_and_the_second_ends_fi
     assert "report of two" in told(bea)[-1] and "report of one" not in "".join(told(bea))
     assert "report of one" in told(ana)[-1] and "report of two" not in "".join(told(ana))
     # 4. Told once, and nothing of them is kept.
-    assert ana.host_tasks == bea.host_tasks == {} and agent.host_tasks._tasks == {}
+    assert ana.host_tasks == bea.host_tasks == {} and agent.host_tasks._held == {}
     await agent.close()
 
 
@@ -118,8 +122,8 @@ async def test_the_same_session_and_call_ids_of_two_users_do_not_mix():
     slow.doors["two"].set()
     await agent.host_tasks.wait(bea, 5)
     assert agent.host_tasks.state(ana, "c-one") is TaskStatus.RUNNING
-    result = agent.host_tasks.take(bea, "c-one")
-    assert result is not None and "report of two" in str(result.result)
+    taken = agent.host_tasks.take(bea, "c-one")
+    assert taken is not None and "report of two" in str(taken[0].result)
     await agent.close()
 
 
@@ -249,7 +253,7 @@ async def test_writing_sends_the_call_to_the_background_and_its_end_starts_a_tur
     await asyncio.wait_for(talk.job, 5)
     assert talk.ctx.messages[-1].text() == "I read you"
     saved = await served.store.load(served.user_id, "s1")
-    assert saved is not None and saved.host_tasks == {"c-one": "docs_report"}
+    assert saved is not None and saved.host_tasks == {"c-one": label("one")}
     # 2. The report ends with nobody writing: a turn tells it, and it is saved.
     slow.doors["one"].set()
     async with asyncio.timeout(5):

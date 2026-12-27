@@ -133,7 +133,7 @@ class AgentServer:
 
     def send(self, talk: Talk, text: str) -> None:
         """What the user says. A turn that runs reads it at its next step, and
-        stops waiting for a slow MCP call to get there."""
+        stops waiting for an MCP call or its subagents to get there."""
         if not text.strip():
             raise ValueError("text is needed")
         if talk.busy:
@@ -237,7 +237,10 @@ class AgentServer:
             raise
 
     def stop_subagent(self, talk: Talk, call_id: str) -> bool:
-        """Stop one subagent of the turn that runs; the turn goes on. Whether it was working."""
+        """Stop one subagent; the turn goes on. In the background no turn starts for
+        it: the next one tells the model. Whether it was working."""
+        if call_id in talk.ctx.host_tasks:
+            talk.stopped.add((BackgroundType.HOST, call_id))
         return self.agent.stop_subagent(talk.ctx, call_id)
 
     def to_background(self, talk: Talk) -> None:

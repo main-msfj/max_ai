@@ -6,6 +6,7 @@ to execute external actions (e.g., APIs, file I/O, services).
 """
 
 import asyncio
+import json
 import re
 import typing as t
 from abc import ABC, abstractmethod
@@ -88,6 +89,7 @@ class CoreTool(ComponentBase[BaseModel], ABC):
     """
 
     component_type = "tool"
+    LABEL_CHARS: t.ClassVar[int] = 100  # of the parameters, in ``label``
     NAME_PATTERN: t.ClassVar[str] = r"[a-z][a-z0-9_]{0,63}"
 
     kind: t.ClassVar[ToolKind] = ToolKind.NATIVE
@@ -181,6 +183,11 @@ class CoreTool(ComponentBase[BaseModel], ABC):
         ...
 
     # -------- PUBLIC -----------------------------------------------------------
+    def label(self, record: ToolCallRecord) -> str:
+        """This call in a short line, to tell it from others of the same tool."""
+        text = json.dumps(record.parameters, ensure_ascii=False, default=str)
+        return f"{self.name} {text[:self.LABEL_CHARS]}{'…' if len(text) > self.LABEL_CHARS else ''}"
+
     def waits(self, record: ToolCallRecord, ctx: RunContext) -> bool:
         """This call's result comes from a person. A tool that waits only
         for some of its calls says here which."""

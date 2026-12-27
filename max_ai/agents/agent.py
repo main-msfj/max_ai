@@ -379,8 +379,10 @@ class Agent(ComponentBase[AgentSpec]):
         if task.type is BackgroundType.A2A:
             await self._a2a.cancel_task(ctx, task.id)
             return
-        # 3. In this program: the call is cancelled.
+        # 3. In this program: a subagent says what it had done, any other call is cancelled.
         if task.type is BackgroundType.HOST:
+            if self.stop_subagent(ctx, task.id):
+                return
             await self.host_tasks.stop(ctx, task.id)
             return
         # 4. In the sandbox: the command and all it started.
@@ -572,9 +574,7 @@ class Agent(ComponentBase[AgentSpec]):
                 dispatcher = self._dispatchers.pop((ctx.user_id, ctx.session_id or ctx.run_id), None)
                 box = dispatcher.sandbox if dispatcher is not None else None
                 if box is not None:
-                    await self._take_files(box, ctx)
-                    self._used[ctx.user_id] = time.monotonic()
-                    await self._keep(box, ctx)
+                    await self._worked(box, ctx)
 
     async def _steps(
         self, ctx: RunContext, state: LoopState, stream: bool, deps: t.Mapping[str, t.Any] | None,
@@ -663,8 +663,8 @@ class Agent(ComponentBase[AgentSpec]):
         return new
 
     def send_to_background(self, ctx: RunContext, *, commands: bool = True) -> None:
-        """Stop waiting for the command or the MCP call the turn of ``ctx`` is
-        running: it goes on as a background task and the turn continues. Nothing
+        """Stop waiting for the command, MCP call or subagents the turn of ``ctx`` is
+        running: they go on as background tasks and the turn continues. Nothing
         happens when there is none. ``commands`` False leaves bash's as they are."""
         dispatcher = self._dispatchers.get((ctx.user_id, ctx.session_id or ctx.run_id))
         if dispatcher is not None:
@@ -761,6 +761,13 @@ class Agent(ComponentBase[AgentSpec]):
             logger.warning("An image of session %s could not be saved", ctx.session_id, exc_info=True)
             return None
 
+    async def _worked(self, box: SandboxCore, ctx: RunContext) -> None:
+        """A turn, or a subagent in the background, ended its work in the sandbox:
+        the session's files as they are now, and its idle time counted from now."""
+        await self._take_files(box, ctx)
+        self._used[ctx.user_id] = time.monotonic()
+        await self._keep(box, ctx)
+
     async def _take_files(self, box: SandboxCore, ctx: RunContext) -> None:
         """Look again at the files of the session's workspace. When they
         cannot be listed the last list stays: the turn ended well."""
@@ -791,12 +798,18 @@ class Agent(ComponentBase[AgentSpec]):
                     logger.warning("The idle sandbox of %s could not be closed", user, exc_info=True)
 
     def _turns(self, user: str) -> int:
-        """How many turns of ``user`` are going: each holds the lock of its session."""
-        return sum(
+        """How much of ``user`` is at work: the turns, each holding the lock of its
+        session, and the subagents, which may go on after theirs."""
+        turns = sum(
             lock.locked()
             for (owner, what), lock in list(self._locks.items())
             if owner == user and what != self.SANDBOX_LOCK
         )
+        return turns + self._working(user)
+
+    def _working(self, user: str) -> int:
+        """How many subagents of ``user`` work now, in the background too."""
+        return sum(owner == user for owner, _, _ in self._subagents)
 
     async def _keep(self, box: SandboxCore, ctx: RunContext) -> None:
         """Tell the sandbox how long to stay on after this turn, only when the
@@ -897,43 +910,54 @@ class Agent(ComponentBase[AgentSpec]):
     ) -> tuple[str, str]:
         """A subagent for one task: this same agent with an empty conversation.
         How it ended and its last text; what happens meanwhile goes to ``tell``,
-        and what it spends is added to ``turn``, the parent's. ``call_id`` is
-        the ``spawn_agent`` call it answers: ``stop_subagent`` names it."""
-        # 1. Its own conversation in the parent's session: same workspace, folder and skills.
-        ctx = RunContext(
-            user_id=parent.user_id, session_id=parent.session_id, cwd=parent.cwd,
-            skills=parent.skills, memory_index=parent.memory_index,
-        )
-        await self._hear(ctx, task)
+        and what it spends is added to ``turn``, the parent's, or to the one that
+        tells its end when the parent's did not wait. ``call_id`` is the
+        ``spawn_agent`` call it answers: ``stop_subagent`` names it."""
+        # 1. The user's place for it, those in the background counted too.
+        if self._working(parent.user_id) >= setting.harness_parallel_subagents:
+            return SpawnAgentTool.FULL, ""
         # 2. Its own token: stopping it leaves the turn going.
         own = CancellationToken()
         key = (parent.user_id, parent.session_id or parent.run_id, call_id)
         self._subagents[key] = own
+        # 3. Its own conversation in the parent's session: same workspace, folder and skills.
+        ctx = RunContext(
+            user_id=parent.user_id, session_id=parent.session_id, cwd=parent.cwd,
+            skills=parent.skills, memory_index=parent.memory_index,
+        )
         state = LoopState()
         try:
-            # 3. A turn's steps without its lock: the parent's turn holds it already.
+            await self._hear(ctx, task)
+            # 4. A turn's steps without its lock: the parent's turn holds it, or did not wait.
             with own.stopping():
                 async for event in self._steps(ctx, state, False, deps, own, parent=parent):
                     tell(event)
         except asyncio.CancelledError:
-            # 4. The turn was stopped, not this subagent alone: its tools hear it
+            # 5. The turn was stopped, not this subagent alone: its tools hear it
             #    and the stop goes on up.
             if not own.is_cancelled():
                 own.cancel()
                 raise
         finally:
-            # 5. What it left in the background is the parent's to watch, and what
-            #    it spent is the turn's, also when it was stopped or failed.
-            self._subagents.pop(key, None)
-            parent.tasks.update(ctx.tasks)
-            parent.mcp_tasks.update(ctx.mcp_tasks)
-            parent.a2a_tasks.update(ctx.a2a_tasks)
-            turn.usage = turn.usage + state.usage
+            try:
+                # 6. What it left in the background is the parent's to watch, and what
+                #    it spent is the turn's, also when it was stopped or failed.
+                if not self.host_tasks.leave(parent, call_id, ctx, state.usage):
+                    parent.tasks.update(ctx.tasks)
+                    parent.mcp_tasks.update(ctx.mcp_tasks)
+                    parent.a2a_tasks.update(ctx.a2a_tasks)
+                    turn.usage = turn.usage + state.usage
+                # 7. Its turn did not wait: both are told with its end, and the end of
+                #    the sandbox's work is seen to here.
+                elif not self._closed and (box := self._boxes.get(parent.user_id)) is not None:
+                    await self._worked(box, parent)
+            finally:
+                self._subagents.pop(key, None)  # last: until here it is at work
         return (SpawnAgentTool.STOPPED if own.is_cancelled() else state.finish_reason), state.text
 
     def stop_subagent(self, ctx: RunContext, call_id: str) -> bool:
-        """Stop one subagent of the turn of ``ctx``, by its ``spawn_agent`` call. The
-        turn goes on and the model is told. Whether it was working."""
+        """Stop one subagent of ``ctx``, by its ``spawn_agent`` call, waited for or in
+        the background. The turn goes on and the model is told. Whether it was working."""
         token = self._subagents.get((ctx.user_id, ctx.session_id or ctx.run_id, call_id))
         if token is None:
             return False

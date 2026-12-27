@@ -149,3 +149,42 @@ async def test_the_stop_button_stops_that_subagent_and_the_turn_goes_on(tmp_path
             assert "end" in texts(app, AssistantBlock)[-1]
     finally:
         await agent.close()
+
+
+async def test_one_sent_to_the_background_is_shown_working_until_the_agent_is_told(tmp_path):
+    (tmp_path / "work").mkdir()
+    door = asyncio.Event()
+
+    async def wait() -> str:
+        """Waits."""
+        await door.wait()
+        return "ready"
+
+    client = FakeClient(spawn("s1", "Sales notes", "read them"), asks("wait"), says("it works"),
+                        says("three carts were left"), says("Sales lost three."))
+    tools = [SpawnAgentTool(), FunctionAsTool(wait, approval_mode=ToolApprovalMode.AUTO_APPROVED)]
+    agent = Agent("demo", "d", "i", client, toolset=tools, sandbox=LocalSandbox(str(tmp_path / "work")))
+    try:
+        app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
+        async with app.run_test(size=(140, 40)) as pilot:
+            app.server.send(app.talk, "what do sales say?")
+            while client.calls < 2:
+                await pilot.pause(0.05)
+            await pilot.pause(0.2)
+            # 1. Something is written: the turn ends and the subagent is still shown at work.
+            app.server.send(app.talk, "how is it going?")
+            async with asyncio.timeout(5):
+                while app.talk.busy:
+                    await pilot.pause(0.05)
+            await pilot.pause(0.2)
+            one = app._subagents["s1"]
+            assert one.running and one.sent and "in the background" in one.state and app._tasks_running() == 1
+            # 2. It ends, the agent tells it, and what it answered is its own.
+            door.set()
+            async with asyncio.timeout(15):
+                while one.running:
+                    await pilot.pause(0.05)
+            assert one.state == "done" and one.answer == "three carts were left"
+            assert app._tasks_running() == 0
+    finally:
+        await agent.close()
