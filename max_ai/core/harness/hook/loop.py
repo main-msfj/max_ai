@@ -136,10 +136,11 @@ class HarnessLoopHook(LoopHook):
         if state.iteration <= 1:
             notes += self.connection_notes()
         # 3. No wait from here on: each one that ended is forgotten and its note written.
+        #    The calls first: one may leave an MCP task, forgotten below if it ended too.
+        notes += self.host_notes(ctx)
         notes += self.mcp_notes(ctx, mcp)
         notes += self.a2a_notes(ctx, a2a)
         notes += self.bash_notes(ctx, state, bash)
-        notes += self.host_notes(ctx)
         return notes
 
     def connection_notes(self) -> list[str]:

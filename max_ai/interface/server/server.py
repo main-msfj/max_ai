@@ -93,10 +93,12 @@ class AgentServer:
                     running.cancel()
                     with suppress(asyncio.CancelledError):
                         await running
-        # 2. The spans still waiting are written, then the agent is closed.
-        if self.writer is not None:
-            self.writer.shutdown()
-        await self.agent.close()
+        # 2. The agent first: the calls it cuts end their spans. Then all are written.
+        try:
+            await self.agent.close()
+        finally:
+            if self.writer is not None:
+                self.writer.shutdown()
 
     # -------- WHAT A HOST CALLS ---------------------------------------------------------
     async def open(self, session_id: str) -> Talk:

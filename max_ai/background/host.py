@@ -54,8 +54,13 @@ class HostTasks:
             return None
         if task.cancelled():
             return ToolResult.cancelled_during_execution(call_id)
-        error = task.exception()
-        return task.result() if error is None else ToolResult.execution_error(call_id, str(error))
+        if (error := task.exception()) is not None:
+            return ToolResult.execution_error(call_id, str(error))
+        # It became a task of its MCP server: this conversation expects that one now.
+        result = task.result()
+        if kept := result.metadata.get("mcp_task"):
+            ctx.mcp_tasks[kept["task_id"]] = kept
+        return result
 
     async def stop(self, ctx: RunContext, call_id: str) -> None:
         """Stop a call that runs. It stays expected: the next turn tells the model."""
@@ -71,12 +76,13 @@ class HostTasks:
         found = (self._tasks.get(self._key(ctx, call_id)) for call_id in ctx.host_tasks)
         return {task for task in found if task is not None and not task.done()}
 
-    async def wait(self, ctx: RunContext, seconds: float) -> None:
-        """Wait ``seconds``, or less when a call of this conversation ends before."""
+    async def wait(self, ctx: RunContext, seconds: float) -> bool:
+        """Wait ``seconds``. True: a call of this conversation ended before."""
         if running := self.running(ctx):
-            await asyncio.wait(running, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
-        else:
-            await asyncio.sleep(seconds)
+            ended, _ = await asyncio.wait(running, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+            return bool(ended)
+        await asyncio.sleep(seconds)
+        return False
 
     async def close(self) -> None:
         """Stop every call that still runs, of every conversation."""

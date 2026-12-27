@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import typing as t
+from contextlib import closing
 
 import pytest
 from mcp.types import CallToolResult, TextContent
@@ -20,6 +22,7 @@ from max_ai.capabilities.session_store.sqlite import SQLiteSessionStore
 from max_ai.config import setting
 from max_ai.core.cancellation import CancellationToken
 from max_ai.core.messages import AssistantMessage, ToolCall, ToolMessage
+from max_ai.errors.mcp import MCPTaskRunning
 from max_ai.interface.server import AgentServer
 from max_ai.types.run_context import RunContext
 from max_ai.types.tools import ToolApprovalMode
@@ -291,3 +294,58 @@ async def test_the_trace_has_the_call_to_its_real_end():
     # 3. One that was stopped says so.
     assert ends["c-two"].attributes["max_ai.cancelled"] is True
     await agent.close()
+
+
+async def test_a_server_task_reaches_the_conversation_that_was_opened_again():
+    class Tasks(Slow):
+        async def call_tool(self, *args: t.Any, **more: t.Any) -> CallToolResult:
+            await super().call_tool(*args, **more)
+            raise MCPTaskRunning("t1", None)
+
+    slow = Tasks()
+    agent, ctx = agent_of(slow, asks("one"), say("wait"), say("ok")), RunContext(session_id="s")
+    await agent.run("x", ctx)
+    # The user leaves and comes back: the conversation is another object now.
+    back = RunContext.model_validate_json(ctx.model_dump_json())
+    slow.doors["one"].set()
+    await agent.host_tasks.wait(back, 5)
+    assert agent.host_tasks.take(back, "c-one") is not None
+    assert back.mcp_tasks["t1"]["tool_name"] == "docs_report"
+    await agent.close()
+
+
+async def test_a_call_that_ends_does_not_shorten_the_watch_of_the_other_tasks(monkeypatch):
+    monkeypatch.setattr(setting, "harness_task_watch_seconds", 0.6)
+    monkeypatch.setattr(setting, "harness_task_seconds", 0.6)
+    slow = Slow()
+    agent, ctx = agent_of(slow, asks("one"), say("wait")), RunContext(session_id="s")
+    await agent.run("x", ctx)
+    ctx.tasks["b1"] = "sleep"
+    began = asyncio.get_running_loop().time()
+
+    async def background(_: RunContext) -> list[BackgroundTask]:
+        ended = asyncio.get_running_loop().time() - began > 0.4
+        return [
+            BackgroundTask(BackgroundType.HOST, "c-one", agent.host_tasks.state(ctx, "c-one"), "docs_report"),
+            BackgroundTask(BackgroundType.BASH, "b1", TaskStatus.DONE if ended else TaskStatus.RUNNING, "sleep"),
+        ]
+
+    monkeypatch.setattr(agent, "background", background)
+    slow.doors["one"].set()
+    seen = [(task.id, task.state) async for task in BackgroundWatcher(agent).watch(ctx)]
+    assert seen == [("c-one", TaskStatus.DONE), ("b1", TaskStatus.DONE)]
+    await agent.close()
+
+
+async def test_closing_the_server_keeps_the_trace_of_a_call_it_cuts(tmp_path):
+    slow = Slow()
+    agent = agent_of(slow, asks("one"), say("wait"), middlewares=[TracingMiddleware(tracer_provider=TracerProvider())])
+    served = AgentServer(agent, SQLiteSessionStore(tmp_path / "s.db"))
+    served.start()
+    talk = await served.open("s1")
+    served.send(talk, "the report")
+    assert talk.job is not None
+    await asyncio.wait_for(talk.job, 5)
+    await served.close()
+    with closing(sqlite3.connect(tmp_path / "s.db")) as db:
+        assert "background docs_report" in "\n".join(db.iterdump())
