@@ -14,6 +14,7 @@ class BackgroundType(str, Enum):
     BASH = "bash"  # in the sandbox
     MCP = "mcp"  # on an MCP server
     A2A = "a2a"  # on another agent's server
+    HOST = "host"  # a tool call that goes on in this program
 
 
 @dataclass(frozen=True)

@@ -95,6 +95,8 @@ class CoreTool(ComponentBase[BaseModel], ABC):
     waits_for_user: t.ClassVar[bool] = False  # The result comes from a person.
     instructions: t.ClassVar[str] = ""  # How to use it; goes to the prompt.
     timeout: float | None = None  # Seconds one call may run; None: the dispatcher's.
+    # Seconds a call is waited for before it goes on in the background; None: to its end.
+    background_after: float | None = None
     parallel: int = 0  # calls of it next to each other that may run at once; 0: one at a time
 
     def __init__(

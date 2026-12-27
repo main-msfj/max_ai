@@ -7,6 +7,8 @@
     ├─ chat gpt-5                        model, tokens, cost, finish reason
     ├─ execute_tool bash                 arguments, result, errors, who let it run
     │  └─ judge jev-1.16                 what the judge read, its verdict and its tokens
+    ├─ execute_tool docs_report          the turn stopped waiting for it
+    │  └─ background docs_report         the same call to its real end: how long, its result
     ├─ execute_tool spawn_agent          a subagent: all it does under it
     │  ├─ chat gpt-5
     │  └─ execute_tool get_weather
@@ -302,14 +304,45 @@ class TracingMiddleware(CoreMiddleware):
         # 4. None: it waits for a person; the next turn traces it again.
         if result is None:
             span.set_attributes({"gen_ai.tool.call.result": "waiting for the user"})
-        elif result.success:
-            span.set_attributes(_clean({"gen_ai.tool.call.result": self._content(result.result)}))
-        elif rejected:
+        elif not result.success and rejected:
             # The person said no: not a failure of the tool.
             span.set_attributes(_clean({
                 "gen_ai.tool.call.result": self._content(result.error),
                 "langfuse.observation.level": "WARNING",
             }))
+        else:
+            self._returned(span, result)
+        span.end()
+        return result
+
+    def background(self, ctx: RunContext, record: ToolCallRecord, task: asyncio.Task[ToolResult]) -> None:
+        # 1. Under the call's own span, and from its real start: its time is the whole call's.
+        started = record.started_at or datetime.now(timezone.utc)
+        span = self._tracer.start_span(
+            f"background {record.tool_name}", kind=SpanKind.INTERNAL,
+            start_time=int(started.timestamp() * 1_000_000_000),
+            attributes=_clean({
+                **self._scope(ctx, ctx.run_id),
+                "gen_ai.tool.name": record.tool_name, "gen_ai.tool.call.id": record.id,
+                "langfuse.observation.type": "tool",
+            }),
+        )
+
+        # 2. It ends when the call does, whatever turn runs then, or none.
+        def ended(task: asyncio.Task[ToolResult]) -> None:
+            error = asyncio.CancelledError() if task.cancelled() else task.exception()
+            if error is not None:
+                self._failed(span, error)
+            else:
+                self._returned(span, task.result())
+            span.end()
+
+        task.add_done_callback(ended)
+
+    def _returned(self, span: Span, result: ToolResult) -> None:
+        """What a tool gave back, on its span: its result, a cancel or its error."""
+        if result.success:
+            span.set_attributes(_clean({"gen_ai.tool.call.result": self._content(result.result)}))
         elif result.failure_reason in self.CANCELLED:
             # A tool that hears the cancel answers with a result: shown as any other cancel.
             self._failed(span, asyncio.CancelledError())
@@ -319,8 +352,6 @@ class TracingMiddleware(CoreMiddleware):
             span.set_attributes(_clean({
                 "gen_ai.tool.call.result": error, "langfuse.observation.level": "ERROR",
             }))
-        span.end()
-        return result
 
     # -------- HELPERS ------------------------------------------------------------------
     @property

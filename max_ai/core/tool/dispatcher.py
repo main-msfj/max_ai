@@ -26,6 +26,7 @@ from .hook import ToolHook
 from .registry import ToolRegistry
 
 if TYPE_CHECKING:
+    from ...background import HostTasks
     from ...base.sandbox import SandboxCore
     from ...types.run_context import RunContext
     from ..middleware.chain import MiddlewareChain
@@ -51,6 +52,11 @@ INTERRUPTED = (
 CANNOT_RUN = "The tool call could not be run. Call the tool again if you still need it."
 NOT_ANSWERED = "The user did not answer."
 CANCELLED = "The user cancelled the call."
+STILL_WORKING = (
+    "{tool} is still working and goes on in the background. Do not call it again for this. "
+    "Its result arrives by itself, in a message, when it is ready. Go on with what does not "
+    "need it, or tell the user it is still working."
+)
 
 
 class ToolDispatcher:
@@ -91,6 +97,7 @@ class ToolDispatcher:
         cancellation: CancellationToken | None = None,
         spawn: Spawn | None = None,
         alone: bool = False,
+        host: HostTasks | None = None,
     ) -> None:
         self.registry = registry
         self.sandbox = sandbox
@@ -98,6 +105,7 @@ class ToolDispatcher:
         self.cancellation = cancellation  # the turn's, handed to every tool
         self.spawn = spawn  # handed to every tool: starts a subagent of the agent
         self.alone = alone  # nobody can be asked: a subagent's turn
+        self.host = host  # holds the calls that go on in the background; None: all are waited for
         self.hook = hook or ToolHook()
         self.middleware = middleware
         self.source = "tool_dispatcher"  # who the events say they come from
@@ -106,13 +114,16 @@ class ToolDispatcher:
         self.timeout = timeout  # seconds one call may run
         self.max_parallel = max_parallel  # read-only calls that may run at once
         self._active: set[str] = set()
-        self._running: dict[str, asyncio.Event] = {}  # calls running now: id -> its to_background
+        # Calls running now: id -> the tool and its to_background.
+        self._running: dict[str, tuple[CoreTool, asyncio.Event]] = {}
 
-    def send_to_background(self) -> None:
-        """Tell the calls running now to stop waiting for what they started:
-        it goes on by itself. Only a tool that can do that listens (bash)."""
-        for told in self._running.values():
-            told.set()
+    def send_to_background(self, *, commands: bool = True) -> None:
+        """Stop waiting for the calls running now that can go on by themselves:
+        bash's commands and the tools with ``background_after``. ``commands``
+        False leaves bash's: the user wrote, and did not ask to send them."""
+        for tool, told in self._running.values():
+            if commands or tool.background_after is not None:
+                told.set()
 
     # -------- MANY CALLS ---------------------------------------------------------
     async def dispatch_many(
@@ -328,9 +339,7 @@ class ToolDispatcher:
         tool_ctx.sandbox = self.sandbox
 
         # 4 and 5. Run it; the hook sees how it went.
-        result = await self._execute(tool, record, tool_ctx, emit)
-        react = self.hook.after if result.success else self.hook.failed
-        return await react(tool, record, tool_ctx, result)
+        return await self._execute(tool, record, tool_ctx, emit)
 
     def _unwrap(self, record: ToolCallRecord) -> None:
         """A call through a door (``call_tool``) becomes the call to the real
@@ -422,35 +431,69 @@ class ToolDispatcher:
         emit: Emit,
     ) -> ToolResult:
         """Run the tool. Only calls that passed ``before`` and ``permission``
-        get here."""
+        get here. One that goes on in the background answers that it still works."""
+        record.start_execution()
+        self._running[record.id] = (tool, tool_ctx.to_background)
+        task = asyncio.create_task(self._run(tool, record, tool_ctx))
+        try:
+            # 1. It still works and may go on by itself: handed over, and the turn goes on.
+            if self.host is not None and await self._still_works(tool, tool_ctx, task):
+                if self.host.keep(tool_ctx.run_context, record.id, tool.name, task):
+                    tool_ctx.emit_event = None  # nobody listens to this turn's events later
+                    if self.middleware:
+                        self.middleware.background(tool_ctx.run_context, record, task)
+                    return ToolResult.success_result(record.id, STILL_WORKING.format(tool=tool.name))
+            # 2. Any other is waited for to its end.
+            await asyncio.wait({task})
+            return task.result()
+        except asyncio.CancelledError:
+            # The turn was stopped: the tool too. Not a hook's business: the record
+            # is closed and the cancel goes on.
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self._finish(record, ToolResult.cancelled_during_execution(record.id), emit)
+            raise
+        finally:
+            self._running.pop(record.id, None)
+
+    @staticmethod
+    async def _still_works(tool: CoreTool, tool_ctx: ToolContext, task: asyncio.Task[ToolResult]) -> bool:
+        """Wait for the first of three: the call ends, someone says to stop
+        waiting, or its time passes. True: it may go on by itself and still works."""
+        if tool.background_after is None:
+            return False
+        told = asyncio.ensure_future(tool_ctx.to_background.wait())
+        try:
+            await asyncio.wait(
+                {task, told}, timeout=tool.background_after, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            told.cancel()
+        return not task.done()
+
+    async def _run(self, tool: CoreTool, record: ToolCallRecord, tool_ctx: ToolContext) -> ToolResult:
+        """The tool and what the hook does with its result, waited for or not."""
         async def invoke() -> object:
             # object: a user's tool may return anything; checked below.
             if record.result is not None:  # a person already produced it
                 return record.result
             return await tool.execute(record, tool_ctx)
 
-        record.start_execution()
+        # 1. A tool stops itself at its own limit (bash inside the sandbox);
+        #    this is only the net for one that never returns.
         limit = self.timeout
-        self._running[record.id] = tool_ctx.to_background
         try:
-            task = asyncio.create_task(invoke())
-            # A tool stops itself at its own limit (bash inside the sandbox);
-            # this is only the net for one that never returns.
             limit = getattr(tool, "timeout", None) or self.timeout
-            result = await asyncio.wait_for(task, timeout=limit + 30)
+            result = await asyncio.wait_for(invoke(), timeout=limit + 30)
             if not isinstance(result, ToolResult) or result.tool_call_id != record.id:
                 result = ToolResult.execution_error(record.id, "Invalid tool result")
         except asyncio.TimeoutError:
             result = ToolResult.timeout(record.id, limit)
-        except asyncio.CancelledError:
-            # Not a hook's business: close the record and let the cancel go on.
-            self._finish(record, ToolResult.cancelled_during_execution(record.id), emit)
-            raise
         except Exception as error:
             result = ToolResult.execution_error(record.id, str(error))
-        finally:
-            self._running.pop(record.id, None)
-        return result
+        # 2. The hook sees how it went.
+        react = self.hook.after if result.success else self.hook.failed
+        return await react(tool, record, tool_ctx, result)
 
     def _finish(self, record: ToolCallRecord, result: ToolResult, emit: Emit) -> ToolResult:
         """Close the record with ``result`` and tell the outside."""

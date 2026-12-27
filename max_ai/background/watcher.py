@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
+import time
 import typing as t
 from collections.abc import AsyncGenerator
 
@@ -29,17 +29,21 @@ class BackgroundWatcher:
         told: set[tuple[BackgroundType, str]] = set()
         tasks: list[BackgroundTask] = []
         # 1. One look after each wait: 5 s, 10 s, 20 s, then every 30 s, past the task time.
-        for wait in self.waits():
-            if not self.expected(ctx):
-                return
-            await asyncio.sleep(wait)
-            tasks = await self.look(ctx)
-            # 2. Each one that no longer runs is given out once.
-            for task in tasks:
-                if task.state is not TaskStatus.RUNNING and (task.type, task.id) not in told:
-                    told.add((task.type, task.id))
-                    yield task
-        # 3. The last look is done: the ones still running are said, and nobody asks again.
+        #    A call that goes on in this program is given out as soon as it ends.
+        for wait in self._all_waits(ctx):
+            until, early = time.monotonic() + wait, True
+            # 2. A call that ends before does not use up the wait: the rest is waited too.
+            while early:
+                if self.expected(ctx) <= told:
+                    return
+                early = await self.agent.host_tasks.wait(ctx, max(0.0, until - time.monotonic()))
+                tasks = await self.look(ctx)
+                # 3. Each one that no longer runs is given out once.
+                for task in tasks:
+                    if task.state is not TaskStatus.RUNNING and (task.type, task.id) not in told:
+                        told.add((task.type, task.id))
+                        yield task
+        # 4. The last look is done: the ones still running are said, and nobody asks again.
         for task in tasks:
             if task.state is TaskStatus.RUNNING:
                 yield task
@@ -50,7 +54,15 @@ class BackgroundWatcher:
         expected = {(BackgroundType.BASH, key) for key in ctx.tasks}
         expected |= {(BackgroundType.MCP, key) for key in ctx.mcp_tasks}
         expected |= {(BackgroundType.A2A, key) for key in ctx.a2a_tasks}
+        expected |= {(BackgroundType.HOST, key) for key in ctx.host_tasks}
         return expected
+
+    def _all_waits(self, ctx: RunContext) -> t.Iterator[float]:
+        """``waits``, and more while a call goes on in this program: it always
+        ends, at its own time limit."""
+        yield from self.waits()
+        while self.agent.host_tasks.running(ctx):
+            yield setting.harness_task_watch_max_seconds
 
     @staticmethod
     def waits() -> list[float]:

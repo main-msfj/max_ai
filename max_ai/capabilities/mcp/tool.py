@@ -22,6 +22,7 @@ from mcp.types import (
 )
 
 from ...base.tools import CoreTool, ToolContext
+from ...config import setting
 from ...core.event_type import MCPProgressEvent
 from ...errors.mcp import (
     MCPConnectionLost,
@@ -75,6 +76,7 @@ class MCPTool(CoreTool):
         self.client_manager = client_manager
         self.server_id = server_id
         self._parameter_schema = mcp_tool_schema
+        self.background_after = setting.harness_background_seconds
         super().__init__(
             name=_sanitize_name(f"{server_id}_{mcp_tool_name}"),
             description=mcp_tool_description,
@@ -152,12 +154,14 @@ class MCPTool(CoreTool):
         except (asyncio.CancelledError, FuturesCancelledError):
             return ToolResult.cancelled_during_execution(tool_request.id)
         except MCPTaskRunning as running:
+            task = MCPTask(
+                task_id=running.task_id, server_id=self.server_id, tool_name=self.name,
+                tool_call_id=tool_request.id, expires_at=running.expires_at,
+            ).model_dump()
             if tool_context is not None:
-                tool_context.run_context.mcp_tasks[running.task_id] = MCPTask(
-                    task_id=running.task_id, server_id=self.server_id, tool_name=self.name,
-                    tool_call_id=tool_request.id, expires_at=running.expires_at,
-                ).model_dump()
-            return ToolResult.success_result(tool_request.id, TASK_RUNNING)
+                tool_context.run_context.mcp_tasks[running.task_id] = task
+            # In the result too: ``HostTasks.take`` gives it to a conversation opened again.
+            return ToolResult.success_result(tool_request.id, TASK_RUNNING, metadata={"mcp_task": task})
         except MCPConnectionLost as exc:
             msg = (f"{exc} The connection to {self.server_id} dropped during the call: it may "
                    "or may not have run. Check before calling it again.")
@@ -228,6 +232,7 @@ class MCPResourceTool(CoreTool):
         self.server_id = server_id
         self.available_resources = list(available_resources or [])
         self.resource_templates = list(resource_templates or [])
+        self.background_after = setting.harness_background_seconds
         super().__init__(
             name=_sanitize_name(f"{server_id}_read_resource"),
             description=self._build_description(),

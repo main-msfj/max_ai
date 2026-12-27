@@ -346,12 +346,14 @@ class MCPClientManager:
                 while not call.done():
                     alive.clear()
                     waiter = asyncio.ensure_future(alive.wait())
-                    done, _ = await asyncio.wait(
-                        {call, waiter},
-                        timeout=self.idle_timeout,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    waiter.cancel()
+                    try:
+                        done, _ = await asyncio.wait(
+                            {call, waiter},
+                            timeout=self.idle_timeout,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    finally:
+                        waiter.cancel()  # also when the call is stopped
                     if not done:
                         raise TimeoutError
             return call.result()

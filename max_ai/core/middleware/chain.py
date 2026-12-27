@@ -4,6 +4,7 @@ runs without it."""
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 import typing as t
@@ -92,6 +93,11 @@ class MiddlewareChain:
                 middleware, call_next, lambda given, inner, m=middleware: m.tool(ctx, given, inner)
             )
         return await call_next(record)
+
+    def background(self, ctx: RunContext, record: ToolCallRecord, task: asyncio.Task[ToolResult]) -> None:
+        """A call that goes on after its turn, told to each middleware."""
+        for middleware in self.middlewares:
+            middleware.background(ctx, record, task)
 
     # -------- ONE LAYER ----------------------------------------------------------------
     @staticmethod

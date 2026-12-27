@@ -751,6 +751,16 @@ depends on the agent's process staying alive. Its record is the folder
   ends, stops the tasks still running. A process killed outright cannot do
   that: its tasks end by themselves or at the time limit.
 
+**A slow MCP call goes on by itself.** The turn waits for it up to
+`HARNESS_BACKGROUND_SECONDS`, or until the user writes or presses `ctrl+g`. Then
+the model reads that it still works, the turn goes on, and its answer arrives
+later as a `[harness]` message, cut and cleaned as any result. `esc` leaves it
+going; `agent.stop_background` stops it. One user has at most
+`HARNESS_BACKGROUND_CALLS`; the next call is waited for. These calls live in the
+program: when it closes they are cut, and the conversation is told they were
+lost. A script that only calls `agent.run` needs `BackgroundWatcher` to get a
+late answer, or `HARNESS_BACKGROUND_CALLS=0` to always wait.
+
 **Every command runs the same way.** A command that waits (no `background`) is
 started exactly as a background one; the only difference is that the harness
 waits for it. When it ends its result is returned and nothing of it is left.
@@ -1059,6 +1069,8 @@ ones the code uses today:
 | `HARNESS_SANDBOX_SECONDS` | 600 | idle life of a sandbox; must be at least the tool timeout |
 | `HARNESS_SANDBOX_IDLE_SECONDS` | 90 | how long a sandbox stays on after a turn that left nothing running |
 | `HARNESS_TASK_SECONDS` | 240 | how long a background task may run: then it is stopped, or sleeps with a sandbox that freezes. Also the longest `timeout` a `bash` call may ask for |
+| `HARNESS_BACKGROUND_SECONDS` | 60 | how long a turn waits for an MCP call before it goes on in the background |
+| `HARNESS_BACKGROUND_CALLS` | 5 | MCP calls of one user in the background at once; 0: every call is waited for |
 | `HARNESS_TASK_WATCH_SECONDS` | 5 | the first wait before a host looks at the background tasks; each next wait is twice as long, up to `HARNESS_TASK_WATCH_MAX_SECONDS` |
 | `HARNESS_TASK_WATCH_MAX_SECONDS` | 30 | the longest wait between two looks at the background tasks |
 | `HARNESS_TASK_MAX` | 3 | background tasks one session may have running at once |

@@ -93,10 +93,12 @@ class AgentServer:
                     running.cancel()
                     with suppress(asyncio.CancelledError):
                         await running
-        # 2. The spans still waiting are written, then the agent is closed.
-        if self.writer is not None:
-            self.writer.shutdown()
-        await self.agent.close()
+        # 2. The agent first: the calls it cuts end their spans. Then all are written.
+        try:
+            await self.agent.close()
+        finally:
+            if self.writer is not None:
+                self.writer.shutdown()
 
     # -------- WHAT A HOST CALLS ---------------------------------------------------------
     async def open(self, session_id: str) -> Talk:
@@ -130,11 +132,13 @@ class AgentServer:
         return await self.store.delete(self.user_id, str(talk.ctx.session_id))
 
     def send(self, talk: Talk, text: str) -> None:
-        """What the user says. A turn that runs reads it at its next step."""
+        """What the user says. A turn that runs reads it at its next step, and
+        stops waiting for a slow MCP call to get there."""
         if not text.strip():
             raise ValueError("text is needed")
         if talk.busy:
             talk.ctx.inbox.append(text)
+            self.agent.send_to_background(talk.ctx, commands=False)
         # At its maximum length: refused when a message arrives, never in the middle of a turn.
         elif talk.ctx.compaction.compactions >= setting.harness_session_compactions:
             raise ValueError(self.FULL)
@@ -237,7 +241,8 @@ class AgentServer:
         return self.agent.stop_subagent(talk.ctx, call_id)
 
     def to_background(self, talk: Talk) -> None:
-        """Stop waiting for the command the turn runs: it goes on as a background task."""
+        """Stop waiting for the command or the MCP call the turn runs: it goes on
+        as a background task."""
         self.agent.send_to_background(talk.ctx)
 
     async def spans(self, talk: Talk) -> list[Sent]:

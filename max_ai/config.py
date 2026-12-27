@@ -54,6 +54,18 @@ class Settings(BaseSettings):
         validation_alias="HARNESS_PARALLEL_TOOLS",
         description="Read-only calls of one reply that may run at once.",
     )
+    harness_background_seconds: float = Field(
+        default=60,
+        gt=0,
+        validation_alias="HARNESS_BACKGROUND_SECONDS",
+        description="How long a turn waits for an MCP call before it goes on in the background.",
+    )
+    harness_background_calls: int = Field(
+        default=5,
+        ge=0,
+        validation_alias="HARNESS_BACKGROUND_CALLS",
+        description="MCP calls of one user in the background at once; the next one is waited for. 0: none.",
+    )
     harness_tool_result_share: float = Field(
         default=0.015,
         gt=0,
