@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel
 
+from ..background.host import HostTasks
 from ..background.task import BackgroundTask, BackgroundType
 from ..base.clients import CoreLLMClient
 from ..base.component import ComponentBase
@@ -220,6 +221,7 @@ class Agent(ComponentBase[AgentSpec]):
         for remote in self.a2a:
             self._a2a.add_agent(remote)
 
+        self.host_tasks = HostTasks()  # tool calls that go on after their turn
         # 4. What the runs share: one lock per session, one sandbox per user.
         self._locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
             weakref.WeakValueDictionary()
@@ -329,8 +331,8 @@ class Agent(ComponentBase[AgentSpec]):
 
     async def background(self, ctx: RunContext) -> list[BackgroundTask]:
         """How each background task ``ctx`` expects is now: bash's, the MCP
-        servers' and the remote agents'. It only looks: the turn is the one
-        that tells the model."""
+        servers', the remote agents' and the calls that go on here. It only
+        looks: the turn is the one that tells the model."""
         found: list[BackgroundTask] = []
         if self._closed:
             return found
@@ -359,6 +361,11 @@ class Agent(ComponentBase[AgentSpec]):
                     state = TaskStatus.LOST if said[key] is None else TaskStatus.DONE
                 task = A2ATask.model_validate(kept)
                 found.append(BackgroundTask(BackgroundType.A2A, key, state, f"{task.tool_name}: {task.name}"))
+        # 4. The calls that go on in this program.
+        found += [
+            BackgroundTask(BackgroundType.HOST, call_id, self.host_tasks.state(ctx, call_id), tool)
+            for call_id, tool in ctx.host_tasks.items()
+        ]
         return found
 
     async def stop_background(self, ctx: RunContext, task: BackgroundTask) -> None:
@@ -372,7 +379,11 @@ class Agent(ComponentBase[AgentSpec]):
         if task.type is BackgroundType.A2A:
             await self._a2a.cancel_task(ctx, task.id)
             return
-        # 3. In the sandbox: the command and all it started.
+        # 3. In this program: the call is cancelled.
+        if task.type is BackgroundType.HOST:
+            await self.host_tasks.stop(ctx, task.id)
+            return
+        # 4. In the sandbox: the command and all it started.
         box = await self._sandbox(ctx)
         if box is not None and ctx.session_id:
             await box.stop_task(ctx.session_id, task.id)
@@ -489,6 +500,8 @@ class Agent(ComponentBase[AgentSpec]):
         await self._idle.wait()
         if not first:
             return
+        # The calls that go on by themselves, before what they use is closed.
+        await self.host_tasks.close()
         await self._mcp.disconnect_all()
         await self._a2a.disconnect_all()
         # The users' sandboxes, not self.sandbox: that one has no user.
@@ -586,6 +599,7 @@ class Agent(ComponentBase[AgentSpec]):
             # A subagent keeps no memory: its task is not the user's words.
             loop_hook = HarnessLoopHook(
                 memory=None if child else self.memory, sandbox=box, mcp=self._mcp, a2a=self._a2a, keeper=keeper,
+                host=self.host_tasks,
                 policy=self.policy.policy,
             )
             dispatcher = await self._dispatcher(registry, box, ctx, loop_hook, deps, cancellation, parent)
@@ -648,13 +662,13 @@ class Agent(ComponentBase[AgentSpec]):
         told.update((event.kind, event.name) for event in new)
         return new
 
-    def send_to_background(self, ctx: RunContext) -> None:
-        """Stop waiting for the command the turn of ``ctx`` is running: it
-        goes on as a background task and the turn continues. Nothing happens
-        when no turn runs, or it runs no command."""
+    def send_to_background(self, ctx: RunContext, *, commands: bool = True) -> None:
+        """Stop waiting for the command or the MCP call the turn of ``ctx`` is
+        running: it goes on as a background task and the turn continues. Nothing
+        happens when there is none. ``commands`` False leaves bash's as they are."""
         dispatcher = self._dispatchers.get((ctx.user_id, ctx.session_id or ctx.run_id))
         if dispatcher is not None:
-            dispatcher.send_to_background()
+            dispatcher.send_to_background(commands=commands)
 
     def _lock(self, ctx: RunContext, what: str = "") -> asyncio.Lock:
         """The lock of this user's session, or of ``what`` for the user
@@ -873,6 +887,8 @@ class Agent(ComponentBase[AgentSpec]):
             open_sandbox=(lambda: self._open(ctx, loop_hook, parent)) if sandbox is not None else None,
             cancellation=cancellation,
             alone=child,
+            # A subagent's conversation ends with it: nobody would read a late answer.
+            host=None if child else self.host_tasks,
         )
 
     async def _spawn(

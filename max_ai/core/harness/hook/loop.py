@@ -1,10 +1,12 @@
 """Around the model: what our harness does before and after each call to it."""
 
+import json
 import logging
 import typing as t
 
 from mcp.types import CallToolResult
 
+from ....background.host import HostTasks
 from ....base.loop import AnyClient, LoopHook, LoopState
 from ....base.memory import CoreMemory
 from ....base.sandbox import SandboxCore, TaskState, TaskStatus
@@ -35,6 +37,9 @@ class HarnessLoopHook(LoopHook):
     TASK_STOPPED: t.ClassVar[str] = (
         "The task you left running with {tool} was stopped by the user.\n"
         "Do not start it again on your own. What it said last:\n{result}"
+    )
+    HOST_LOST: t.ClassVar[str] = (
+        "The task you left running with {tool} was cut when the program closed; its result was lost."
     )
     AGENT_ASKS: t.ClassVar[str] = "The task you left running with {tool} stopped to ask something.\n{asks}"
     BACKGROUND_ENDED: t.ClassVar[str] = (
@@ -67,6 +72,7 @@ class HarnessLoopHook(LoopHook):
         sandbox: SandboxCore | None = None,  # already bound to the user
         mcp: MCPClientManager | None = None,
         a2a: A2AClientManager | None = None,
+        host: HostTasks | None = None,
         keeper: AnyClient | None = None,  # the model that keeps the memory; None = the agent's
         policy: PermissionPolicy | None = None,  # the agent's; it says which variables hold a key
         warn_before: int = 3,
@@ -77,6 +83,7 @@ class HarnessLoopHook(LoopHook):
         self.sandbox = sandbox
         self.mcp = mcp
         self.a2a = a2a
+        self.host = host
         self.keeper = keeper
         self.policy = policy or PermissionPolicy.load()
 
@@ -132,6 +139,7 @@ class HarnessLoopHook(LoopHook):
         notes += self.mcp_notes(ctx, mcp)
         notes += self.a2a_notes(ctx, a2a)
         notes += self.bash_notes(ctx, state, bash)
+        notes += self.host_notes(ctx)
         return notes
 
     def connection_notes(self) -> list[str]:
@@ -164,6 +172,26 @@ class HarnessLoopHook(LoopHook):
             texts = [str(getattr(part, "text", "")) for part in result.content]
             text = "\n".join(text for text in texts if text) or "(no text)"
             notes.append(self.TASK_ENDED.format(tool=task.tool_name, result=text))
+        return notes
+
+    def host_notes(self, ctx: RunContext) -> list[str]:
+        """Forget each call that ended in this program and return its note: its
+        result, stopped by the user, or lost."""
+        if self.host is None:
+            return []
+        notes: list[str] = []
+        for call_id, tool in list(ctx.host_tasks.items()):
+            state = self.host.state(ctx, call_id)
+            if state is TaskStatus.RUNNING:
+                continue
+            result = self.host.take(ctx, call_id)
+            if result is None:
+                notes.append(self.HOST_LOST.format(tool=tool) + self.BACKGROUND_AGAIN)
+                continue
+            said = result.result if result.success else f"It failed: {result.error}"
+            text = said if isinstance(said, str) else json.dumps(said, ensure_ascii=False, default=str)
+            told = self.TASK_STOPPED if state is TaskStatus.STOPPED else self.TASK_ENDED
+            notes.append(told.format(tool=tool, result=text))
         return notes
 
     async def look_a2a(self, ctx: RunContext) -> list[tuple[A2ATask, A2AAnswer | None]]:

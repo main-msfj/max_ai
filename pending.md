@@ -12,6 +12,46 @@ The order, decided 2026-12-26: (1) slow MCP calls go on in the background,
 (2) subagents too, (3) the user corrects a subagent while it works, (4) the
 API. The scheduled tasks come later.
 
+Talked through on 2026-12-26, nothing built. One piece for (1) and (2), work
+that lives on the host after its call:
+
+- The call waits for the first of: its end, the user, or a time. Then the model
+  reads "still working, do not repeat it" as the call's result, and the turn
+  goes on. What it answers comes later as a new `[harness]` message.
+- Its key is `(user_id, session_id, tool_call_id)`, never the `run_id`: the
+  answer may come in a later turn. It keeps the key, not the `ctx`.
+- The live wait is in memory, behind a small interface. With the API another
+  version saves the result in the database and tells the other processes. It
+  tells when it ends; nobody asks every few seconds.
+- If the process dies the work is lost, and the model is told.
+- A long result is cut as in any other call.
+- Proposed: an MCP call goes by itself after 60 seconds; when the user writes,
+  both go; Esc stops the main agent only, the rest from `/tasks`; 3 subagents
+  at once for each user, the ones in the background included.
+
+Confirmed 2026-12-27: what is proposed above, and also:
+
+- 5 MCP calls in the background for each user; the sixth is waited for as today.
+  A fourth subagent does not start: the model is told to wait for one to end.
+- What a conversation waits for is saved with it, once, at the end of the turn.
+- A limit for the whole process, and a line to wait in: with the API, measured first.
+
+Built 2026-12-27: the MCP calls (`HostTasks`, `HARNESS_BACKGROUND_SECONDS`,
+`HARNESS_BACKGROUND_CALLS`, a `background` span in the traces). Next, each in its
+own PR: the subagents, then writing to one that works. Known: a middleware's
+`tool` sees that the call still works, not its late answer; one that cleans
+results does not clean it.
+
+Still being discussed (2026-12-26), nothing decided:
+
+- Idea for the API: a table of subtasks (user, session, call, type, state,
+  result, last sign of life). The process that started one waits for it and
+  writes its result; the API looks at the table every few seconds, with one
+  query for all the users, and tells the agent. No sign of life for 2 minutes:
+  lost. It may take the place of telling the other processes.
+- Temporal (open source, MIT) was looked at: it saves every step, and the loop
+  saves once, at the end of the turn. It would break that design, so not now.
+
 - [>] **Agent spawn and multi-agent.** Done (2026-12-20, branch
   `feat/spawn-agent`): `spawn_agent`, a subagent with an empty conversation
   on the host, inside the parent's tool call; depth 1, the parent's tools and

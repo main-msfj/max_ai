@@ -41,6 +41,7 @@ class RunContext(BaseModel):
     middleware_state: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)  # each middleware's own state, by class name
     mcp_tasks: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)  # MCP tasks still running, by task id
     a2a_tasks: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)  # tasks other agents still run, by task id
+    host_tasks: dict[str, str] = Field(default_factory=dict)  # calls that go on in the program: call id -> tool
     a2a_talks: dict[str, str] = Field(default_factory=dict)  # by remote agent: its conversation (context_id)
     tasks: dict[str, str] = Field(default_factory=dict)  # background tasks still running: id -> command
     cwd: str | None = None  # where bash ended, when not the workspace

@@ -1060,8 +1060,8 @@ class MaxAIApp(App[None]):
         self.server.stop_subagent(self.talk, call_id)
 
     def action_send_to_background(self) -> None:
-        # Only a command the turn waits for can go; it goes on and the turn too.
-        if any(block.can_send for block in self._tools.values()):
+        # Only a command or an MCP call the turn waits for can go; the agent knows which.
+        if any(block.running for block in self._tools.values()):
             self.server.to_background(self.talk)
 
     async def action_submit_prompt(self) -> None:

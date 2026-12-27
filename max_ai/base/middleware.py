@@ -15,6 +15,7 @@ breaks stops the turn. Hooks stop and correct; middlewares watch and filter.
 
 from __future__ import annotations
 
+import asyncio
 import typing as t
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
@@ -96,6 +97,10 @@ class CoreMiddleware(ComponentBase[MiddlewareConfig]):
         """Every tool call: allowed, denied, waiting or failed. ``record``
         says which; None means it waits for a person."""
         return await call_next(record)
+
+    def background(self, ctx: RunContext, record: ToolCallRecord, task: asyncio.Task[ToolResult]) -> None:
+        """This call goes on after its turn stopped waiting for it; ``tool``
+        saw only that it still works. ``task`` ends with its result."""
 
     def check_models(self, models: list[str]) -> None:
         """The models an agent calls, told when it is built; raise to refuse one."""

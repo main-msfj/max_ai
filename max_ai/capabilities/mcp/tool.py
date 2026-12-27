@@ -22,6 +22,7 @@ from mcp.types import (
 )
 
 from ...base.tools import CoreTool, ToolContext
+from ...config import setting
 from ...core.event_type import MCPProgressEvent
 from ...errors.mcp import (
     MCPConnectionLost,
@@ -75,6 +76,7 @@ class MCPTool(CoreTool):
         self.client_manager = client_manager
         self.server_id = server_id
         self._parameter_schema = mcp_tool_schema
+        self.background_after = setting.harness_background_seconds
         super().__init__(
             name=_sanitize_name(f"{server_id}_{mcp_tool_name}"),
             description=mcp_tool_description,
@@ -228,6 +230,7 @@ class MCPResourceTool(CoreTool):
         self.server_id = server_id
         self.available_resources = list(available_resources or [])
         self.resource_templates = list(resource_templates or [])
+        self.background_after = setting.harness_background_seconds
         super().__init__(
             name=_sanitize_name(f"{server_id}_read_resource"),
             description=self._build_description(),
