@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     )
     harness_parallel_subagents: int = Field(
         default=3, ge=1, le=8, validation_alias="HARNESS_PARALLEL_SUBAGENTS",
-        description="Subagents started in one reply that may work at once.",
+        description="Subagents of one user that may work at once, in the background too.",
     )
 
     # -------- HARNESS ----------------------------------------------------------

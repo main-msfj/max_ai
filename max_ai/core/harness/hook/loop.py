@@ -136,11 +136,12 @@ class HarnessLoopHook(LoopHook):
         if state.iteration <= 1:
             notes += self.connection_notes()
         # 3. No wait from here on: each one that ended is forgotten and its note written.
-        #    The calls first: one may leave an MCP task, forgotten below if it ended too.
-        notes += self.host_notes(ctx)
+        #    A call that ended may leave tasks: after bash's, which takes one it did not
+        #    look at as lost, and before the MCP ones, which forget it if it ended too.
+        notes += self.bash_notes(ctx, state, bash)
+        notes += self.host_notes(ctx, state)
         notes += self.mcp_notes(ctx, mcp)
         notes += self.a2a_notes(ctx, a2a)
-        notes += self.bash_notes(ctx, state, bash)
         return notes
 
     def connection_notes(self) -> list[str]:
@@ -175,23 +176,25 @@ class HarnessLoopHook(LoopHook):
             notes.append(self.TASK_ENDED.format(tool=task.tool_name, result=text))
         return notes
 
-    def host_notes(self, ctx: RunContext) -> list[str]:
+    def host_notes(self, ctx: RunContext, state: LoopState) -> list[str]:
         """Forget each call that ended in this program and return its note: its
-        result, stopped by the user, or lost."""
+        result, stopped by the user, or lost. What a subagent used is this turn's."""
         if self.host is None:
             return []
         notes: list[str] = []
         for call_id, tool in list(ctx.host_tasks.items()):
-            state = self.host.state(ctx, call_id)
-            if state is TaskStatus.RUNNING:
+            status = self.host.state(ctx, call_id)
+            if status is TaskStatus.RUNNING:
                 continue
-            result = self.host.take(ctx, call_id)
-            if result is None:
+            taken = self.host.take(ctx, call_id)
+            if taken is None:
                 notes.append(self.HOST_LOST.format(tool=tool) + self.BACKGROUND_AGAIN)
                 continue
+            result, used = taken
+            state.usage = state.usage + used
             said = result.result if result.success else f"It failed: {result.error}"
             text = said if isinstance(said, str) else json.dumps(said, ensure_ascii=False, default=str)
-            told = self.TASK_STOPPED if state is TaskStatus.STOPPED else self.TASK_ENDED
+            told = self.TASK_STOPPED if status is TaskStatus.STOPPED else self.TASK_ENDED
             notes.append(told.format(tool=tool, result=text))
         return notes
 

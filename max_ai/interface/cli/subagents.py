@@ -47,6 +47,7 @@ class Subagent:
     title: str = ""  # what it does in a few words, as the model said it
     started: float = field(default_factory=time.monotonic)
     steps: dict[str, Step] = field(default_factory=dict[str, Step])
+    sent: str = ""  # its name in the background, when its turn did not wait for it
     ended: float | None = None
     ok: bool = True
     answer: str = ""
@@ -92,7 +93,7 @@ class Subagent:
     def state(self) -> str:
         """In a word: working, done, stopped (by the user) or did not finish."""
         if self.running:
-            return "working"
+            return "working in the background, its steps are not shown" if self.sent else "working"
         if self.ok:
             return "done"
         return "stopped" if SpawnAgentTool.STOPPED_BY_USER in self.answer else "did not finish"

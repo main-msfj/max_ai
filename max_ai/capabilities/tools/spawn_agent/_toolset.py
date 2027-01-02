@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import typing as t
 
 from pydantic import BaseModel
@@ -53,6 +54,11 @@ class SpawnAgentTool(CoreTool):
     )
     DONE: t.ClassVar[str] = "stop"  # the finish reason of a subagent that answered
     STOPPED: t.ClassVar[str] = "stopped"  # the finish reason of a subagent the user stopped
+    FULL: t.ClassVar[str] = "full"  # the user has too many working: this one did not start
+    TOO_MANY: t.ClassVar[str] = (
+        "This subagent did not start: {most} already work for this user. You are told when one "
+        "ends; start this one then, or do its task yourself."
+    )
     STOPPED_BY_USER: t.ClassVar[str] = (
         "The user stopped this subagent. Do not start it again. Go on with what the "
         "others found, and say in your answer that this part was not done."
@@ -74,6 +80,11 @@ class SpawnAgentTool(CoreTool):
         )
         self.timeout = setting.harness_subagent_seconds  # the subagent whole, not one of its tools
         self.parallel = setting.harness_parallel_subagents
+        self.background_after = math.inf  # it goes on by itself only when the user writes or asks
+
+    def label(self, record: ToolCallRecord) -> str:
+        title = " ".join(str(record.parameters.get("description", "")).split())  # one line
+        return f"{self.name} ({title})"
 
     def _to_config(self) -> SpawnAgentToolConfig:
         return SpawnAgentToolConfig()
@@ -137,6 +148,8 @@ class SpawnAgentTool(CoreTool):
         except Exception:  # noqa: BLE001 — a subagent that fails never ends the parent's turn
             logger.warning("A subagent failed", exc_info=True)
             return ToolResult.execution_error(tool_request.id, f"{self.FAILED}\n{self._did(steps, words)}")
+        if reason == self.FULL:
+            return ToolResult.execution_error(tool_request.id, self.TOO_MANY.format(most=self.parallel))
         # 4. Its last message is the result; an early end is said as an error, with what it did.
         if reason == self.DONE:
             return ToolResult.success_result(tool_request.id, text)

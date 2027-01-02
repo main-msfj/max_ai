@@ -438,11 +438,12 @@ class ToolDispatcher:
         try:
             # 1. It still works and may go on by itself: handed over, and the turn goes on.
             if self.host is not None and await self._still_works(tool, tool_ctx, task):
-                if self.host.keep(tool_ctx.run_context, record.id, tool.name, task):
+                if name := self.host.keep(tool_ctx.run_context, record.id, tool, tool.label(record), task):
                     tool_ctx.emit_event = None  # nobody listens to this turn's events later
                     if self.middleware:
                         self.middleware.background(tool_ctx.run_context, record, task)
-                    return ToolResult.success_result(record.id, STILL_WORKING.format(tool=tool.name))
+                    text = STILL_WORKING.format(tool=name)
+                    return ToolResult.success_result(record.id, text, {"background": name})
             # 2. Any other is waited for to its end.
             await asyncio.wait({task})
             return task.result()

@@ -513,6 +513,7 @@ class MaxAIApp(App[None]):
         if self._compacting is not None:
             self._compacting.tick()
         if any(subagent.running for subagent in self._subagents.values()):
+            self._end_sent_subagents()
             self._refresh_subagents()
         self._refresh_status()
         # A background task started or ended: the count below follows.
@@ -639,6 +640,20 @@ class MaxAIApp(App[None]):
                 rows.replace_option_prompt_at_index(index, now.line)
             if index == rows.highlighted and was.detail.plain != now.detail.plain:
                 screen.query_one("#panel-detail", Static).update(now.detail)
+
+    def _end_sent_subagents(self) -> None:
+        """One in the background ended and the model was told: that note is its answer."""
+        for call_id, subagent in self._subagents.items():
+            if not subagent.sent or not subagent.running or call_id in self.context.host_tasks:
+                continue
+            # Only the first line says who ended: an answer may name another one.
+            notes = (m.text().partition("\n") for m in reversed(self.context.messages) if m.source == HARNESS_SOURCE)
+            answer = next((text for first, _, text in notes if f"with {subagent.sent} ended." in first), "")
+            ended = bool(answer) and not answer.startswith("It failed: ")
+            subagent.finish(
+                ToolResult.success_result(call_id, answer) if ended
+                else ToolResult.execution_error(call_id, answer or "It was lost.")
+            )
 
     def _forget_subagents(self) -> None:
         """Another conversation, or this one cleared: its subagents are not shown any more."""
@@ -1972,9 +1987,12 @@ class MaxAIApp(App[None]):
             return
         subagent = self._subagents.get(event.tool_call_id)
         if subagent is not None:
-            if subagent.running:
-                subagent.finish(event.tool_result)
-                self._refresh_subagents()
+            result = event.tool_result
+            if result is not None and result.metadata.get("background"):
+                subagent.sent = result.metadata["background"]
+            elif subagent.running:
+                subagent.finish(result)
+            self._refresh_subagents()
             return
         block = self._tools.pop(event.tool_call_id, None)
         if block is not None:
@@ -2397,7 +2415,7 @@ class MaxAIApp(App[None]):
             await self._end_offer(call_id)
         self._tools.clear()
         for subagent in self._subagents.values():
-            if subagent.running:
+            if subagent.running and not subagent.sent:
                 subagent.finish(None)
         self._refresh_subagents()
         await self._write_system(

@@ -11,7 +11,7 @@ from max_ai.agents import Agent
 from max_ai.capabilities.sandbox.local import LocalSandbox
 from max_ai.capabilities.tools.function_as_tool import FunctionAsTool
 from max_ai.capabilities.tools.spawn_agent import SpawnAgentTool
-from max_ai.core.messages import AssistantMessage, ToolCall
+from max_ai.core.messages import HARNESS_SOURCE, AssistantMessage, ToolCall, UserMessage
 from max_ai.interface.cli.app import MaxAIApp
 from max_ai.interface.cli.blocks import AssistantBlock, ToolBlock
 from max_ai.interface.cli.panel import PanelScreen
@@ -149,3 +149,60 @@ async def test_the_stop_button_stops_that_subagent_and_the_turn_goes_on(tmp_path
             assert "end" in texts(app, AssistantBlock)[-1]
     finally:
         await agent.close()
+
+
+async def test_one_sent_to_the_background_is_shown_working_until_the_agent_is_told(tmp_path):
+    (tmp_path / "work").mkdir()
+    door = asyncio.Event()
+
+    async def wait() -> str:
+        """Waits."""
+        await door.wait()
+        return "ready"
+
+    client = FakeClient(spawn("s1", "Sales notes", "read them"), asks("wait"), says("it works"),
+                        says("three carts were left"), says("Sales lost three."))
+    tools = [SpawnAgentTool(), FunctionAsTool(wait, approval_mode=ToolApprovalMode.AUTO_APPROVED)]
+    agent = Agent("demo", "d", "i", client, toolset=tools, sandbox=LocalSandbox(str(tmp_path / "work")))
+    try:
+        app = MaxAIApp(agent, user_id="marvin", session_id="demo1")
+        async with app.run_test(size=(140, 40)) as pilot:
+            app.server.send(app.talk, "what do sales say?")
+            while client.calls < 2:
+                await pilot.pause(0.05)
+            await pilot.pause(0.2)
+            # 1. Something is written: the turn ends and the subagent is still shown at work.
+            app.server.send(app.talk, "how is it going?")
+            async with asyncio.timeout(5):
+                while app.talk.busy:
+                    await pilot.pause(0.05)
+            await pilot.pause(0.2)
+            one = app._subagents["s1"]
+            assert one.running and one.sent and "in the background" in one.state and app._tasks_running() == 1
+            # 2. It ends, the agent tells it, and what it answered is its own.
+            door.set()
+            async with asyncio.timeout(15):
+                while one.running:
+                    await pilot.pause(0.05)
+            assert one.state == "done" and one.answer == "three carts were left"
+            assert app._tasks_running() == 0
+    finally:
+        await agent.close()
+
+
+def test_each_one_in_the_background_shows_its_own_answer_also_with_the_same_title():
+    def note(label: str, text: str) -> UserMessage:
+        return UserMessage(source=HARNESS_SOURCE, content=f"[harness] The task you left running with {label} ended. "
+                                                          f"Its result:\n{text}")
+
+    app = MaxAIApp(Agent("demo", "d", "i", FakeClient(), toolset=[SpawnAgentTool()]), session_id="demo1")
+    label = f"{SpawnAgentTool.TOOL_NAME} (Notes)"
+    # The second one's answer names the first: only the line that says who ended counts.
+    app.context.messages += [note(label, "first"), note(f"{label} #2", f"It failed: {label} ended. too soon")]
+    app._subagents = {
+        "a": Subagent("x", title="Notes", sent=label), "b": Subagent("y", title="Notes", sent=f"{label} #2"),
+    }
+    app._end_sent_subagents()
+    one, two = app._subagents["a"], app._subagents["b"]
+    assert one.ok and one.answer == "first"
+    assert not two.ok and two.answer.endswith("too soon")
