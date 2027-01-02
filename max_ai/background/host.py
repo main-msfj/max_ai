@@ -41,16 +41,21 @@ class HostTasks:
 
     def keep(
         self, ctx: RunContext, call_id: str, tool: CoreTool, label: str, task: asyncio.Task[ToolResult]
-    ) -> bool:
-        """Hold a call that still runs. False: the user has too many MCP calls already."""
+    ) -> str | None:
+        """Hold a call that still runs, and return its name: ``label``, numbered when
+        another has it. None: the user has too many MCP calls already."""
         mcp = tool.kind is ToolKind.MCP
         if mcp:
             mine = [one for key, one in self._held.items() if key[0] == ctx.user_id and one.mcp]
             if sum(not one.task.done() for one in mine) >= setting.harness_background_calls:
-                return False
+                return None
+        name, number = label, 1
+        while name in ctx.host_tasks.values():
+            number += 1
+            name = f"{label} #{number}"
         self._held[self._key(ctx, call_id)] = Held(task, mcp)
-        ctx.host_tasks[call_id] = label
-        return True
+        ctx.host_tasks[call_id] = name
+        return name
 
     def leave(self, ctx: RunContext, call_id: str, child: RunContext, used: Usage) -> bool:
         """Keep what a subagent used and the tasks it left until its end is told.

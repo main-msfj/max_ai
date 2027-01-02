@@ -239,9 +239,11 @@ class AgentServer:
     def stop_subagent(self, talk: Talk, call_id: str) -> bool:
         """Stop one subagent; the turn goes on. In the background no turn starts for
         it: the next one tells the model. Whether it was working."""
-        if call_id in talk.ctx.host_tasks:
+        stopped = self.agent.stop_subagent(talk.ctx, call_id)
+        # One that had ended already is not marked: its answer starts its turn.
+        if stopped and call_id in talk.ctx.host_tasks:
             talk.stopped.add((BackgroundType.HOST, call_id))
-        return self.agent.stop_subagent(talk.ctx, call_id)
+        return stopped
 
     def to_background(self, talk: Talk) -> None:
         """Stop waiting for the command or the MCP call the turn runs: it goes on

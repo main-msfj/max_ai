@@ -47,7 +47,7 @@ class Subagent:
     title: str = ""  # what it does in a few words, as the model said it
     started: float = field(default_factory=time.monotonic)
     steps: dict[str, Step] = field(default_factory=dict[str, Step])
-    sent: bool = False  # its turn did not wait for it: it goes on in the background
+    sent: str = ""  # its name in the background, when its turn did not wait for it
     ended: float | None = None
     ok: bool = True
     answer: str = ""

@@ -264,3 +264,38 @@ async def test_what_it_left_running_is_watched_by_the_conversation_that_was_open
     assert set(back.tasks) == {task_id, other} and ctx.tasks == {}
     assert "no longer in the sandbox" not in "".join(told(back))
     await agent.close()
+
+
+async def test_stopping_one_that_just_ended_does_not_silence_its_answer(tmp_path):
+    client = Team(spawns("one"), say("w"), say("told"))
+    agent = Agent("a", "d", "i", client, toolset=[SpawnAgentTool()])
+    served = AgentServer(agent, SQLiteSessionStore(tmp_path / "s.db"))
+    talk = await served.open("s1")
+    served.send(talk, "go")
+    await client.started("one")
+    served.send(talk, "hi")
+    assert talk.job is not None
+    await asyncio.wait_for(talk.job, 5)
+    # It ends and, before anyone is told, the user presses stop: too late.
+    client.doors["one"].set()
+    while agent.host_tasks.state(talk.ctx, "s-one") is TaskStatus.RUNNING:
+        await asyncio.sleep(0)
+    assert not served.stop_subagent(talk, "s-one")
+    async with asyncio.timeout(5):
+        while talk.busy or talk.ctx.messages[-1].text() != "told":
+            await asyncio.sleep(0.02)
+    await served.close()
+
+
+async def test_two_with_the_same_description_are_told_apart():
+    first, second = (ToolCall(id=f"s-{task}", tool_name=SPAWN, parameters={"description": "docs", "task": task})
+                     for task in ("one", "two"))
+    client = Team(AssistantMessage(source="llm", content="", tool_calls=[first, second]), say("w"), say("ok"))
+    ctx = RunContext(user_id="u", session_id="s")
+    agent = await sent(client, ctx, "one", "two")
+    assert ctx.host_tasks == {"s-one": f"{SPAWN} (docs)", "s-two": f"{SPAWN} (docs) #2"}
+    client.doors["two"].set()
+    await agent.host_tasks.wait(ctx, 5)
+    await tell(agent, ctx)
+    assert f"{SPAWN} (docs) #2 ended" in told(ctx)[-1] and "two is done" in told(ctx)[-1]
+    await agent.close()

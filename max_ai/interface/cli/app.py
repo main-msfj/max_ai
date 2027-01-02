@@ -646,11 +646,10 @@ class MaxAIApp(App[None]):
         for call_id, subagent in self._subagents.items():
             if not subagent.sent or not subagent.running or call_id in self.context.host_tasks:
                 continue
-            name = f"{_SPAWN} ({subagent.title})"
-            notes = (m.text() for m in reversed(self.context.messages) if m.source == HARNESS_SOURCE)
-            note = next((text for text in notes if name in text), "")
-            answer = note.partition("\n")[2]
-            ended = f"{name} ended." in note and not answer.startswith("It failed: ")
+            # Only the first line says who ended: an answer may name another one.
+            notes = (m.text().partition("\n") for m in reversed(self.context.messages) if m.source == HARNESS_SOURCE)
+            answer = next((text for first, _, text in notes if f"with {subagent.sent} ended." in first), "")
+            ended = bool(answer) and not answer.startswith("It failed: ")
             subagent.finish(
                 ToolResult.success_result(call_id, answer) if ended
                 else ToolResult.execution_error(call_id, answer or "It was lost.")
@@ -1990,7 +1989,7 @@ class MaxAIApp(App[None]):
         if subagent is not None:
             result = event.tool_result
             if result is not None and result.metadata.get("background"):
-                subagent.sent = True
+                subagent.sent = result.metadata["background"]
             elif subagent.running:
                 subagent.finish(result)
             self._refresh_subagents()

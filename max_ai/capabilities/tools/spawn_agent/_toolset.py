@@ -83,7 +83,8 @@ class SpawnAgentTool(CoreTool):
         self.background_after = math.inf  # it goes on by itself only when the user writes or asks
 
     def label(self, record: ToolCallRecord) -> str:
-        return f"{self.name} ({record.parameters.get('description', '')})"
+        title = " ".join(str(record.parameters.get("description", "")).split())  # one line
+        return f"{self.name} ({title})"
 
     def _to_config(self) -> SpawnAgentToolConfig:
         return SpawnAgentToolConfig()
